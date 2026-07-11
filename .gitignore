@@ -1,0 +1,23 @@
+# Secret Bypass Matrix
+.env
+.env.*
+*.secret
+*.pem
+*.key
+*.token
+vault-token
+auth.json
+
+# High-Velocity Container Runtime States (Must stay local to targets)
+data/
+vault/data/
+postgres/data/
+open-webui/data/
+logs/
+*.log
+
+# Local IDE and AI Agent Engine Cache
+.vscode/
+.continue/
+.aider*
+.DS_Store
