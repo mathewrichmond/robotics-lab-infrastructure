@@ -30,43 +30,94 @@ Instead of hardcoding local users or authorized SSH keys, all target compute nod
 * **Portainer Edge Agent:** Installed on all compute nodes for remote management and orchestration.
 * **SSSD:** System Security Services Daemon for centralized identity and authentication.
 * **LDAP Outpost:** Authentik's LDAP service for authentication integration.
-From your local developer workstation, execute the Ansible playbook inside this repo to automate system upgrades, Docker configurations, SSSD domain bindings, and WoL hooks:
+
+---
+
+## Storage Architecture
+
+### Core Principles
+
+To ensure stability across your infrastructure, the deployment follows these fundamental storage paradigms:
+
+#### Rule 1: Separate Code and State (No Relative Mounts)
+The Git repository folder `~/robotics-lab-infrastructure` must be treated as completely read-only for Docker. All container storage parameters use absolute system paths mapping directly to a dedicated local directory structure, such as `/var/gateway-data/` on Shannon and `/var/infra-data/` on compute nodes.
+
+#### Rule 2: Keep Database Engines Local to Flash Storage
+Relational databases (PostgreSQL for Authentik, MySQL for Nginx Proxy Manager, SQLite for UpSnap) write their transactional logs directly to local flash storage (SSD/NVMe) on the host executing the container. Network attached mounts (NFS/SMB) are used strictly for flat-file workloads, such as model weights and raw robotics training datasets.
+
+#### Rule 3: Enforce nodatacow on Fermi for Container Data
+For any containers running directly on your Asustor NAS (Fermi), state directories must be flagged with the `nodatacow` attribute. Btrfs Copy-on-Write routines fragment active database files quickly, leading to severe performance penalties and volume write degradation.
+
+### Distributed Volume Registry
+
+#### Shannon (Control Gateway — Mac Mini Core i3)
+Standard Permissions User: labadmin (UID 504 / GID 20 based on your operational manual configuration)
+
+| Directory Path | Target Container | Operational Data Type | Perms | Backup Strategy |
+|----------------|------------------|----------------------|-------|-----------------|
+| `/var/gateway-data/vault` | core_vault | Encrypted Secrets / Configuration | 0700 | Vault Operator Raft snapshot command export |
+| `/var/gateway-data/nginx/data` | gateway_proxy | Nginx Proxy Manager application files | 0750 | Nightly file sync archive |
+| `/var/gateway-data/nginx/letsencrypt` | gateway_proxy | SSL Cert Private Keys & Chains | 0700 | High-priority secure archive sync |
+| `/var/gateway-data/nginx/database` | gateway_npm_db | Local MySQL Instance (Moved off Fermi) | 0700 | mysqldump hot-backup export tool |
+| `/var/gateway-data/authentik/media` | authentik_server | Profile Assets & Branding Data | 0755 | Standard block file backup |
+| `/var/gateway-data/authentik/postgres` | authentik_db | Local PostgreSQL Engine (Moved off Fermi) | 0700 | pg_dump automation routine |
+| `/var/gateway-data/upsnap` | upsnap | Power tracking databases & WoL maps | 0750 | Copy internal database flat file |
+| `/var/gateway-data/prometheus` | core_prometheus | Time-series system monitoring logs | 0755 | Ephemeral data (Exclude from primary backups) |
+
+#### Fermi (Storage Hub — Asustor NAS)
+Standard Permissions User: labadmin (UID 504 / GID 20 synchronized to eliminate cross-node permission conflicts)
+
+| Directory Path | Primary Resource | Operational Data Type | Perms | Btrfs CoW Attribute |
+|----------------|------------------|----------------------|-------|---------------------|
+| `/volume1/gateway-data/dataset-library` | MinIO / FiftyOne | Raw Robotics Datasets (RGB-D Voxel files) | 0775 | Enabled (Data protection required) |
+| `/volume1/gateway-data/model-registry` | MLflow Artifact Space | Shared Base Model Weights & Checkpoints | 0755 | Enabled (Data protection required) |
+
+#### Spark (AI Compute Node — NVIDIA DGX Mini)
+Standard Permissions User: labadmin (UID 1000 / GID 1000 or synchronized to environment baselines)
+
+| Directory Path | Target Container | Operational Data Type | Perms | Caching Target |
+|----------------|------------------|----------------------|-------|----------------|
+| `/var/infra-data/ollama` | ollama_engine | Active Local Core Inference Models | 0755 | Local high-speed NVMe flash cache |
+| `/var/infra-data/netdata` | netdata_monitor | System telemetry state data logs | 0755 | Ephemeral RAM pipeline cache |
+
+### Automated Pre-Flight Volume Provisioning
+
+Run the `prepare-storage.yml` playbook to provision required directories, ensure permissions match, and update database bindings to local flash storage:
 
 ```bash
 cd provisioning/ansible
-ansible-playbook -i inventory.ini onboard-node.yml --ask-vault-pass
+ansible-playbook -i inventory.ini prepare-storage.yml --ask-vault-pass
 ```
 
-### Step 4: Add to the UpSnap Green Control Plane
-Go to https://upsnap.robotics-lab.org (or Shannon's local UpSnap instance).Scan the subnet or manually add the new node's MAC and IP.Map the shutdown command to:
+This automation:
+1. Checks for required directories across all nodes
+2. Ensures permissions match the defined registry
+3. Updates database bindings to local flash storage
+4. Explicitly turns off Btrfs CoW optimizations for container execution paths on Fermi
+
+### Operational Maintenance: Executing Backup Workflows
+
+With storage state directories separated from your repository codebase and local to individual hosts, backup workflows can be completely automated through simple commands:
+
+#### A. Nginx Proxy Manager Database Hot Backups
+Since the database for Nginx Proxy Manager now runs on Shannon's local SSD instead of over NFS, backup operations can run hot via a crontab entry on Shannon that calls a secure SQL dump tool into an isolated backup directory:
+
 ```bash
-ssh -i /app/pb_data/ssh_key labadmin@<NODE_IP> "sudo systemctl suspend"
+docker exec gateway_npm_db mysqldump -u npm_user -pPassword123 npm_db > /var/gateway-data/nginx/database/backup_$(date +%F).sql
 ```
 
-## Architecture Overview
+#### B. Authentik Core User Management Mappings
+Similarly, your core identity directory stack database state can be preserved through hot PostgreSQL database dumps:
 
-This infrastructure is organized into three host-specific directories:
-
-```
-robotics-lab-infrastructure/
-├── hosts/
-│   ├── shannon/          # Main lab node (Portainer server)
-│   │   ├── docker-compose.yml
-│   │   └── config/
-│   │       ├── vault.hcl
-│   │       └── prometheus.yml
-│   ├── fermi/            # NAS node (PostgreSQL, pgAdmin)
-│   │   ├── docker-compose.yml
-│   │   └── .env.template
-│   └── spark-902f/       # AI/ML node (Ollama, OpenWebUI)
-│       ├── docker-compose.yml
-│       └── .env.template
-├── networks/
-│   └── lab-dns-mapping.json
-└── scripts/              # Deployment utilities
+```bash
+docker exec authentik_postgres pg_dump -U authentik authentik > /var/gateway-data/authentik/postgres/backup_identity_$(date +%F).sql
 ```
 
-## Nodes and Services
+Once these local snapshots are dropped onto your host filesystems, you can configure an automated backup tool like Restic or a scheduled script to push `/var/gateway-data/` directly onto your protected, RAID-backed Fermi NFS dataset shares. This setup ensures high-speed execution local to each host and guarantees complete recoverability in the event of hardware or node failures.
+
+---
+
+## Complete Service Inventory
 
 ### Shannon (Primary Lab Node)
 | Service | Port(s) | Description |

@@ -1,0 +1,75 @@
+---
+- name: Infrastructure Volume Pre-Flight Provisioning
+  hosts: compute
+  become: true
+  vars:
+    # Synchronize layout models across common user structures
+    standard_uid: 504
+    standard_gid: 20
+
+    # Explicit mapping definitions across individual host nodes
+    shannon_directories:
+      - { path: "/var/gateway-data/vault", mode: "0700" }
+      - { path: "/var/gateway-data/nginx/data", mode: "0750" }
+      - { path: "/var/gateway-data/nginx/letsencrypt", mode: "0700" }
+      - { path: "/var/gateway-data/nginx/database", mode: "0700" }
+      - { path: "/var/gateway-data/authentik/media", mode: "0755" }
+      - { path: "/var/gateway-data/authentik/postgres", mode: "0700" }
+      - { path: "/var/gateway-data/upsnap", mode: "0750" }
+      - { path: "/var/gateway-data/prometheus", mode: "0755" }
+
+    fermi_directories:
+      - "/volume1/gateway-data/dataset-library"
+      - "/volume1/gateway-data/model-registry"
+
+    spark_directories:
+      - { path: "/var/infra-data/ollama", mode: "0755" }
+      - { path: "/var/infra-data/netdata", mode: "0755" }
+
+  tasks:
+    # ========================================================
+    # SHANNON CORE VOLUME CONFIGURATION
+    # ========================================================
+    - name: Provision Control Mappings on Shannon
+      when: inventory_hostname == 'shannon.local'
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ standard_uid }}"
+        group: "{{ standard_gid }}"
+        mode: "{{ item.mode }}"
+      loop: "{{ shannon_directories }}"
+
+    # ========================================================
+    # FERMI STORAGE VOLUME CONFIGURATION (With Btrfs Override)
+    # ========================================================
+    - name: Provision Flat Storage Mappings on Fermi
+      when: inventory_hostname == 'fermi.local'
+      block:
+        - name: Assert Target Directories Exist
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            owner: "{{ standard_uid }}"
+            group: "{{ standard_gid }}"
+            mode: "0775"
+          loop: "{{ fermi_directories }}"
+
+        - name: Deactivate Btrfs Copy-on-Write for Database Safety
+          ansible.builtin.command:
+            cmd: "chattr +C {{ item }}"
+          register: chattr_result
+          changed_when: "chattr_result.rc == 0"
+          failed_when: false
+          loop: "{{ fermi_directories }}"
+
+    # ========================================================
+    # AI COMPUTE COMPONENT TARGET SELECTION
+    # ========================================================
+    - name: Provision Fast Cache Directories on Compute Nodes
+      when: inventory_hostname in ['spark.local', 'isaac.local']
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        mode: "{{ item.mode }}"
+      loop: "{{ spark_directories }}"
