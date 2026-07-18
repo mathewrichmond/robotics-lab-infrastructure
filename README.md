@@ -1,6 +1,61 @@
-# Robotics Lab Infrastructure
+# Robotics Lab Infrastructure (V2 GitOps)
 
-A Portainer-managed container orchestration repository for the robotics lab. This repo contains Docker Compose configurations for three distributed nodes, designed to be deployed via GitOps workflows using Portainer's Git-based stack deployment feature.
+This repository contains the declarative configuration, orchestration stacks, and provisioning playbooks for the robotics lab core infrastructure. 
+
+Shannon (`shannon.local`) acts as our central control gateway, managing identity, secrets, status monitoring, and power routing, while resource-intensive tasks are run-on-demand on edge compute nodes.
+
+---
+
+## Core Architecture Overview
+
+### 1. The Gateway Stack (Shannon)
+Shannon runs headless Docker via Colima, hosting:
+* **Nginx Proxy Manager:** Reverse proxy and automatic Let's Encrypt DNS-01 wildcard certificates.
+* **HashiCorp Vault:** Secure credential and API token engine.
+* **Authentik:** Master identity provider exposing an LDAP outpost on ports `389` and `6636`.
+* **UpSnap:** Green power control plane broadcasting Wake-on-LAN packets and orchestrating target suspensions.
+* **Uptime Kuma:** Centralized health and uptime alerting.
+
+### 2. Identity Mastery (SSSD & LDAP)
+Instead of hardcoding local users or authorized SSH keys, all target compute nodes run SSSD. 
+* **User Authentication:** Handled against Authentik's LDAP outpost.
+* **SSH Keys:** Pulled dynamically from the `sshPublicKey` user attribute in Authentik.
+* **Sudo Rights:** Managed by membership in the Authentik `infra_admins` group.
+
+### 3. Observability
+* **Netdata:** Runs as a lightweight local container on port `19999` on compute hosts (Spark, Isaac) for real-time hardware, thermal, and VRAM monitoring without Grafana configuration overhead.
+* **Uptime Kuma:** Actively queries internal endpoints from Shannon and pushes alerts to notification channels.
+
+---
+
+## Bare-Metal Onboarding Procedure
+
+When adding a physical node (e.g., a GPU server, simulation workstation, or compute unit) to the cluster, follow these steps:
+
+### Step 1: Network & BIOS Prep
+1. Configure a static IP reservation in the **UniFi Network Controller** mapping the target's MAC address.
+2. Boot the target machine, enter the **BIOS**, and enable:
+   * **Wake-on-LAN (WOL)** (often called *Power On by PCI-E*).
+   * **Restore on AC Power Loss** (to allow smart PoE switch overrides).
+
+### Step 2: Authentik Registration
+1. Access `https://authentik.robotics-lab.org`.
+2. Ensure your administrator user account has your current public SSH key saved in the `sshPublicKey` attribute.
+3. Verify your user belongs to the `infra_admins` group.
+
+### Step 3: Run the Onboarding Playbook
+From your local developer workstation, execute the Ansible playbook inside this repo to automate system upgrades, Docker configurations, SSSD domain bindings, and WoL hooks:
+
+```bash
+cd provisioning/ansible
+ansible-playbook -i inventory.ini onboard-node.yml --ask-vault-pass
+```
+
+### Step 4: Add to the UpSnap Green Control Plane
+Go to https://upsnap.robotics-lab.org (or Shannon's local UpSnap instance).Scan the subnet or manually add the new node's MAC and IP.Map the shutdown command to:
+```bash
+ssh -i /app/pb_data/ssh_key labadmin@<NODE_IP> "sudo systemctl suspend"
+```
 
 ## Architecture Overview
 

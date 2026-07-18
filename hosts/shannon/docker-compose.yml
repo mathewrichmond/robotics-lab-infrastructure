@@ -172,6 +172,16 @@ ervices:
     networks:
       - lab_network
 
+  upsnap:
+    image: ghcr.io/seriousm4x/upsnap:5
+    container_name: upsnap
+    network_mode: host # Broadcasts WoL magic packets on the local VLAN
+    restart: unless-stopped
+    volumes:
+      - /var/gateway-data/upsnap:/app/pb_data
+    environment:
+      - TZ=America/Los_Angeles
+
 networks:
   lab_network:
     driver: bridge
