@@ -32,8 +32,8 @@
     # ========================================================
     # ESTABLISH LOCAL MAINTENANCE SSH KEY (Break-Glass Access)
     # ========================================================
-    - name: Ensure local maintenance SSH key exists
+    - name: Inject Production Break-Glass Key into Local Authorized Keys Space
       ansible.builtin.authorized_key:
         user: "{{ labadmin_user }}"
         state: present
-        key: "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC0 your-maintenance-public-key-here labadmin-maintenance-key"
+        key: "{{ vault_breakglass_public_key }}"

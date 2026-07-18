@@ -41,36 +41,41 @@
       loop: "{{ shannon_directories }}"
 
     # ========================================================
-    # FERMI STORAGE VOLUME CONFIGURATION (With Btrfs Override)
+    # FERMI STORAGE VOLUME CONFIGURATION (Hardened Validation)
     # ========================================================
-    - name: Provision Flat Storage Mappings on Fermi
+    - name: Handle Flat Storage Mappings on Fermi
       when: inventory_hostname == 'fermi.local'
       block:
-        - name: Assert Target Directories Exist
+        - name: Ensure Fermi Target Storage Folders Exist
           ansible.builtin.file:
             path: "{{ item }}"
             state: directory
-            owner: "{{ standard_uid }}"
-            group: "{{ standard_gid }}"
+            owner: "504"
+            group: "20"
             mode: "0775"
           loop: "{{ fermi_directories }}"
 
-        - name: Ensure Fermi target directories are empty before Btrfs CoW disable
+        - name: Audit Directory Emptiness Before Applying Btrfs Attributes
           ansible.builtin.find:
-            paths: "{{ item.path }}"
-            file_type: any
+            paths: "{{ item }}"
             recurse: false
-          register: dir_contents
-          failed_when: dir_contents.matched > 0
-          loop: "{{ fermi_directories | zip(shannon_directories | map(attribute='path')) | list }}"
-          when: false  # Placeholder - actual validation will be handled separately
+            hidden: true
+          register: directory_audits
+          loop: "{{ fermi_directories }}"
 
-        - name: Deactivate Btrfs Copy-on-Write for Database Safety
+        - name: Apply No-CoW Attribute Safely to Empty Btrfs Folders
           ansible.builtin.command:
-            cmd: "chattr +C {{ item }}"
-          register: chattr_result
-          changed_when: "chattr_result.rc == 0"
+            cmd: "chattr +C {{ item.item }}"
+          register: chattr_execution
+          changed_when: "chattr_execution.rc == 0"
           failed_when: false
+          when: (directory_audits.results | selectattr('item', 'equalto', item) | first).matched == 0
+          loop: "{{ fermi_directories }}"
+
+        - name: Log Security Notification for Non-Empty Directories
+          ansible.builtin.debug:
+            msg: "WARNING: Path [{{ item.item }}] is not empty. Skipping 'chattr +C' to protect historical data fragmentation tables."
+          when: (directory_audits.results | selectattr('item', 'equalto', item) | first).matched > 0
           loop: "{{ fermi_directories }}"
 
     # ========================================================
