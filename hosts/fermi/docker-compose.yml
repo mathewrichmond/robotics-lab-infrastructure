@@ -25,3 +25,17 @@ services:
       - "8080:80"
     depends_on:
       - db
+
+  npm_db:
+    image: mariadb:10.11
+    container_name: npm_db
+    restart: unless-stopped
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+    volumes:
+      - /volume1/gateway-data/npm_db:/var/lib/mysql

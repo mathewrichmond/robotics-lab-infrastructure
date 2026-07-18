@@ -12,6 +12,11 @@ ervices:
       - PUID=504
       - PGID=20
       - TZ=America/Los_Angeles
+      - DB_MYSQL_HOST=192.168.0.148
+      - DB_MYSQL_PORT=3306
+      - DB_MYSQL_DATABASE=${NPM_DB_NAME:-npm}
+      - DB_MYSQL_USER=${NPM_DB_USER:-npm_user}
+      - DB_MYSQL_PASSWORD=${NPM_DB_PASSWORD}
     volumes:
       - ./config/nginx/config:/etc/nginx/proxy_manager
       - ./config/nginx/data:/data
