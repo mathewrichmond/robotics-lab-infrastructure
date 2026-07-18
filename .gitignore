@@ -1,23 +1,28 @@
-# Secret Bypass Matrix
-.env
-.env.*
-*.secret
-*.pem
-*.key
-*.token
-vault-token
-auth.json
-
-# High-Velocity Container Runtime States (Must stay local to targets)
-data/
-vault/data/
-postgres/data/
-open-webui/data/
-logs/
-*.log
-
-# Local IDE and AI Agent Engine Cache
-.vscode/
-.continue/
-.aider*
+# macOS Local File Metadata
 .DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Development Workstation Artifacts
+*.log
+*.tmp
+*.bak
+*.swp
+.idea/
+.vscode/
+
+# GitOps Cryptographic & Environment State Protections
+.env
+*.env
+secrets/
+certs/*.pem
+certs/*.key
+
+# Fail-Safe Container Storage Anchor: Block Data Plane Leakage
+**/data/*
+**/db/*
+**/postgres/*
+**/vault/vault/*
+**/prometheus/data/*
+.aider*

@@ -1,0 +1,32 @@
+{
+  "domain": "robotics-lab.org",
+  "control_subnet": "192.168.0.0/24",
+  "nodes": {
+    "shannon": {
+      "ip": "192.168.0.15",
+      "role": "Core Control Plane Gateway",
+      "os": "macOS / Colima Runtime"
+    },
+    "fermi": {
+      "ip": "192.168.0.148",
+      "role": "Storage Warehouse NAS",
+      "os": "Asustor ADM"
+    },
+    "spark": {
+      "ip": "192.168.0.163",
+      "role": "Autonomous Compute Inference Engine",
+      "os": "Ubuntu Server Linux"
+    },
+    "oppy": {
+      "ip": "192.168.0.186",
+      "role": "Simulation & Physics Workstation",
+      "os": "Windows 11 Pro"
+    }
+  },
+  "subdomains": {
+    "vault.robotics-lab.org": "192.168.0.15:8200",
+    "portainer.robotics-lab.org": "192.168.0.15:9000",
+    "authentik.robotics-lab.org": "192.168.0.15:9000",
+    "nginx.robotics-lab.org": "192.168.0.15:81"
+  }
+}

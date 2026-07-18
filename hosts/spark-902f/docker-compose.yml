@@ -1,0 +1,26 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: spark_ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - /home/labadmin/ollama:/root/.ollama
+    environment:
+      - OLLAMA_HOST=0.0.0.0
+      - OLLAMA_KEEP_ALIVE=-1
+    restart: always
+
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: spark_webui
+    ports:
+      - "3000:8080"
+    volumes:
+      - /home/labadmin/open-webui:/app/backend/data
+    environment:
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - WEBUI_AUTH=true # Keeps your lab secure from external network snooping
+    depends_on:
+      - ollama
+    restart: always
