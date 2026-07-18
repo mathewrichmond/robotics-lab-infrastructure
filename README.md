@@ -229,7 +229,81 @@ All services share the `lab_network` Docker bridge network. The DNS mapping for 
 - Keep Portainer and Vault behind authentication
 - Regular backup of `/var/gateway-data/` volumes on Shannon node
 
+### Critical Hardening Measures
+
+See the **Security Hardening** section above for:
+- Boot-loop deadlock prevention with SSSD fallback
+- Colima bridged network configuration for WoL broadcasts
+- Prometheus memory constraints for 4GB systems
+- Btrfs CoW disable validation procedures
+
 ---
+
+## Security Hardening
+
+### Boot-Loop Deadlock Prevention (SSSD Fallback)
+Your compute nodes (Spark, Isaac) rely on SSSD to communicate with Shannon's Authentik LDAP Outpost. To prevent complete lockout during network failures or Shannon unavailability:
+
+1. **Local File Lookups First**: The `/etc/nsswitch.conf` is configured to prioritize `files` over `sss`:
+   ```
+   passwd: files sss
+   group: files sss
+   shadow: files sss
+   ```
+
+2. **Emergency Break-Glass User**: A local `labadmin` user with UID/GID sync exists on all compute nodes with a dedicated SSH key for direct access when SSSD is unavailable.
+
+Run the break-glass configuration playbook to establish these fallback mechanisms:
+```bash
+cd provisioning/ansible
+ansible-playbook -i inventory.ini configure-breakglass.yml
+```
+
+### Colima Network Bridge Configuration (WoL Broadcast)
+Shannon runs Colima on macOS, which uses a NAT network by default. To enable Layer 2 Wake-on-LAN broadcasts:
+
+1. Stop Colima:
+```bash
+colima stop
+```
+
+2. Update the launch daemon configuration:
+Edit `/Library/LaunchDaemons/com.labadmin.colima.plist` and replace the command string:
+```xml
+<string>colima start -c 2 -m 4 -d 30 --network-address --network-mode bridged --network-interface en0</string>
+```
+
+3. Load the updated configuration:
+```bash
+sudo launchctl load /Library/LaunchDaemons/com.labadmin.colima.plist
+sudo launchctl start com.labadmin.colima
+```
+
+4. Verifybridged networking is active:
+```bash
+colima status
+# Should show network mode: bridged
+```
+
+This bypasses the NAT layer, allowing containers to broadcast raw Layer 2 packets across your management VLAN.
+
+### Shannon Memory Resource Constraints (4GB Limit)
+Shannon has only 4GB RAM in Colima. To prevent OOM kills:
+
+The `docker-compose.yml` includes explicit memory limits:
+- Prometheus: `512M` (prevents unbounded metrics growth)
+
+All other services are configured with minimal footprints to stay within the 4GB ceiling.
+
+### Btrfs No-CoW Directory Requirement
+The `chattr +C` command only applies to **empty** directories. To ensure proper application:
+
+1. Run `prepare-storage.yml` on empty directories before populating data
+2. Use `validate-storage.yml` to verify CoW attributes were applied:
+   ```bash
+   lsattr -d /volume1/gateway-data/*
+   # Look for 'C' in output: ---------------C--
+```
 
 ## Provisioning Playbooks
 

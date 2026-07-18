@@ -49,6 +49,15 @@
         mode: '0600'
       notify: Restart SSSD
 
+    - name: Configure SSSD fallback (files first)
+      ansible.builtin.template:
+        src: templates/nsswitch.conf.j2
+        dest: /etc/nsswitch.conf
+        owner: root
+        group: root
+        mode: '0644'
+      notify: Restart SSH
+
     - name: Auto-create Home Directory on First Login
       ansible.builtin.lineinfile:
         path: /etc/pam.d/common-session

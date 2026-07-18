@@ -56,6 +56,10 @@ ervices:
       - '--storage.tsdb.path=/prometheus'
       - '--web.console.libraries=/usr/share/prometheus/consoles'
       - '--web.console.templates=/usr/share/prometheus/consoles'
+    deploy:
+      resources:
+        limits:
+          memory: 512M
     networks:
       - lab_network
 

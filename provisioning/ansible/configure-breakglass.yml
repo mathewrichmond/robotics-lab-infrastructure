@@ -1,0 +1,39 @@
+---
+- name: Configure Emergency Break-Glass Administrative Access
+  hosts: compute
+  become: true
+
+  vars:
+    labadmin_user: labadmin
+    labadmin_uid: 504
+    labadmin_gid: 20
+
+  tasks:
+    # ========================================================
+    # CREATE LOCAL MAINTENANCE USER (Break-Glass Override)
+    # ========================================================
+    - name: Ensure local labadmin user exists with UID/GID sync
+      ansible.builtin.user:
+        name: "{{ labadmin_user }}"
+        uid: "{{ labadmin_uid }}"
+        group: "{{ labadmin_gid }}"
+        groups: sudo,adm
+        shell: /bin/bash
+        state: present
+
+    - name: Create .ssh directory for local maintenance user
+      ansible.builtin.file:
+        path: "/home/{{ labadmin_user }}/.ssh"
+        state: directory
+        owner: "{{ labadmin_user }}"
+        group: "{{ labadmin_gid }}"
+        mode: '0700'
+
+    # ========================================================
+    # ESTABLISH LOCAL MAINTENANCE SSH KEY (Break-Glass Access)
+    # ========================================================
+    - name: Ensure local maintenance SSH key exists
+      ansible.builtin.authorized_key:
+        user: "{{ labadmin_user }}"
+        state: present
+        key: "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC0 your-maintenance-public-key-here labadmin-maintenance-key"

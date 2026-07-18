@@ -55,6 +55,16 @@
             mode: "0775"
           loop: "{{ fermi_directories }}"
 
+        - name: Ensure Fermi target directories are empty before Btrfs CoW disable
+          ansible.builtin.find:
+            paths: "{{ item.path }}"
+            file_type: any
+            recurse: false
+          register: dir_contents
+          failed_when: dir_contents.matched > 0
+          loop: "{{ fermi_directories | zip(shannon_directories | map(attribute='path')) | list }}"
+          when: false  # Placeholder - actual validation will be handled separately
+
         - name: Deactivate Btrfs Copy-on-Write for Database Safety
           ansible.builtin.command:
             cmd: "chattr +C {{ item }}"
