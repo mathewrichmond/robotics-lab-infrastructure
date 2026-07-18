@@ -1,6 +1,6 @@
-# Robotics Lab Infrastructure (V2 GitOps)
+# Robotics Lab Infrastructure
 
-This repository contains the declarative configuration, orchestration stacks, and provisioning playbooks for the robotics lab core infrastructure. 
+This repository contains the declarative configuration, orchestration stacks, and provisioning playbooks for the robotics lab core infrastructure.
 
 Shannon (`shannon.local`) acts as our central control gateway, managing identity, secrets, status monitoring, and power routing, while resource-intensive tasks are run-on-demand on edge compute nodes.
 
@@ -17,7 +17,7 @@ Shannon runs headless Docker via Colima, hosting:
 * **Uptime Kuma:** Centralized health and uptime alerting.
 
 ### 2. Identity Mastery (SSSD & LDAP)
-Instead of hardcoding local users or authorized SSH keys, all target compute nodes run SSSD. 
+Instead of hardcoding local users or authorized SSH keys, all target compute nodes run SSSD.
 * **User Authentication:** Handled against Authentik's LDAP outpost.
 * **SSH Keys:** Pulled dynamically from the `sshPublicKey` user attribute in Authentik.
 * **Sudo Rights:** Managed by membership in the Authentik `infra_admins` group.
