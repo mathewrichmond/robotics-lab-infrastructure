@@ -95,6 +95,41 @@ This automation:
 3. Updates database bindings to local flash storage
 4. Explicitly turns off Btrfs CoW optimizations for container execution paths on Fermi
 
+### Operational Validation: Storage Sanity Checks
+
+#### Verifying Btrfs CoW Disable (Critical)
+The `chattr +C` attribute can only be applied to a directory while it is completely empty. If a folder already contains files, applying `chattr +C` will protect *new* files from that point forward, but all existing files remain locked into CoW fragmentation loops.
+
+**Before migrating data to Fermi**, verify the CoW attribute was successfully applied:
+
+```bash
+lsattr -d /volume1/gateway-data/*
+```
+
+Look for a capital `C` in the output flag array (e.g., `---------------C-- /volume1/gateway-data/your-folder`). If the `C` is present and the folder was empty at creation, your local databases are safe from performance degradation.
+
+Run the validation playbook to check CoW status across your cluster:
+
+```bash
+cd provisioning/ansible
+ansible-playbook -i inventory.ini validate-storage.yml
+```
+
+### Phase 0 Seed Container Lifecycle Management
+
+The Portainer seed container (`portainer_seed`) serves as a temporary bootstrap anchor during zero-day deployments. Once Ansible completes the node onboarding, the ephemeral seed container is explicitly stopped and removed to prevent:
+
+- **Port Conflicts**: The main Portainer stack (from docker-compose.yml) also binds to ports 9000/9443
+- **Data Volume Lock Contention**: Both containers attempt to use `/var/gateway-data/portainer`
+
+**Transition Sequence:**
+1. Run `bootstrap-host.sh shannon` to spawn the seed container
+2. Point Portainer UI at Git repository for core service deployment
+3. Execute `onboard-node.yml` playbook on all nodes
+4. Playbook automatically stops and removes `portainer_seed` container
+
+This ensures a clean handoff from the bootstrap phase to full V2 architecture operation.
+
 ### Operational Maintenance: Executing Backup Workflows
 
 With storage state directories separated from your repository codebase and local to individual hosts, backup workflows can be completely automated through simple commands:
@@ -193,6 +228,16 @@ All services share the `lab_network` Docker bridge network. The DNS mapping for 
 - Use strong, unique passwords for each environment variable
 - Keep Portainer and Vault behind authentication
 - Regular backup of `/var/gateway-data/` volumes on Shannon node
+
+---
+
+## Provisioning Playbooks
+
+| Playbook | Purpose |
+|----------|---------|
+| `prepare-storage.yml` | Pre-flight volume provisioning and Btrfs CoW disable on Fermi |
+| `onboard-node.yml` | Full node onboarding with SSSD, Docker, Wake-on-LAN, and Portainer Edge Agent |
+| `validate-storage.yml` | Storage validation to verify Btrfs CoW attributes are correctly set |
 
 ---
 
