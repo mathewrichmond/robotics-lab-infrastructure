@@ -26,24 +26,10 @@ Instead of hardcoding local users or authorized SSH keys, all target compute nod
 * **Netdata:** Runs as a lightweight local container on port `19999` on compute hosts (Spark, Isaac) for real-time hardware, thermal, and VRAM monitoring without Grafana configuration overhead.
 * **Uptime Kuma:** Actively queries internal endpoints from Shannon and pushes alerts to notification channels.
 
----
-
-## Bare-Metal Onboarding Procedure
-
-When adding a physical node (e.g., a GPU server, simulation workstation, or compute unit) to the cluster, follow these steps:
-
-### Step 1: Network & BIOS Prep
-1. Configure a static IP reservation in the **UniFi Network Controller** mapping the target's MAC address.
-2. Boot the target machine, enter the **BIOS**, and enable:
-   * **Wake-on-LAN (WOL)** (often called *Power On by PCI-E*).
-   * **Restore on AC Power Loss** (to allow smart PoE switch overrides).
-
-### Step 2: Authentik Registration
-1. Access `https://authentik.robotics-lab.org`.
-2. Ensure your administrator user account has your current public SSH key saved in the `sshPublicKey` attribute.
-3. Verify your user belongs to the `infra_admins` group.
-
-### Step 3: Run the Onboarding Playbook
+### 4. Infrastructure Services
+* **Portainer Edge Agent:** Installed on all compute nodes for remote management and orchestration.
+* **SSSD:** System Security Services Daemon for centralized identity and authentication.
+* **LDAP Outpost:** Authentik's LDAP service for authentication integration.
 From your local developer workstation, execute the Ansible playbook inside this repo to automate system upgrades, Docker configurations, SSSD domain bindings, and WoL hooks:
 
 ```bash
@@ -83,19 +69,35 @@ robotics-lab-infrastructure/
 ## Nodes and Services
 
 ### Shannon (Primary Lab Node)
-- **Portainer**: Container management UI (port 9000/9443)
-- **Nginx Proxy Manager**: Reverse proxy for services (ports 80, 81, 443)
-- **Vault**: Secret management (port 8200/8201)
-- **Prometheus**: Monitoring and metrics (port 9090)
-- **Authentik**: Identity provider with PostgreSQL backend
+| Service | Port(s) | Description |
+|---------|---------|-------------|
+| Portainer | 9000, 9443 | Container management UI |
+| Nginx Proxy Manager | 80, 81, 443 | Reverse proxy for services with Let's Encrypt certificates |
+| Vault | 8200, 8201 | Secure credential and API token engine |
+| Prometheus | 9090 | Monitoring and metrics aggregation |
+| Authentik | 9000, 9002, 9443, 9445 | Identity provider with PostgreSQL backend |
+| UpSnap | Host network | Green power control plane for Wake-on-LAN |
+| Uptime Kuma | N/A | Centralized health and uptime alerting |
 
 ### Fermi (NAS Node)
-- **PostgreSQL**: Main database for lab services
-- **pgAdmin**: Database administration UI
+| Service | Port(s) | Description |
+|---------|---------|-------------|
+| PostgreSQL | 5432 | Main database for lab services |
+| pgAdmin | 80 | Database administration UI |
 
 ### Spark-902f (AI/ML Node)
-- **Ollama**: Local LLM runtime
-- **OpenWebUI**: Web interface for Ollama models
+| Service | Port(s) | Description |
+|---------|---------|-------------|
+| Ollama | 11434 | Local LLM runtime |
+| OpenWebUI | 3000 | Web interface for Ollama models |
+| Netdata | 19999 | Real-time hardware, thermal, and VRAM monitoring |
+
+### Infrastructure Services
+| Service | Port(s) | Description |
+|---------|---------|-------------|
+| SSSD | N/A | System Security Services Daemon for centralized identity |
+| LDAP Outpost | 389, 6636 | Authentik LDAP service for authentication |
+| Portainer Edge Agent | 9001 | Agent for remote host management |
 
 ## Deployment via Portainer GitOps
 
@@ -140,3 +142,38 @@ All services share the `lab_network` Docker bridge network. The DNS mapping for 
 - Use strong, unique passwords for each environment variable
 - Keep Portainer and Vault behind authentication
 - Regular backup of `/var/gateway-data/` volumes on Shannon node
+
+---
+
+## Complete Service Inventory
+
+### Shannon (Primary Lab Node)
+| Service | Port(s) | Description |
+|---------|---------|-------------|
+| Portainer | 9000, 9443 | Container management UI |
+| Nginx Proxy Manager | 80, 81, 443 | Reverse proxy for services with Let's Encrypt certificates |
+| Vault | 8200, 8201 | Secure credential and API token engine |
+| Prometheus | 9090 | Monitoring and metrics aggregation |
+| Authentik | 9000, 9002, 9443, 9445 | Identity provider with PostgreSQL backend |
+| UpSnap | Host network | Green power control plane for Wake-on-LAN |
+| Uptime Kuma | N/A | Centralized health and uptime alerting |
+
+### Fermi (NAS Node)
+| Service | Port(s) | Description |
+|---------|---------|-------------|
+| PostgreSQL | 5432 | Main database for lab services |
+| pgAdmin | 80 | Database administration UI |
+
+### Spark-902f (AI/ML Node)
+| Service | Port(s) | Description |
+|---------|---------|-------------|
+| Ollama | 11434 | Local LLM runtime |
+| OpenWebUI | 3000 | Web interface for Ollama models |
+| Netdata | 19999 | Real-time hardware, thermal, and VRAM monitoring |
+
+### Infrastructure Services
+| Service | Port(s) | Description |
+|---------|---------|-------------|
+| SSSD | N/A | System Security Services Daemon for centralized identity |
+| LDAP Outpost | 389, 6636 | Authentik LDAP service for authentication |
+| Portainer Edge Agent | 9001 | Agent for remote host management |
