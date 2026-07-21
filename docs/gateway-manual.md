@@ -1,0 +1,286 @@
+# **Service Gateway**
+
+## Operational Manual
+
+**Author: [Mathew Richmond](mailto:mathewrichmond@gmail.com)**
+**Node Name:** Shannon
+**Hardware:** Mac Mini Intel i3
+**Primary Role:** Core Infrastructure (Identity, Secrets, Monitoring)
+**Status:** Deployed
+
+# **System Architecture**
+
+Shannon uses a **Service-Centric** model. No GUI login is required for the infrastructure to start.
+
+* **Host OS:** macOS (Auto-login: **Disabled**)
+* **Service User:** labadmin (Owns the Docker runtime and background processes)
+* **Runtime:** **Colima** (Headless Docker engine)
+* **Management User:** mathew\_richmond (Permissions granted via ACLs)
+
+## **File System & Permissions**
+
+The entire stack is hosted in a system-standard directory to ensure path stability and security isolation.
+
+* **Root Directory:** /Users/labadmin/gateway-stack/
+* **Data Directory:** /var/gateway-data/
+
+## **Component Breakdown**
+
+| Component | Path | Role |
+| :---- | :---- | :---- |
+| **Mount Script** | /Users/labadmin/gateway-stack/scripts/mount-gateway-nfs.sh | Idempotent script that checks and mounts the NAS. |
+| **Log Files** | /Users/labadmin/gateway-stack/logs/ | Standard output and error logs for mount attempts. |
+| **Vault Data** | /var/gateway-data/vault/ | Service persistence for Vault |
+| **Authentik Media** | /var/gateway-data/authentik/media/ | Media assets for Authentik |
+| **Prometheus Data** | /var/gateway-data/prometheus/ | Metrics storage for Prometheus |
+
+## **Docker Stack**
+
+### **Key Configurations**
+
+* **Colima:** Configured for 2 CPUs / 4GB RAM. Starts via /Library/LaunchDaemons/com.labadmin.colima.plist.
+* **Vault Config:** Uses vault.hcl and requires manual **Unsealing** after any reboot.
+
+### **Current Services**
+
+| Service | Service Name | Port | Mode | Address | Service Address |
+| :---- | :---- | :---- | :---- | :---- | :---- |
+| Nginx Proxy Manager | gateway\_proxy | 80, 443, 81 | Proxy | [https://nginx.robotics-lab.org](https://nginx.robotics-lab.org) | [http://shannon.local:81](http://shannon.local:81) |
+| Vault | core\_vault | 8200 | Production | [https://vault.robotics-lab.org](https://vault.robotics-lab.org) | [http://shannon.local:8200/ui/vault/auth](http://shannon.local:8200/ui/vault/auth) |
+| Redis | authentik\_redis | N/A | Cache | N/A | N/A |
+| Authentik Server | authentik\_server | 9000 | Auth | [http://authentik.robotics-lab.org](http://authentik.robotics-lab.org) | [http://shannon.local:9000](http://shannon.local:9000) |
+| Authentik Worker | authentik\_worker | N/A | Background | N/A | N/A |
+| Authentik Outpost | ldap\_outpost | 389, 6636 | LDAP | N/A | N/A |
+| Prometheus | core\_prometheus | 9090 | Active |  | [http://shannon.local:9090](http://shannon.local:9090) |
+
+# **Code Files**
+
+### **docker-compose.yml**
+
+```
+services:
+  nginx:
+    image: jc21/nginx-proxy-manager:2.15.1
+    container_name: gateway_proxy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "81:81"
+    environment:
+      - PUID=504
+      - PGID=20
+      - TZ=America/Los_Angeles
+    volumes:
+      - ./config/nginx/config:/etc/nginx/proxy_manager
+      - ./config/nginx/data:/data
+      - ./config/nginx/letsencrypt:/etc/letsencrypt
+    networks:
+      - lab_network
+    healthcheck:
+      test: ["CMD", "/usr/bin/check-health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+  vault:
+    image: hashicorp/vault:2.0.3
+    container_name: core_vault
+    restart: unless-stopped
+    entrypoint: ["sh", "-c", "VAULT_SKIP_CHOWN=true vault server -config=/vault/config/vault.hcl"]
+    ports:
+      - "8200:8200"
+    environment:
+      - VAULT_API_ADDR=http://127.0.0.1:8200
+      - VAULT_DISABLE_MLOCK=true
+      - TZ=America/Los_Angeles
+    volumes:
+      - /var/gateway-data/vault:/vault/file
+      - ./vault/config:/vault/config
+      - /dev/null:/etc/vault.d/default.json:ro
+    networks:
+      - lab_network
+  redis:
+    image: docker.io/library/redis:7-alpine
+    container_name: authentik_redis
+    command: --save 60 1 --loglevel warning
+    restart: always
+    volumes:
+      - authentik_redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep PONG"]
+      start_period: 20s
+      interval: 30s
+      retries: 5
+      timeout: 3s
+    networks:
+      - lab_network
+  authentik_server:
+    image: ghcr.io/goauthentik/server:2026.5.3
+    container_name: authentik_server
+    restart: unless-stopped
+    command: server
+    ports:
+      - "9000:9000"
+    environment:
+      AUTHENTIK_REDIS__HOST: redis
+      AUTHENTIK_BASE_URL: https://authentik.robotics-lab.org
+      AUTHENTIK_HOST: https://authentik.robotics-lab.org
+      AUTHENTIK_ALLOWED_HOSTS: "authentik.robotics-lab.org,authentik_server,localhost"
+      AUTHENTIK_BIND: 0.0.0.0:9000
+      AUTHENTIK_POSTGRESQL__HOST: ${AUTHENTIK_POSTGRESQL__HOST}
+      AUTHENTIK_POSTGRESQL__USER: ${AUTHENTIK_POSTGRESQL__USER}
+      AUTHENTIK_POSTGRESQL__NAME: ${AUTHENTIK_POSTGRESQL__NAME}
+      AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_POSTGRESQL__PASSWORD}
+      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY}
+    volumes:
+      - /var/gateway-data/authentik/media:/media
+    networks:
+      lab_network:
+        aliases:
+        - authentik.robotics-lab.org
+    depends_on:
+      redis:
+        condition: service_healthy
+  authentik_worker:
+    image: ghcr.io/goauthentik/server:2026.5.3  # Ensure this version matches your server image tag exactly
+    container_name: authentik_worker
+    command: worker
+    restart: always
+    environment:
+      AUTHENTIK_REDIS__HOST: redis
+      AUTHENTIK_BASE_URL: https://authentik.robotics-lab.org
+      AUTHENTIK_HOST: https://authentik.robotics-lab.org
+      AUTHENTIK_POSTGRESQL__HOST: ${AUTHENTIK_POSTGRESQL__HOST}
+      AUTHENTIK_POSTGRESQL__USER: ${AUTHENTIK_POSTGRESQL__USER}
+      AUTHENTIK_POSTGRESQL__NAME: ${AUTHENTIK_POSTGRESQL__NAME}
+      AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_POSTGRESQL__PASSWORD}
+      AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY}
+    networks:
+      - lab_network
+    depends_on:
+      redis:
+        condition: service_healthy
+  authentik_outpost_ldap:
+    image: ghcr.io/goauthentik/ldap:2026.5.3
+    container_name: ldap_outpost
+    restart: unless-stopped
+    environment:
+      AUTHENTIK_HOST: http://authentik.robotics-lab.org:9000
+      AUTHENTIK_TOKEN: ${AUTHENTIK_LDAP_TOKEN}
+    networks:
+      - lab_network
+    ports:
+      - "389:3389"
+      - "6636:6636"
+    depends_on:
+      - authentik_server
+  prometheus:
+    image: prom/prometheus:v3.12.0
+    container_name: core_prometheus
+    restart: unless-stopped
+    ports:
+      - "9090:9090"
+    environment:
+      - PUID=504
+      - PGID=20
+      - TZ=America/Los_Angeles
+    volumes:
+      - ./services/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - /var/gateway-data/prometheus:/prometheus
+    networks:
+      - lab_network
+networks:
+  lab_network:
+    driver: bridge
+volumes:
+  authentik_redis_data:
+```
+
+### **.env**
+
+```
+DB_PASSWORD=$(openssl rand -base64 32)
+VAULT_KEY=$(openssl rand -base64 32)
+
+# ==============================================================================
+# AUTHENTIK ENVIRONMENT CONFIGURATION
+# ==============================================================================
+
+# Core Cryptographic Key (Do not lose this or active user sessions invalidate)
+AUTHENTIK_SECRET_KEY=****
+
+# Backend PostgreSQL Storage Configuration
+AUTHENTIK_POSTGRESQL__USER=authentik_admin
+AUTHENTIK_POSTGRESQL__NAME=authentik_prod
+AUTHENTIK_POSTGRESQL__PASSWORD=****
+
+# Operational Modes (Optimized for 2026 local container routing)
+AUTHENTIK_LOG_LEVEL=info
+AUTHENTIK_DISABLE_UPDATE_CHECK=true
+AUTHENTIK_ERROR_REPORTING__ENABLED=false
+
+```
+
+# **Operational Commands**
+
+## **Docker Infrastructure**
+
+### **Stack Lifecycle**
+
+```shell
+ssh labadmin@192.168.0.15
+cd /Users/labadmin/gateway-stack/
+colima start
+docker-compose up -d   # Start
+docker-compose down    # Stop
+```
+
+### **Vault Operations**
+
+#### **Using vault**
+
+```shell
+# RESTART Vault
+docker-compose restart vault
+
+# Unseal Vault
+docker exec -it core_vault sh -c "VAULT_ADDR=http://127.0.0.1:8200 vault operator unseal <KEY>"
+
+# Login to Vault
+docker exec -it core_vault sh -c "VAULT_ADDR=http://127.0.0.1:8200 vault login <ROOT_TOKEN>"
+
+# Enable KV Secrets
+docker exec -it core_vault sh -c "VAULT_ADDR=http://127.0.0.1:8200 vault secrets enable -path=secret kv-v2"
+```
+
+#### **Reset vault**
+
+```shell
+# Clear keys
+docker-compose stop vault
+rm -rf ./services/vault/vault/*
+docker-compose start vault
+
+
+# Re-initialize (Reset Keys)
+docker exec -it core_vault sh -c "VAULT_ADDR=http://127.0.0.1:8200 vault operator init -key-shares=1 -key-threshold=1"
+```
+
+###
+
+### **Maintenance & Health**
+
+```shell
+docker ps                 # List running containers
+docker logs -f core_vault # Follow Vault logs
+docker-compose down --remove-orphans
+docker-compose up -d --force-recreate
+```
+
+## **Utilities**
+
+### **Local AI Interaction**
+
+```shell
+aider --model ollama_chat/laguna-xs-2.1 --edit-format diff
+```
