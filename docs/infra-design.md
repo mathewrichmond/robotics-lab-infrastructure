@@ -23,10 +23,11 @@ To avoid initialization deadlocks and ensure absolute structural path safety, al
 |  |  |  | postgres | 5432 |  | Postgres database |
 |  |  |  | pgadmin | 8080 | [https://pgadmin.robotics-lab.org/](https://pgadmin.robotics-lab.org/) | [http://192.168.0.148:8080](http://192.168.0.148:8080) |
 |  |  |  | nfs | 2049 |  | Centralized Storage (NFS) |
-|  |  | 192.168.0.149 |  |  |  | Secondary IP (Management/Failover) |
 | NVIDIA DGX Spark | spark-902f.local | 192.168.0.163 | ssh | 22 |  |  |
 |  |  |  | http | 3000 | [https://spark-admin.gateway.lab](https://spark-admin.gateway.lab) | Open WebUI Model Dashboard |
 |  |  |  | ollama | 11434 |  | Inference |
+|  |  | 192.168.0.164 |  |  |  | 10GB data |
+|  |  | 192.168.0.165 |  |  |  | 10GB data |
 | ThinkStation P620 | isaac.local | 192.168.0.186 |  |  |  |  |
 
 ## **Distributed Storage & Directory Topology**
@@ -37,9 +38,12 @@ The Asustor NAS (fermi.lab) functions strictly as a headless network-attached st
 
 The default system folders (Admin, Public, Web) remain untouched to ensure firmware path stability. Your specialized home lab directory trees are explicitly provisioned alongside them within the Asustor ADM panel.
 
-| Volume | Notes | User/Client | Permission |
-| :---- | :---- | :---- | :---- |
-| postgres-data | Postgres database storage | LabAdmin | Read \+ Write |
+| Volume | Notes | Volume | User/Client | Permission |
+| :---- | :---- | :---- | :---- | :---- |
+| Docker | Docker data | SSD |  |  |
+| postgres-data | Postgres database storage | SSD | LabAdmin | Read \+ Write |
+| marinadb-data | MarinaDB database storage | SSD | LabAdmin | Read \+ Write |
+| dataset-library | Managed dataset storage | HD | LabAdmin | Read \+ Write |
 
 ### **Shared Network Mount & Access Control Specifications**
 
