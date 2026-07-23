@@ -1,26 +1,51 @@
 services:
   ollama:
-    image: ollama/ollama:latest
+    image: ollama/ollama:0.6.7  # Pinned stable tag — avoid :latest in production
     container_name: spark_ollama
     ports:
       - "11434:11434"
     volumes:
-      - /home/labadmin/ollama:/root/.ollama
+      - /var/infra-data/ollama:/root/.ollama
     environment:
       - OLLAMA_HOST=0.0.0.0
       - OLLAMA_KEEP_ALIVE=-1
     restart: always
 
   open-webui:
-    image: ghcr.io/open-webui/open-webui:main
+    image: ghcr.io/open-webui/open-webui:v1.7.9  # Pinned stable tag
     container_name: spark_webui
     ports:
       - "3000:8080"
     volumes:
-      - /home/labadmin/open-webui:/app/backend/data
+      - /var/infra-data/open-webui:/app/backend/data
+      # NFS mount of Fermi's dataset-library for training data access over 10GbE
+      - /mnt/datasets:/datasets:ro
     environment:
       - OLLAMA_BASE_URL=http://ollama:11434
-      - WEBUI_AUTH=true # Keeps your lab secure from external network snooping
+      - WEBUI_AUTH=true
     depends_on:
       - ollama
     restart: always
+
+  netdata:
+    image: netdata/netdata:v2.0.3  # Pinned stable tag
+    container_name: spark_netdata
+    ports:
+      - "19999:19999"
+    environment:
+      - TZ=America/Los_Angeles
+      - PGID=1000
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - apparmor:unconfined
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /proc:/proc:ro
+      - /sys:/sys:ro
+      - /etc/os-release:/etc/os-release:ro
+      - netdata_data:/etc/netdata  # Persistent alarm config and state
+    restart: always
+
+volumes:
+  netdata_data:

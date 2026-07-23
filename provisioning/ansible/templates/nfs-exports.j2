@@ -1,0 +1,13 @@
+# NFS Export Configuration for Fermi NAS (Asustor ADM)
+# Rendered by Ansible from templates/nfs-exports.j2
+# All exports use all_squash with anonuid/anongid mapping to labadmin (1000:1000)
+# This ensures consistent file ownership regardless of which node's UID wrote the file
+
+# Dataset library — HDD pool for ML datasets, model weights, training data
+/volume1/dataset-library    192.168.0.0/24(rw,sync,no_subtree_check,all_squash,anonuid=1000,anongid=1000)
+
+# Model registry — HDD pool for MLflow artifacts and checkpoints
+/volume1/model-registry     192.168.0.0/24(rw,sync,no_subtree_check,all_squash,anonuid=1000,anongid=1000)
+
+# PostgreSQL data — SSD volume (exported for backup access only; not mounted by compute nodes directly)
+/volume2/postgres-data      192.168.0.0/24(rw,sync,no_subtree_check,all_squash,anonuid=1000,anongid=1000)

@@ -91,8 +91,8 @@
     env:
       EDGE: "1"                          # Enable Edge Agent mode (outbound registration)
       AGENT_CLUSTER_ADDR: "unix:///var/run/docker.sock"  # Default cluster socket
-      EDGE_ID: "{{ vault_edge_agent_id }}"               # Unique per compute host
-      EDGE_KEY: "{{ vault_edge_agent_key }}"              # Authenticates against Edge group
+      EDGE_ID: "{{ inventory_hostname }}-edge-node-01"   # Unique per compute host
+      EDGE_KEY: "{{ vault_portainer_edge_key }}"          # Authenticates against Edge group
     volumes: "{{ portainer_edge_volumes }}"
 
 # --- Break-Glass Local Administrative User Provisioning ----------------------
@@ -131,3 +131,46 @@
     state: present
     key: "{{ breakglass_pub_key }}"
   when: breakglass_pub_key is defined and breakglass_pub_key | length > 0
+
+# --- Local Data Directory Provisioning ------------------------------------------
+# Creates per-service data directories under infra_data_dir with unified labadmin ownership.
+- name: Ensure compute node local data directories exist
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "{{ item.mode | default('0755') }}"
+  loop: "{{ compute_data_directories }}"
+
+# --- NFS Client Mount Configuration ---------------------------------------------
+# Mounts Fermi's dataset-library and model-registry exports for training data access.
+- name: Create mount point directories for NFS shares
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "1000"
+    group: "1000"
+    mode: '0755'
+  loop:
+    - "/mnt/datasets"
+    - "/mnt/models"
+
+- name: Deploy NFS client fstab entries for Fermi exports
+  ansible.builtin.template:
+    src: templates/nfs-fstab.j2
+    dest: /etc/fstab.d/nfs-lab-mounts.conf
+    owner: root
+    group: wheel
+    mode: '0644'
+
+- name: Mount NFS shares from Fermi NAS
+  ansible.builtin.mount:
+    path: "{{ item.path }}"
+    src: "{{ item.src }}"
+    fstype: nfs4
+    opts: "rw,sync,vers=4,_netdev,noexec,nosuid"
+    state: mounted
+  loop:
+    - { path: "/mnt/datasets", src: "192.168.0.148:/volume1/dataset-library" }
+    - { path: "/mnt/models", src: "192.168.0.148:/volume1/model-registry" }

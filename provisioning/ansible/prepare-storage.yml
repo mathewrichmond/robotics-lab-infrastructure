@@ -4,13 +4,14 @@
   become: true
   vars:
     # Synchronize layout models across common user structures
-    standard_uid: 504
-    standard_gid: 20
+    standard_uid: 1000
+    standard_gid: 1000
 
     # Explicit mapping definitions across individual host nodes
     shannon_directories:
       - { path: "/var/gateway-data/vault", mode: "0700" }
       - { path: "/var/gateway-data/nginx/data", mode: "0750" }
+      - { path: "/var/gateway-data/nginx/config", mode: "0750" }
       - { path: "/var/gateway-data/nginx/letsencrypt", mode: "0700" }
       - { path: "/var/gateway-data/nginx/database", mode: "0700" }
       - { path: "/var/gateway-data/authentik/media", mode: "0755" }
@@ -19,8 +20,8 @@
       - { path: "/var/gateway-data/prometheus", mode: "0755" }
 
     fermi_directories:
-      - "/volume1/gateway-data/dataset-library"
-      - "/volume1/gateway-data/model-registry"
+      - "/volume1/dataset-library"   # ML datasets — HDD pool (CoW enabled)
+      - "/volume1/model-registry"    # Model weights/artifacts — HDD pool (CoW enabled)
 
     spark_directories:
       - { path: "/var/infra-data/ollama", mode: "0755" }
@@ -82,7 +83,7 @@
     # AI COMPUTE COMPONENT TARGET SELECTION
     # ========================================================
     - name: Provision Fast Cache Directories on Compute Nodes
-      when: inventory_hostname in ['spark.local', 'isaac.local']
+      when: inventory_hostname in ['spark-902f.local', 'isaac.local']
       ansible.builtin.file:
         path: "{{ item.path }}"
         state: directory

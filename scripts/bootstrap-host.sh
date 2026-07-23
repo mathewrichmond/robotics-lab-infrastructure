@@ -10,10 +10,16 @@ fi
 
 if [ "$TARGET_NODE" == "shannon" ]; then
     echo "Initializing Control Plane Workspace on Shannon..."
-    
-    # 1. Enforce directory architecture foundations
-    sudo mkdir -p /var/gateway-data/portainer /var/gateway-data/prometheus
-    sudo chown -R labadmin:staff /var/gateway-data/
+
+    # 1. Enforce directory architecture foundations (idempotent)
+    sudo mkdir -p /var/gateway-data/portainer/data \
+                  /var/gateway-data/portainer/edge-agent \
+                  /var/gateway-data/prometheus \
+                  /Users/labadmin/gateway-stack/config
+
+    # Ensure correct ownership for labadmin user (UID 1000)
+    sudo chown -R 1000:1000 /var/gateway-data/
+    sudo chown -R 1000:1000 /Users/labadmin/gateway-stack/
     
     # 2. Break the Chicken-and-Egg Loop (Phase 0 Start)
     echo "Spawning Portainer Management Seed Engine..."

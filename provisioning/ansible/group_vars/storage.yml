@@ -8,20 +8,23 @@
 # ============================================================================
 
 # --- User ID Synchronization --------------------------------------------------
-# macOS baseline values; override in role tasks if Linux UIDs (>= 1000) are used.
-storage_user_uid: 504
-storage_user_gid: 20
+# Unified labadmin UID/GID (1000:1000) across all nodes for consistent NFS permissions.
+storage_user_uid: 1000
+storage_user_gid: 1000
 
 # --- Btrfs Safety Settings ---------------------------------------------------
 btrfs_disable_cow: true  # Triggers chattr +C validation playbook task for paths where cow_enabled is false
 
+# --- Storage Directory Ledger --------------------------------------------------
+# Paths must match hosts/fermi/docker-compose.yml volume mounts.
+# SSD volumes (/volume2/) for databases, HDD volumes (/volume1/) for datasets.
 fermi_directories:
-  - path: "/volume1/gateway-data/dataset-library"
+  - path: "/volume1/dataset-library"   # ML training data — HDD pool (CoW enabled)
     mode: "0775"
-    cow_enabled: true   # CoW explicitly ENABLED — tensor self-healing/integrity protected
-  - path: "/volume1/gateway-data/model-registry"
+    cow_enabled: true
+  - path: "/volume1/model-registry"    # Model weights/artifacts — HDD pool (CoW enabled)
     mode: "0755"
     cow_enabled: true
-  - path: "/volume1/gateway-data/postgres"
+  - path: "/volume2/postgres-data"     # PostgreSQL data — SSD volume (CoW disabled for DB perf)
     mode: "0700"
-    cow_enabled: false  # CoW explicitly DISABLED — chattr +C applied to prevent fragmentation on database paths
+    cow_enabled: false

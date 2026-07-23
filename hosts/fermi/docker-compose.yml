@@ -12,12 +12,14 @@ services:
     restart: unless-stopped
     networks:
       - lab_network
+    user: "1000:1000"
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
+      PUID: 1000
+      PGID: 1000
     volumes:
-      # SSD Volume: Keeps database write-chatter off the mechanical hard drives
       - /volume2/postgres-data:/var/lib/postgresql/data
     ports:
       - "5432:5432"
@@ -29,6 +31,7 @@ services:
     restart: unless-stopped
     networks:
       - lab_network
+    user: "1000:1000"
     environment:
       PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL}
       PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD}
@@ -43,6 +46,7 @@ services:
     restart: unless-stopped
     networks:
       - lab_network
+    user: "1000:1000"
     ports:
       - "3306:3306"
     environment:
@@ -58,11 +62,12 @@ services:
   # ML DATASET & OBJECT STORAGE (Pinned to Volume 1 / 84TB HDD Pool)
   # =========================================================================
   minio:
-    image: minio/minio:latest
+    image: minio/minio:pnNc1.20.4.freshclam-beta.8  # Pinned stable tag — avoid :latest in production
     container_name: nas_minio
     restart: unless-stopped
     networks:
       - lab_network
+    user: "1000:1000"
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-labadmin}
@@ -97,3 +102,45 @@ services:
       --backend-store-uri postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       --default-artifact-root s3://mlflow-artifacts/
       --host 0.0.0.0
+
+  # =========================================================================
+  # NAS SYSTEM MONITORING (Lightweight telemetry for disk I/O, network)
+  # =========================================================================
+  netdata:
+    image: netdata/netdata:v2.0.3  # Pinned stable tag
+    container_name: nas_netdata
+    restart: unless-stopped
+    networks:
+      - lab_network
+    ports:
+      - "19999:19999"
+    environment:
+      - TZ=America/Los_Angeles
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /proc:/proc:ro
+      - /sys:/sys:ro
+      - /etc/os-release:/etc/os-release:ro
+      - netdata_data:/etc/netdata  # Persistent alarm config and state
+
+  # =========================================================================
+  # PORTAINER EDGE AGENT (Self-register with Shannon's Portainer)
+  # =========================================================================
+  portainer_edge_agent:
+    image: portainer/agent:2.21.5
+    container_name: portainer_edge_agent
+    restart: always
+    environment:
+      EDGE: "1"
+      AGENT_CLUSTER_ADDR: "unix:///var/run/docker.sock"
+      EDGE_ID: ${PORTAINER_EDGE_AGENT_ID}
+      EDGE_KEY: ${PORTAINER_EDGE_KEY}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/lib/docker/volumes:/var/lib/docker/volumes
+      - /var/infra-data/portainer/edge-agent:/data
+    networks:
+      - lab_network
+
+volumes:
+  netdata_data:

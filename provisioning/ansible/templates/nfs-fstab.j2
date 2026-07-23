@@ -1,0 +1,9 @@
+# /etc/fstab entries for compute node NFS mounts from Fermi NAS (192.168.0.148)
+# Rendered by Ansible from templates/nfs-fstab.j2
+# All mounts use vers=4 with noexec,nosuid for security and consistent UID mapping
+
+# Dataset library — ML training data, model weights, raw robotics datasets (HDD pool)
+192.168.0.148:/volume1/dataset-library    /mnt/datasets    nfs4    rw,sync,vers=4,_netdev,noexec,nosuid  0  0
+
+# Model registry — MLflow artifacts and base model checkpoints (HDD pool)
+192.168.0.148:/volume1/model-registry     /mnt/models      nfs4    rw,sync,vers=4,_netdev,noexec,nosuid  0  0

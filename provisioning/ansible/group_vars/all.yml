@@ -8,16 +8,13 @@
 # ============================================================================
 
 # --- User Synchronization Strategy ------------------------------------------
-# macOS (Shannon/Mac Mini): UID 504 / GID 20 (staff) — inherited from the labadmin
-# account created during initial provisioning on Darwin hosts.
-# Linux (Spark/Isaac/Fermi Ubuntu or ADM/Linux): standard user UIDs start at 1000,
-# and GID 20 is "dialout" — NOT a usable login group. Role tasks that create the
-# labadmin user on Linux must map to an explicit primary group with UID >= 1000;
-# these globals provide the canonical macOS values used by the gateway role.
+# All nodes use UID 1000 / GID 1000 (Linux standard) for the labadmin user.
+# This eliminates cross-node permission conflicts on NFS-mounted volumes.
+# On Shannon (macOS), a group and user with these IDs are created during provisioning.
 
 labadmin_user: "labadmin"
-labadmin_uid: 504   # macOS standard for non-root admin (staff-adjacent)
-labadmin_gid: 20    # GID 20 = staff on macOS; dialout on Linux — see note above
+labadmin_uid: 1000
+labadmin_gid: 1000
 
 # --- System Fallback / Break-Glass User Configuration -----------------------
 # When the Authentik LDAP provider on Shannon is unreachable, SSSD falls back to

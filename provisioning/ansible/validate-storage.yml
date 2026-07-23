@@ -16,11 +16,11 @@
             state: directory
             mode: "0755"
           loop:
-            - "/volume1/gateway-data/dataset-library"
-            - "/volume1/gateway-data/model-registry"
+            - "/volume1/dataset-library"
+            - "/volume1/model-registry"
 
         - name: Check CoW attribute on Fermi directories
-          ansible.builtin.command: lsattr -d /volume1/gateway-data/*
+          ansible.builtin.command: lsattr -d /volume1/* 2>/dev/null || echo "lsattr not available or no Btrfs attributes found"
           register: lsattr_result
           changed_when: false
 

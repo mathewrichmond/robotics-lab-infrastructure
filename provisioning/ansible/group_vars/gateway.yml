@@ -21,20 +21,22 @@ prometheus_memory_limit: "512m"
 # --- Core Directory Ledger ---------------------------------------------------
 # Consumed by roles/gateway/tasks/main.yml to create service data directories with
 # explicit permissions. Modes follow least-privilege (0700 for secrets, 0750/0755
-# for services that need group or world read).
+# for services that need group or world read). Owner uses unified labadmin UID/GID.
 gateway_directories:
   - path: "{{ gateway_data_dir }}/vault"
     mode: "0700"
+  - path: "{{ gateway_data_dir }}/nginx/config"
+    mode: "0750"
   - path: "{{ gateway_data_dir }}/nginx/data"
     mode: "0750"
   - path: "{{ gateway_data_dir }}/nginx/letsencrypt"
-    mode: "0700"
-  - path: "{{ gateway_data_dir }}/nginx/database"
     mode: "0700"
   - path: "{{ gateway_data_dir }}/authentik/media"
     mode: "0755"
   - path: "{{ gateway_data_dir }}/authentik/postgres"
     mode: "0700"
+  - path: "{{ gateway_data_dir }}/authentik/redis"
+    mode: "0755"
   - path: "{{ gateway_data_dir }}/upsnap"
     mode: "0750"
   - path: "{{ gateway_data_dir }}/prometheus"

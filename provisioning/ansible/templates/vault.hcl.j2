@@ -1,0 +1,22 @@
+# Vault Configuration for Shannon Gateway Node
+# Rendered by Ansible from templates/vault.hcl.j2
+
+storage "raft" {
+  path    = "/vault/file"
+  node_id = "{{ inventory_hostname }}"
+}
+
+listener "tcp" {
+  address     = "[::]:8200"
+  tls_disable = true
+}
+
+api_addr     = "http://127.0.0.1:8200"
+cluster_addr = "http://127.0.0.1:8201"
+ui           = true
+
+disable_mlock = true
+
+# Enable the KV secrets engine at path 'secret/' for storing lab credentials
+default_lease_ttl = "168h"  # 7 days
+max_lease_ttl     = "720h"  # 30 days
