@@ -1,0 +1,55 @@
+---
+# ============================================================================
+# Compute Node Variables (Spark & Isaac)
+# ----------------------------------------------------------------------------
+# Applies to all hosts in the [compute] group. Overrides may be set per-host in
+# inventory.ini (e.g., install_nvidia_toolkit=true for spark-902f.local).
+# ============================================================================
+
+# --- SSSD & Authentication Packages -----------------------------------------
+docker_packages:
+  - curl
+  - git
+  - ethtool
+  - sssd
+  - sssd-tools
+  - libpam-sss
+  - libnss-sss
+  - libsss-sudo
+
+# --- Break-glass NSS Switch Precedence --------------------------------------
+# Forces local /etc/passwd lookups before LDAP so the break-glass user resolves
+# even when Shannon's Authentik LDAP is offline. The nsswitch.conf.j2 template
+# consumes these values to render `passwd: files sss`.
+nsswitch_configure: true
+nsswitch_sources: "files sss"
+
+# --- Edge Agent Configuration (Outbound to Shannon) -------------------------
+# Portainer EDGE AGENT — establishes an outbound TLS connection back to the
+# Shannon gateway on port 8000/9443. Unlike the standard Direct Agent, NO local
+# ports are published; the container exposes nothing inbound. The role task in
+# roles/common/tasks/main.yml injects EDGE_ID and EDGE_KEY (from vault.yml) so
+# each compute node registers itself securely with the Portainer Edge endpoint.
+portainer_edge_agent_image: "portainer/agent:2.21.5"
+portainer_edge_agent_name: "portainer_edge_agent"
+portainer_edge_volumes:
+  - "/var/run/docker.sock:/var/run/docker.sock"
+  - "/var/lib/docker/volumes:/var/lib/docker/volumes"
+  - "{{ infra_data_dir }}/portainer:/data"
+
+# --- GPU Hardware Acceleration ----------------------------------------------
+install_nvidia_toolkit: true  # Set false in inventory for non-GPU compute nodes
+
+# --- Compute Node Local Mounts ----------------------------------------------
+# Directory ledger consumed by the compute role to create per-service data roots
+# under infra_data_dir. Owner/group use labadmin UID/GID (macOS baseline); on Linux,
+# override at task time if UIDs differ from these globals.
+compute_data_directories:
+  - path: "{{ infra_data_dir }}/ollama"
+    owner: "{{ labadmin_uid }}"
+    group: "{{ labadmin_gid }}"
+    mode: "0755"
+  - path: "{{ infra_data_dir }}/netdata"
+    owner: "root"
+    group: "root"
+    mode: "0755"

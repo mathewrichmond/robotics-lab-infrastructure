@@ -1,0 +1,127 @@
+---
+- name: Verify host is running macOS
+  ansible.builtin.assert:
+    that:
+      - ansible_system == "Darwin"
+    fail_msg: "This playbook is for macOS only. Host {{ inventory_hostname }} is {{ ansible_system }}."
+
+- name: Create labadmin group if not exists
+  ansible.builtin.group:
+    name: "{{ labadmin_user }}"
+    gid: "{{ labadmin_gid }}"
+    state: present
+
+- name: Create labadmin user with UID/GID sync
+  ansible.builtin.user:
+    name: "{{ labadmin_user }}"
+    uid: "{{ labadmin_uid }}"
+    group: "{{ labadmin_gid }}"
+    groups: staff
+    shell: /bin/bash
+    home: /Users/labadmin
+    state: present
+
+- name: Ensure gateway data directories exist with correct permissions
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ labadmin_user }}"
+    group: "{{ labadmin_gid }}"
+    mode: "{{ item.mode }}"
+  loop: "{{ gateway_directories }}"
+
+- name: Ensure gateway stack directory exists
+  ansible.builtin.file:
+    path: "{{ gateway_stack_dir }}"
+    state: directory
+    owner: "{{ labadmin_user }}"
+    group: "{{ labadmin_gid }}"
+    mode: '0755'
+
+- name: Install Colima via Homebrew
+  ansible.builtin.command:
+    cmd: "/opt/homebrew/bin/brew install colima"
+  register: colima_install_result
+  changed_when: "'Already installed' not in colima_install_result.stdout"
+
+- name: Deploy Colima LaunchDaemon
+  ansible.builtin.copy:
+    content: |
+      <?xml version="1.0" encoding="UTF-8"?>
+      <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\
+      <plist version="1.0">
+      <dict>
+          <key>Label</key>
+          <string>com.labadmin.colima</string>
+          <key>ProgramArguments</key>
+          <array>
+              <string>/opt/homebrew/bin/colima</string>
+              <string>start</string>
+              <string>--cpu</string>
+              <string>{{ colima_cpus }}</string>
+              <string>--memory</string>
+              <string>{{ colima_memory }}</string>
+          </array>
+          <key>RunAtLoad</key>
+          <true/>
+      </dict>
+      </plist>
+    dest: /Library/LaunchDaemons/com.labadmin.colima.plist
+    owner: root
+    group: wheel
+    mode: '0644'
+  notify: Load Colima LaunchDaemon
+
+- name: Start Colima service
+  ansible.builtin.command:
+    cmd: "/opt/homebrew/bin/colima start --cpu {{ colima_cpus }} --memory {{ colima_memory }}"
+  register: colima_start_result
+  changed_when: "'already running' not in colima_start_result.stdout.lower()"
+
+- name: Wait for Docker socket
+  ansible.builtin.wait_for:
+    path: /Users/labadmin/.colima/default/docker.sock
+    timeout: 60
+
+- name: Deploy docker-compose.yml to gateway stack
+  ansible.builtin.copy:
+    src: ../hosts/shannon/docker-compose.yml
+    dest: "{{ gateway_stack_dir }}/docker-compose.yml"
+    owner: labadmin
+    group: staff
+    mode: '0644'
+
+- name: Deploy portainer-bootstrap.yml to gateway stack
+  ansible.builtin.copy:
+    src: ../hosts/shannon/portainer-bootstrap.yml
+    dest: "{{ gateway_stack_dir }}/portainer-bootstrap.yml"
+    owner: labadmin
+    group: staff
+    mode: '0644'
+
+- name: Deploy Docker Compose stack
+  ansible.builtin.command:
+    cmd: "docker compose up -d"
+    chdir: "{{ gateway_stack_dir }}"
+  become_user: labadmin
+  register: docker_compose_up_result
+
+- name: Show running containers
+  ansible.builtin.command:
+    cmd: "docker compose ps"
+    chdir: "{{ gateway_stack_dir }}"
+  become_user: labadmin
+  register: docker_compose_ps
+  changed_when: false
+
+- name: Display deployment summary
+  ansible.builtin.debug:
+    msg: |
+      ========================================================
+      GATEWAY NODE DEPLOYMENT COMPLETE
+      ========================================================
+      Colima: Running ({{ colima_cpus }} CPU, {{ colima_memory }}GB RAM)
+      Stack Location: {{ gateway_stack_dir }}
+      Services:
+      {{ docker_compose_ps.stdout | regex_replace('\n', '\n          ') }}
+      ========================================================

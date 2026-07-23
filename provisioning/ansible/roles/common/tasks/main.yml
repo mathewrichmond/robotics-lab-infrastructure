@@ -1,0 +1,133 @@
+---
+- name: Install compute dependencies
+  ansible.builtin.apt:
+    name: "{{ docker_packages }}"
+    state: present
+    update_cache: true
+
+- name: Get primary network interface name
+  ansible.builtin.set_fact:
+    primary_interface: "{{ ansible_default_ipv4.interface }}"
+
+- name: Enable Wake-on-LAN
+  ansible.builtin.command:
+    cmd: "ethtool -s {{ primary_interface }} wol g"
+  changed_when: false
+
+- name: Ensure WoL persists on reboot
+  ansible.builtin.cron:
+    name: "Enable WoL on reboot"
+    special_time: reboot
+    job: "/sbin/ethtool -s {{ primary_interface }} wol g"
+
+- name: Install Docker Engine
+  ansible.builtin.shell:
+    cmd: "curl -fsSL https://get.docker.com | sh"
+    creates: /usr/bin/docker
+
+- name: Install NVIDIA Container Toolkit
+  ansible.builtin.shell:
+    cmd: |
+      distribution=$(. /etc/os-release && echo "$ID$VERSION_ID")
+      curl -s -L https://nvidia.github.io/nvidia-docker/gpgkey | apt-key add -
+      curl -s -L https://nvidia.github.io/nvidia-docker/$distribution/nvidia-docker.list | tee /etc/apt/sources.list.d/nvidia-docker.list
+      apt-get update
+      apt-get install -y nvidia-container-toolkit
+  args:
+    warn: false
+  register: nvidia_toolkit_install
+  changed_when: nvidia_toolkit_install.rc == 0
+  when: install_nvidia_toolkit | bool
+
+- name: Deploy SSSD Configuration
+  ansible.builtin.template:
+    src: templates/sssd.conf.j2
+    dest: /etc/sssd/sssd.conf
+    owner: root
+    group: root
+    mode: '0600'
+  notify: Restart SSSD
+
+- name: Configure SSSD fallback (files first)
+  ansible.builtin.template:
+    src: templates/nsswitch.conf.j2
+    dest: /etc/nsswitch.conf
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart SSH
+
+- name: Auto-create Home Directory on First Login
+  ansible.builtin.lineinfile:
+    path: /etc/pam.d/common-session
+    line: "session optional pam_mkhomedir.so skel=/etc/skel umask=077"
+    state: present
+
+- name: Deploy Sudo Permissions for infra_admins
+  ansible.builtin.template:
+    src: templates/sudoers_infra_admins.j2
+    dest: /etc/sudoers.d/infra_admins
+    owner: root
+    group: root
+    mode: '0440'
+
+- name: Configure SSH to pull keys from SSSD
+  ansible.builtin.blockinfile:
+    path: /etc/ssh/sshd_config
+    block: |
+      AuthorizedKeysCommand /usr/bin/sss_ssh_authorizedkeys
+      AuthorizedKeysCommandUser nobody
+  notify: Restart SSH
+
+- name: Ensure Portainer Edge Agent is deployed natively
+  community.docker.docker_container:
+    name: "{{ portainer_edge_agent_name }}"
+    image: "{{ portainer_edge_agent_image }}"
+    restart_policy: always
+    state: started
+    # NOTE: No 'ports' mapping — the EDGE AGENT initiates an outbound TLS connection
+    # back to Shannon's Portainer Edge endpoint (port 8000/9443). Inbound ports are
+    # never exposed on compute nodes, preserving network isolation.
+    env:
+      EDGE: "1"                          # Enable Edge Agent mode (outbound registration)
+      AGENT_CLUSTER_ADDR: "unix:///var/run/docker.sock"  # Default cluster socket
+      EDGE_ID: "{{ vault_edge_agent_id }}"               # Unique per compute host
+      EDGE_KEY: "{{ vault_edge_agent_key }}"              # Authenticates against Edge group
+    volumes: "{{ portainer_edge_volumes }}"
+
+# --- Break-Glass Local Administrative User Provisioning ----------------------
+# Ensures an emergency local user exists on bare-metal storage, bypassing SSSD/LDAP.
+# If Shannon, Vault, or Authentik are completely unreachable, these credentials
+# provide passwordless root access without any network dependency (paired with the
+# nsswitch.conf `files sss` precedence that resolves /etc/passwd locally first).
+
+- name: Ensure break-glass administrative group exists
+  ansible.builtin.group:
+    name: "{{ breakglass_user }}"
+    state: present
+
+- name: Ensure break-glass administrative user exists
+  ansible.builtin.user:
+    name: "{{ breakglass_user }}"
+    group: "{{ breakglass_user }}"
+    groups: sudo
+    append: true
+    shell: /bin/bash
+    state: present
+    create_home: true
+
+- name: Ensure passwordless sudo capability for break-glass user
+  ansible.builtin.copy:
+    content: "{{ breakglass_user }} ALL=(ALL) NOPASSWD:ALL\n"
+    dest: "/etc/sudoers.d/99-breakglass-{{ breakglass_user }}"
+    owner: root
+    group: root
+    mode: '0440'
+    validate: 'visudo -cf %s'
+
+- name: Deploy break-glass SSH public key
+  ansible.builtin.authorized_key:
+    user: "{{ breakglass_user }}"
+    state: present
+    key: "{{ breakglass_pub_key }}"
+  when: breakglass_pub_key is defined and breakglass_pub_key | length > 0

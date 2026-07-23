@@ -1,0 +1,34 @@
+---
+# ============================================================================
+# Global Safety & Identity Baseline (group_vars/all)
+# ----------------------------------------------------------------------------
+# These variables are available to ALL hosts across the lab infrastructure.
+# They define shared identity mappings, break-glass fallbacks, and storage
+# base paths used by compute, gateway, and storage roles alike.
+# ============================================================================
+
+# --- User Synchronization Strategy ------------------------------------------
+# macOS (Shannon/Mac Mini): UID 504 / GID 20 (staff) — inherited from the labadmin
+# account created during initial provisioning on Darwin hosts.
+# Linux (Spark/Isaac/Fermi Ubuntu or ADM/Linux): standard user UIDs start at 1000,
+# and GID 20 is "dialout" — NOT a usable login group. Role tasks that create the
+# labadmin user on Linux must map to an explicit primary group with UID >= 1000;
+# these globals provide the canonical macOS values used by the gateway role.
+
+labadmin_user: "labadmin"
+labadmin_uid: 504   # macOS standard for non-root admin (staff-adjacent)
+labadmin_gid: 20    # GID 20 = staff on macOS; dialout on Linux — see note above
+
+# --- System Fallback / Break-Glass User Configuration -----------------------
+# When the Authentik LDAP provider on Shannon is unreachable, SSSD falls back to
+# local /etc/passwd lookups (see nsswitch.conf: passwd: files sss). This break-
+# glass user guarantees administrative access without network dependency.
+breakglass_user: "labadmin_local"
+breakglass_pub_key: "{{ vault_breakglass_public_key }}"  # Pulled from encrypted vars/vault.yml
+
+# TODO(roles/common): Add a task to provision {{ breakglass_user }} with the above
+# public key in ~/.ssh/authorized_keys on compute/storage nodes. Scope deferred —
+# gateway (macOS) user creation is handled separately by the gateway role.
+
+# --- Storage Base Paths -----------------------------------------------------
+infra_data_dir: "/var/infra-data"  # Canonical data root for compute node mounts

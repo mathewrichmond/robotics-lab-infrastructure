@@ -1,0 +1,4 @@
+---
+- name: Load Colima LaunchDaemon
+  ansible.builtin.command:
+    cmd: "launchctl load /Library/LaunchDaemons/com.labadmin.colima.plist"

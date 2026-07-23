@@ -1,0 +1,27 @@
+---
+# ============================================================================
+# Storage Node Variables (Fermi — Asustor NAS)
+# ----------------------------------------------------------------------------
+# Applies to the [storage] host group. Fermi runs a Btrfs-backed ADM/Linux
+# filesystem where Copy-on-Write (CoW) must be selectively disabled for database
+# paths (+C attribute) and explicitly enabled for integrity-sensitive directories.
+# ============================================================================
+
+# --- User ID Synchronization --------------------------------------------------
+# macOS baseline values; override in role tasks if Linux UIDs (>= 1000) are used.
+storage_user_uid: 504
+storage_user_gid: 20
+
+# --- Btrfs Safety Settings ---------------------------------------------------
+btrfs_disable_cow: true  # Triggers chattr +C validation playbook task for paths where cow_enabled is false
+
+fermi_directories:
+  - path: "/volume1/gateway-data/dataset-library"
+    mode: "0775"
+    cow_enabled: true   # CoW explicitly ENABLED — tensor self-healing/integrity protected
+  - path: "/volume1/gateway-data/model-registry"
+    mode: "0755"
+    cow_enabled: true
+  - path: "/volume1/gateway-data/postgres"
+    mode: "0700"
+    cow_enabled: false  # CoW explicitly DISABLED — chattr +C applied to prevent fragmentation on database paths

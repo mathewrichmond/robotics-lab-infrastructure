@@ -1,2 +1,9 @@
 vault_authentik_ldap_token: "your-authentik-outpost-token-here"
 vault_breakglass_public_key: "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC0 your-maintenance-public-key-here labadmin-maintenance-key"
+
+# --- Portainer Edge Agent Registration Secrets --------------------------------
+# Each compute node uses these to establish its outbound TLS connection back to the
+# Shannon gateway's Portainer Edge endpoint (port 8000/9443). EDGE_ID must be unique
+# per registered agent; EDGE_KEY authenticates against the configured Edge group.
+vault_edge_agent_id: "compute-edge-node-01"   # Replace with a unique ID per compute host
+vault_edge_agent_key: "your-portainer-edge-registration-key-here"

@@ -1,0 +1,32 @@
+---
+- name: Ensure Fermi target storage folders exist
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ storage_user_uid }}"
+    group: "{{ storage_user_gid }}"
+    mode: "{{ item.mode | default('0755') }}"
+  loop: "{{ fermi_directories }}"
+
+- name: Audit directory emptiness before applying Btrfs attributes
+  ansible.builtin.find:
+    paths: "{{ item.path }}"
+    recurse: false
+    hidden: true
+  register: directory_audits
+  loop: "{{ fermi_directories }}"
+
+- name: Apply No-CoW attribute safely to empty Btrfs folders where CoW is disabled
+  ansible.builtin.command:
+    cmd: "chattr +C {{ item.item.path }}"
+  register: chattr_execution
+  changed_when: "chattr_execution.rc == 0"
+  failed_when: false
+  when: not (item.item.cow_enabled | default(false)) and (directory_audits.results | selectattr('item', 'equalto', item) | first).matched == 0
+  loop: "{{ fermi_directories }}"
+
+- name: Log security notification for non-empty directories skipped by chattr
+  ansible.builtin.debug:
+    msg: "WARNING: Path [{{ item.item.path }}] is not empty. Skipping 'chattr +C' to protect historical data fragmentation tables."
+  when: (directory_audits.results | selectattr('item', 'equalto', item) | first).matched > 0
+  loop: "{{ fermi_directories }}"
