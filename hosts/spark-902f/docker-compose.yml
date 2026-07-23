@@ -56,6 +56,8 @@ services:
       - OPENAI_API_KEY=${OPENHANDS_OPENAI_API_KEY}
       - ANTHROPIC_API_KEY=${OPENHANDS_ANTHROPIC_API_KEY}
       - OLLAMA_BASE_URL=http://ollama:11434  # Route LLM calls through local Ollama inference engine
+    depends_on:
+      - ollama
     restart: always
     networks:
       - lab_network

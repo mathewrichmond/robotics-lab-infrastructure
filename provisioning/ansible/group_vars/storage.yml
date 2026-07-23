@@ -9,6 +9,9 @@
 
 # --- User ID Synchronization --------------------------------------------------
 # Unified labadmin UID/GID (1000:1000) across all nodes for consistent NFS permissions.
+# This matches the anonuid/anongid mapping in nfs-exports.j2 and fermi_directories below.
+# NOTE: On Shannon (macOS), the gateway role creates its user separately with a macOS-native
+# UID (504) — that is fine because Shannon never mounts NFS volumes; it only serves them.
 storage_user_uid: 1000
 storage_user_gid: 1000
 

@@ -13,22 +13,25 @@
     paths: "{{ item.path }}"
     recurse: false
     hidden: true
+    file_type: any
   register: directory_audits
   loop: "{{ fermi_directories }}"
+  loop_control:
+    index_var: dir_idx
 
 - name: Apply No-CoW attribute safely to empty Btrfs folders where CoW is disabled
   ansible.builtin.command:
-    cmd: "chattr +C {{ item.item.path }}"
+    cmd: "chattr +C {{ item.path }}"
   register: chattr_execution
-  changed_when: "chattr_execution.rc == 0"
+  changed_when: true
   failed_when: false
-  when: not (item.item.cow_enabled | default(false)) and (directory_audits.results | selectattr('item', 'equalto', item) | first).matched == 0
+  when: not (item.cow_enabled | default(false)) and (directory_audits.results[dir_idx].files | length == 0)
   loop: "{{ fermi_directories }}"
 
 - name: Log security notification for non-empty directories skipped by chattr
   ansible.builtin.debug:
-    msg: "WARNING: Path [{{ item.item.path }}] is not empty. Skipping 'chattr +C' to protect historical data fragmentation tables."
-  when: (directory_audits.results | selectattr('item', 'equalto', item) | first).matched > 0
+    msg: "WARNING: Path [{{ item.path }}] is not empty. Skipping 'chattr +C' to protect historical data fragmentation tables."
+  when: (directory_audits.results[dir_idx].files | length > 0)
   loop: "{{ fermi_directories }}"
 
 # --- NFS Server Export Configuration ---------------------------------------------

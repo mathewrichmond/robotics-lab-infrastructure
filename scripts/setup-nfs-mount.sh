@@ -28,7 +28,7 @@ mkdir -p "$MOUNT_POINT"
 # --- Add /etc/fstab entry (idempotent) ---------------------------------------
 FSTAB_ENTRY="$NFS_SERVER:$EXPORT_PATH $MOUNT_POINT nfs rw,vers=4,rsize=1048576,wsize=1048576,noatime,timeo=6,retrans=2,_netdev 0 0"
 
-if ! grep -qF "$DATA_IP.*$MOUNT_POINT" /etc/fstab; then
+if ! grep -qF "$NFS_SERVER:$EXPORT_PATH" /etc/fstab; then
     echo "$FSTAB_ENTRY" >> /etc/fstab
     echo "Added fstab entry for $MOUNT_POINT"
 else

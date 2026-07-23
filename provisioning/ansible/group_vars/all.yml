@@ -29,3 +29,13 @@ breakglass_pub_key: "{{ vault_breakglass_public_key }}"  # Pulled from encrypted
 
 # --- Storage Base Paths -----------------------------------------------------
 infra_data_dir: "/var/infra-data"  # Canonical data root for compute node mounts
+
+# --- NFS Export & Mount Configuration (data-driven, no hardcoded IPs) ---------
+nfs_server_ip: "192.168.0.148"        # Fermi NAS control-plane IP
+dataset_library_export_path: "/volume1/dataset-library"   # HDD pool — ML datasets
+model_registry_export_path: "/volume1/model-registry"      # HDD pool — model weights
+
+# Hosts whose /mnt/datasets mount is managed by setup-nfs-mount.sh (tuned 10GbE spec)
+# rather than Ansible's nfs-fstab.j2 template. Prevents fstab entry conflicts.
+spark_hosts:
+  - spark-902f.local
