@@ -48,6 +48,9 @@ Relational databases (PostgreSQL for Authentik, MySQL for Nginx Proxy Manager, S
 #### Rule 3: Enforce nodatacow on Fermi for Container Data
 For any containers running directly on your Asustor NAS (Fermi), state directories must be flagged with the `nodatacow` attribute. Btrfs Copy-on-Write routines fragment active database files quickly, leading to severe performance penalties and volume write degradation.
 
+#### Rule 4: Dedicated High-Speed NFS Data Path for Dataset Transfers
+Spark's SFP/10GbE data NIC (`192.168.0.165`) provides a dedicated high-speed transfer path to Fermi's `dataset-library` volume (accessible via the `datasets.spark.lab` DNS subdomain). This 10GbE link is isolated from the 2.5GbE control plane (`.163`) and uses tuned NFS mount options (`rsize=1M`, `wsize=1M`, `noatime`) for bulk dataset ingestion. Only the `dataset-library` volume is exported over this optimized path — all other volumes remain on the standard 2.5GbE network.
+
 ### Distributed Volume Registry
 
 #### Shannon (Control Gateway — Mac Mini Core i3)

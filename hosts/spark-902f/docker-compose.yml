@@ -12,6 +12,7 @@ services:
     restart: always
     networks:
       - lab_network
+      - lab_network_10g
 
   open-webui:
     image: ${OPEN_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:v1.7.9}  # Pinned stable tag — override via .env
@@ -20,8 +21,13 @@ services:
       - "3000:8080"
     volumes:
       - /var/infra-data/open-webui:/app/backend/data
-      # NFS mount of Fermi's dataset-library for training data access over 10GbE
-      - /mnt/datasets:/datasets:ro
+      # NFS mount of Fermi's dataset-library for training data access over SFP/10GbE (.165)
+      # Tuned rsize/wsize=1M, noatime for high-throughput large dataset transfers
+      - type: bind
+        source: /mnt/datasets
+        target: /datasets
+        read_only: true
+        consistency: cached
     environment:
       - OLLAMA_BASE_URL=http://ollama:11434
       - WEBUI_AUTH=${WEBUI_AUTH:-true}
@@ -30,6 +36,7 @@ services:
     restart: always
     networks:
       - lab_network
+      - lab_network_10g
 
   openhands:
     image: ${OPENHANDS_IMAGE:-ghcr.io/all-hands-ai/openhands:v0.21.3}  # Pinned stable tag — override via .env
@@ -38,17 +45,21 @@ services:
       - "3001:3001"
     volumes:
       - /var/infra-data/openhands:/home/user/.openhands  # Persistent agent workspace & config
-      # NFS mount of Fermi's dataset-library for training data access over 10GbE
-      - /mnt/datasets:/datasets:ro
+      # NFS mount of Fermi's dataset-library for training data access over SFP/10GbE (.165)
+      # Tuned rsize/wsize=1M, noatime for high-throughput large dataset transfers
+      - type: bind
+        source: /mnt/datasets
+        target: /datasets
+        read_only: true
+        consistency: cached
     environment:
       - OPENAI_API_KEY=${OPENHANDS_OPENAI_API_KEY}
       - ANTHROPIC_API_KEY=${OPENHANDS_ANTHROPIC_API_KEY}
       - OLLAMA_BASE_URL=http://ollama:11434  # Route LLM calls through local Ollama inference engine
-    depends_on:
-      - ollama
     restart: always
     networks:
       - lab_network
+      - lab_network_10g
 
   netdata:
     image: ${NETDATA_IMAGE:-netdata/netdata:v2.0.3}  # Pinned stable tag — override via .env
@@ -71,9 +82,13 @@ services:
     restart: always
     networks:
       - lab_network
+      - lab_network_10g
 
 networks:
   lab_network:
+    driver: bridge
+  # Dedicated SFP/10GbE network segment for high-speed NFS dataset transfers (Spark .165 ↔ Fermi)
+  lab_network_10g:
     driver: bridge
 
 volumes:

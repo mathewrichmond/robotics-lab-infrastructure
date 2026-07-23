@@ -18,6 +18,14 @@ btrfs_disable_cow: true  # Triggers chattr +C validation playbook task for paths
 # --- Storage Directory Ledger --------------------------------------------------
 # Paths must match hosts/fermi/docker-compose.yml volume mounts.
 # SSD volumes (/volume2/) for databases, HDD volumes (/volume1/) for datasets.
+# ---------------------------------------------------------------------------------
+# Dual-NFS-Export Strategy (dataset-library only):
+#   1. Control path — exported to 192.168.0.0/24 via Spark's 2.5GbE NIC (.163)
+#      Uses sync, standard rsize/wsize for control-plane traffic and small reads.
+#   2. Data path — exported to 192.168.0.165 via Spark's SFP/10GbE data NIC (.165)
+#      Uses async + noatime + rsize/wsize=1M (1048576) for high-throughput bulk transfers.
+# Both exports use all_squash→labadmin(1000:1000), so dataset-library mode "0775"
+# grants Spark full read-write access as the owning UID/GID without additional ACLs.
 fermi_directories:
   - path: "/volume1/dataset-library"   # ML training data — HDD pool (CoW enabled)
     mode: "0775"

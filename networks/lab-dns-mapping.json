@@ -1,6 +1,7 @@
 {
   "domain": "robotics-lab.org",
   "control_subnet": "192.168.0.0/24",
+  "data_subnet": "192.168.10.0/24",
   "nodes": {
     "shannon": {
       "ip": "192.168.0.15",
@@ -14,7 +15,8 @@
     },
     "spark": {
       "ip": "192.168.0.163",
-      "role": "Autonomous Compute Inference Engine",
+      "data_ip": "192.168.0.165",
+      "role": "Autonomous Compute Inference Engine (Dual-NIC: 2.5GbE control + SFP/10GbE data)",
       "os": "Ubuntu Server Linux"
     },
     "oppy": {
@@ -29,6 +31,8 @@
     "authentik.robotics-lab.org": "192.168.0.15:9000",
     "nginx.robotics-lab.org": "192.168.0.15:81",
     "spark-admin.robotics-lab.org": "192.168.0.163:3000",
-    "openhands.spark.lab": "192.168.0.163:3001"
+    "openhands.spark.lab": "192.168.0.163:3001",
+    "datasets.spark.lab": "192.168.0.165",
+    "spark-10g.robotics-lab.org": "192.168.0.165"
   }
 }

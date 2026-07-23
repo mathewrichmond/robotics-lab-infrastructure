@@ -4,7 +4,11 @@
 # This ensures consistent file ownership regardless of which node's UID wrote the file
 
 # Dataset library — HDD pool for ML datasets, model weights, training data
+# Standard export: all control-plane nodes (.0/24) via 2.5GbE network (Spark .163)
 /volume1/dataset-library    192.168.0.0/24(rw,sync,no_subtree_check,all_squash,anonuid=1000,anongid=1000)
+
+# Optimized export: Spark's SFP/10GbE data NIC (.165) with rsize/wsize=1M for high-throughput transfers
+/volume1/dataset-library    192.168.0.165(rw,async,no_subtree_check,noatime,rsize=1048576,wsize=1048576,all_squash,anonuid=1000,anongid=1000)
 
 # Model registry — HDD pool for MLflow artifacts and checkpoints
 /volume1/model-registry     192.168.0.0/24(rw,sync,no_subtree_check,all_squash,anonuid=1000,anongid=1000)

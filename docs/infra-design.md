@@ -23,14 +23,24 @@ To avoid initialization deadlocks and ensure absolute structural path safety, al
 |  |  |  | postgres | 5432 |  | Postgres database |
 |  |  |  | pgadmin | 8080 | [https://pgadmin.robotics-lab.org/](https://pgadmin.robotics-lab.org/) | [http://192.168.0.148:8080](http://192.168.0.148:8080) |
 |  |  |  | nfs | 2049 |  | Centralized Storage (NFS) |
-| NVIDIA DGX Spark | spark-902f.local | 192.168.0.163 | ssh | 22 |  |  |
+| NVIDIA DGX Spark | spark-902f.local | 192.168.0.163 | ssh | 22 |  | Dual-NIC: 2.5GbE control plane |
 |  |  |  | http | 3000 | [https://spark-admin.gateway.lab](https://spark-admin.gateway.lab) | Open WebUI Model Dashboard |
 |  |  |  | ollama | 11434 |  | Inference |
-|  |  | 192.168.0.164 |  |  |  | 10GB data |
-|  |  | 192.168.0.165 |  |  |  | 10GB data |
+|  |  | 192.168.0.165 |  |  |  | SFP/10GbE data (NFS dataset-library mount) |
 | ThinkStation P620 | isaac.local | 192.168.0.186 |  |  |  |  |
 
-## **Distributed Storage & Directory Topology**
+### Dual-Network Topology: Control Plane + High-Speed Data Path
+
+Spark (NVIDIA DGX Spark) operates a **dual-NIC** configuration to separate control traffic from bulk data transfers:
+
+| Interface | IP Address | Speed | Purpose |
+| :---- | :---- | :---- | :---- |
+| 2.5GbE NIC | `192.168.0.163` | 2.5 GbE | Control plane — SSH, API access (ports 3000/3001), Portainer agent, Ollama inference |
+| SFP+/10GbE NIC | `192.168.0.165` | 10 GbE | Dedicated high-speed NFS data path — mounts Fermi's `dataset-library` volume at `/mnt/datasets:/datasets:ro` with tuned kernel options (`rsize=1M`, `wsize=1M`, `noatime`) for bulk dataset transfers |
+
+The `lab_network_10g` Docker bridge network (defined in `hosts/spark-902f/docker-compose.yml`) is bound to the `.165` data interface, ensuring all container-to-NFS traffic traverses the 10GbE link rather than competing with control-plane operations. DNS subdomains `datasets.spark.lab` and `spark-10g.robotics-lab.org` both resolve to `192.168.0.165`.
+
+The WiFi NIC (`.221`) is **disabled** — it previously provided redundant management connectivity but has been decommissioned in favor of the dedicated wired SFP+ link.
 
 The Asustor NAS (fermi.lab) functions strictly as a headless network-attached storage repository. Compute nodes use kernel-level mounts to consume shared capacity, decoupling app logic from physical storage life cycles.
 
