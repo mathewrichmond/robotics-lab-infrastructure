@@ -96,8 +96,7 @@ This matrix establishes exactly what software components are installed, their ho
   * **Docker Engine Virtualization Runtime:** Standard application coordination plane.
   * **Portainer Agent:** Lightweight agent allowing shannon.lab to orchestrate local container runtimes, update inference stacks, and monitor resource health without manual shell access.
   * **Ollama Inference Daemon Engine:** Local AI engine execution layer that hosts model architectures inside memory arrays to respond to regional API network queries.
-  * **Open WebUI Orchestration Hub:** A containerized management interface bound to port 3000\. It abstracts the Ollama CLI completely, providing point-and-click operations for model pulling/deletion, structural disk space allocation tracking, and live VRAM layer cache monitoring via the Ollama /api/ps endpoint.
-
+  * **Open WebUI Orchestration Hub:** A containerized management interface bound to port 3000\. It abstracts the Ollama CLI completely, providing point-and-click operations for model pulling/deletion, structural disk space allocation tracking, and live VRAM layer cache monitoring via the Ollama /api/ps endpoint.*   **OpenHands AI Agent Runtime:** A containerized autonomous coding agent bound to port 3001\. Routes LLM inference through the local Ollama engine (`OLLAMA_BASE_URL=http://ollama:11434`) for cost-free operation, with optional cloud model fallback via API key injection from `.env`.
 ### **isaac.local (ThinkStation P620)**
 
 * **Install Type:** Dual-boot deployment structure (**Ubuntu Desktop & Windows 11 Pro**).

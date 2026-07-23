@@ -27,6 +27,8 @@
     "vault.robotics-lab.org": "192.168.0.15:8200",
     "portainer.robotics-lab.org": "192.168.0.15:9000",
     "authentik.robotics-lab.org": "192.168.0.15:9000",
-    "nginx.robotics-lab.org": "192.168.0.15:81"
+    "nginx.robotics-lab.org": "192.168.0.15:81",
+    "spark-admin.robotics-lab.org": "192.168.0.163:3000",
+    "openhands.spark.lab": "192.168.0.163:3001"
   }
 }

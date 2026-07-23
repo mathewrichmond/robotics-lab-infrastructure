@@ -1,6 +1,6 @@
 services:
   ollama:
-    image: ollama/ollama:0.6.7  # Pinned stable tag — avoid :latest in production
+    image: ${OLLAMA_IMAGE:-ollama/ollama:0.6.7}  # Pinned stable tag — avoid :latest in production
     container_name: spark_ollama
     ports:
       - "11434:11434"
@@ -10,9 +10,11 @@ services:
       - OLLAMA_HOST=0.0.0.0
       - OLLAMA_KEEP_ALIVE=-1
     restart: always
+    networks:
+      - lab_network
 
   open-webui:
-    image: ghcr.io/open-webui/open-webui:v1.7.9  # Pinned stable tag
+    image: ${OPEN_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:v1.7.9}  # Pinned stable tag — override via .env
     container_name: spark_webui
     ports:
       - "3000:8080"
@@ -22,13 +24,34 @@ services:
       - /mnt/datasets:/datasets:ro
     environment:
       - OLLAMA_BASE_URL=http://ollama:11434
-      - WEBUI_AUTH=true
+      - WEBUI_AUTH=${WEBUI_AUTH:-true}
     depends_on:
       - ollama
     restart: always
+    networks:
+      - lab_network
+
+  openhands:
+    image: ${OPENHANDS_IMAGE:-ghcr.io/all-hands-ai/openhands:v0.21.3}  # Pinned stable tag — override via .env
+    container_name: spark_openhands
+    ports:
+      - "3001:3001"
+    volumes:
+      - /var/infra-data/openhands:/home/user/.openhands  # Persistent agent workspace & config
+      # NFS mount of Fermi's dataset-library for training data access over 10GbE
+      - /mnt/datasets:/datasets:ro
+    environment:
+      - OPENAI_API_KEY=${OPENHANDS_OPENAI_API_KEY}
+      - ANTHROPIC_API_KEY=${OPENHANDS_ANTHROPIC_API_KEY}
+      - OLLAMA_BASE_URL=http://ollama:11434  # Route LLM calls through local Ollama inference engine
+    depends_on:
+      - ollama
+    restart: always
+    networks:
+      - lab_network
 
   netdata:
-    image: netdata/netdata:v2.0.3  # Pinned stable tag
+    image: ${NETDATA_IMAGE:-netdata/netdata:v2.0.3}  # Pinned stable tag — override via .env
     container_name: spark_netdata
     ports:
       - "19999:19999"
@@ -46,6 +69,12 @@ services:
       - /etc/os-release:/etc/os-release:ro
       - netdata_data:/etc/netdata  # Persistent alarm config and state
     restart: always
+    networks:
+      - lab_network
+
+networks:
+  lab_network:
+    driver: bridge
 
 volumes:
   netdata_data:
