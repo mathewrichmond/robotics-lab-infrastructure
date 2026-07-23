@@ -93,8 +93,8 @@
 
 - name: Deploy Vault configuration (vault.hcl) to gateway stack
   ansible.builtin.template:
-    src: templates/vault.hcl.j2
-    dest: "{{ gateway_stack_dir }}/config/vault.hcl"
+    src: vault.hcl.j2
+    dest: "{{ gateway_data_dir }}/vault/config/vault.hcl"
     owner: labadmin
     group: staff
     mode: '0644'
@@ -114,14 +114,14 @@
         - job_name: "spark"
           static_configs:
             - targets: ["192.168.0.163:19999"]
-    dest: "{{ gateway_stack_dir }}/config/prometheus.yml"
+    dest: "{{ gateway_data_dir }}/prometheus/config/prometheus.yml"
     owner: labadmin
     group: staff
     mode: '0644'
 
 - name: Deploy .env file with real secrets to gateway stack
   ansible.builtin.template:
-    src: templates/env.sh.j2
+    src: env.j2
     dest: "{{ gateway_stack_dir }}/.env"
     owner: labadmin
     group: staff

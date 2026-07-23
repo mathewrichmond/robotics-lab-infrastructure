@@ -34,7 +34,7 @@ services:
       - "8201:8201"
     volumes:
       - /var/gateway-data/vault/file:/vault/file
-      - /Users/labadmin/gateway-stack/config/vault.hcl:/vault/config/vault.hcl:ro
+      - /var/gateway-data/vault/config/vault.hcl:/vault/config/vault.hcl:ro
     command: "server -config=/vault/config/vault.hcl"
     cap_add:
       - IPC_LOCK
@@ -51,7 +51,7 @@ services:
     ports:
       - "9090:9090"
     volumes:
-      - /var/gateway-data/nginx/config:/etc/prometheus/prometheus.yml:ro
+      - /var/gateway-data/prometheus/config:/etc/prometheus/prometheus.yml:ro
       - /var/gateway-data/prometheus/data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'

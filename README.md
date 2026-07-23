@@ -232,6 +232,47 @@ All services share the `lab_network` Docker bridge network. The DNS mapping for 
 - Keep Portainer and Vault behind authentication
 - Regular backup of `/var/gateway-data/` volumes on Shannon node
 
+### Ansible Vault: Encrypting Secrets (`vars/vault.yml`)
+
+All secrets live in `provisioning/ansible/vars/vault.yml`. This file ships with placeholder values (`changeme-*`, `your-...`) that **must** be replaced and encrypted before running any provisioning playbook.
+
+#### One-time setup (run once on the provisioning workstation)
+
+1. Fill in real secret values:
+   ```bash
+   cd provisioning/ansible
+   # Edit vars/vault.yml, replacing every changeme-* / your-... value with a strong secret
+   nano vars/vault.yml
+   ```
+
+2. Set a vault password (the file `.vault_pass.txt` is referenced by `ansible.cfg`):
+   ```bash
+   echo "your-strong-vault-passphrase-here-min-32-chars" > .vault_pass.txt
+   chmod 600 .vault_pass.txt
+   # Ensure it's gitignored — confirmed covered by the '*.env' and secrets/ patterns in root .gitignore
+   ```
+
+3. Encrypt:
+   ```bash
+   ansible-vault encrypt vars/vault.yml --vault-password-file .vault_pass.txt
+   ```
+
+4. Verify encryption worked (file should start with `$ANSIBLE_VAULT;1.2;`):
+   ```bash
+   head -n 1 vars/vault.yml
+   git diff --stat vars/vault.yml  # should show a large change as plaintext → ciphertext
+   ```
+
+#### Running playbooks after setup
+
+With `.vault_pass.txt` in place, no `--ask-vault-pass` flag is needed:
+```bash
+ansible-playbook -i inventory.ini playbook.yml          # auto-decrypts via .vault_pass.txt
+ansible-playbook -i inventory.ini configure-breakglass.yml  # consumes vault_breakglass_public_key
+```
+
+If you prefer to be prompted each time instead of using a password file, delete `.vault_pass.txt` and pass `--ask-vault-pass`. The `configure-breakglass.yml` playbook now loads `vars/vault.yml` via `vars_files`, so it works standalone.
+
 ### Critical Hardening Measures
 
 See the **Security Hardening** section above for:

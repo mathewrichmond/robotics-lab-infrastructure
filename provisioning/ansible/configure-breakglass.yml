@@ -3,6 +3,9 @@
   hosts: compute
   become: true
 
+  vars_files:
+    - vars/vault.yml
+
   vars:
     labadmin_user: labadmin
     labadmin_uid: 504
