@@ -2,12 +2,8 @@
 - name: Infrastructure Volume Pre-Flight Provisioning
   hosts: compute
   become: true
-  vars:
-    # Synchronize layout models across common user structures
-    standard_uid: 1000
-    standard_gid: 1000
 
-    # Explicit mapping definitions across individual host nodes
+  tasks:
     shannon_directories:
       - { path: "/var/gateway-data/vault", mode: "0700" }
       - { path: "/var/gateway-data/nginx/data", mode: "0750" }
@@ -36,8 +32,8 @@
       ansible.builtin.file:
         path: "{{ item.path }}"
         state: directory
-        owner: "{{ standard_uid }}"
-        group: "{{ standard_gid }}"
+        owner: "{{ labadmin_uid }}"
+        group: "{{ labadmin_gid }}"
         mode: "{{ item.mode }}"
       loop: "{{ shannon_directories }}"
 
@@ -51,8 +47,8 @@
           ansible.builtin.file:
             path: "{{ item }}"
             state: directory
-            owner: "504"
-            group: "20"
+            owner: "{{ labadmin_uid }}"
+            group: "{{ labadmin_gid }}"
             mode: "0775"
           loop: "{{ fermi_directories }}"
 
@@ -61,22 +57,25 @@
             paths: "{{ item }}"
             recurse: false
             hidden: true
+            file_type: any
           register: directory_audits
           loop: "{{ fermi_directories }}"
+          loop_control:
+            index_var: dir_idx
 
         - name: Apply No-CoW Attribute Safely to Empty Btrfs Folders
           ansible.builtin.command:
             cmd: "chattr +C {{ item }}"
           register: chattr_execution
-          changed_when: "chattr_execution.rc == 0"
+          changed_when: true
           failed_when: false
-          when: (directory_audits.results | selectattr('item', 'equalto', item) | first).matched == 0
+          when: directory_audits.results[dir_idx].files | length == 0
           loop: "{{ fermi_directories }}"
 
         - name: Log Security Notification for Non-Empty Directories
           ansible.builtin.debug:
             msg: "WARNING: Path [{{ item }}] is not empty. Skipping 'chattr +C' to protect historical data fragmentation tables."
-          when: (directory_audits.results | selectattr('item', 'equalto', item) | first).matched > 0
+          when: directory_audits.results[dir_idx].files | length > 0
           loop: "{{ fermi_directories }}"
 
     # ========================================================

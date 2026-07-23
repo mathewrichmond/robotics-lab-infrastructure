@@ -6,11 +6,6 @@
   vars_files:
     - vars/vault.yml
 
-  vars:
-    labadmin_user: labadmin
-    labadmin_uid: 504
-    labadmin_gid: 20
-
   tasks:
     # ========================================================
     # CREATE LOCAL MAINTENANCE USER (Break-Glass Override)

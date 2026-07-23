@@ -31,8 +31,8 @@
     - name: Create labadmin user with UID/GID sync
       ansible.builtin.user:
         name: "{{ labadmin_user }}"
-        uid: 1000
-        group: 1000
+        uid: "{{ labadmin_uid }}"
+        group: "{{ labadmin_gid }}"
         groups: staff
         shell: /bin/bash
         home: /Users/labadmin
@@ -42,8 +42,8 @@
       ansible.builtin.file:
         path: "{{ item.path }}"
         state: directory
-        owner: "1000"
-        group: "1000"
+        owner: "{{ labadmin_uid }}"
+        group: "{{ labadmin_gid }}"
         mode: "{{ item.mode }}"
       loop:
         - { path: "{{ gateway_data_dir }}/vault", mode: "0700" }
@@ -121,40 +121,40 @@
       ansible.builtin.file:
         path: "{{ gateway_stack_dir }}/config"
         state: directory
-        owner: "1000"
-        group: "1000"
+        owner: "{{ labadmin_uid }}"
+        group: "{{ labadmin_gid }}"
         mode: '0755'
 
     - name: Deploy Vault configuration (vault.hcl) to gateway stack
       ansible.builtin.template:
         src: ../provisioning/ansible/templates/vault.hcl.j2
         dest: "{{ gateway_stack_dir }}/config/vault.hcl"
-        owner: "1000"
-        group: "1000"
+        owner: "{{ labadmin_uid }}"
+        group: "{{ labadmin_gid }}"
         mode: '0644'
 
     - name: Deploy .env file with real secrets to gateway stack
       ansible.builtin.template:
         src: ../provisioning/ansible/templates/env.j2
         dest: "{{ gateway_stack_dir }}/.env"
-        owner: "1000"
-        group: "1000"
+        owner: "{{ labadmin_uid }}"
+        group: "{{ labadmin_gid }}"
         mode: '0600'
 
     - name: Deploy docker-compose.yml to gateway stack
       ansible.builtin.copy:
         src: ../hosts/shannon/docker-compose.yml
         dest: "{{ gateway_stack_dir }}/docker-compose.yml"
-        owner: "1000"
-        group: "1000"
+        owner: "{{ labadmin_uid }}"
+        group: "{{ labadmin_gid }}"
         mode: '0644'
 
     - name: Deploy portainer-bootstrap.yml to gateway stack
       ansible.builtin.copy:
         src: ../hosts/shannon/portainer-bootstrap.yml
         dest: "{{ gateway_stack_dir }}/portainer-bootstrap.yml"
-        owner: "1000"
-        group: "1000"
+        owner: "{{ labadmin_uid }}"
+        group: "{{ labadmin_gid }}"
         mode: '0644'
 
     # Phase 4: Initial Stack Deployment

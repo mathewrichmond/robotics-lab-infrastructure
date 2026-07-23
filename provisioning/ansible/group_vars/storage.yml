@@ -8,12 +8,11 @@
 # ============================================================================
 
 # --- User ID Synchronization --------------------------------------------------
-# Unified labadmin UID/GID (1000:1000) across all nodes for consistent NFS permissions.
-# This matches the anonuid/anongid mapping in nfs-exports.j2 and fermi_directories below.
-# NOTE: On Shannon (macOS), the gateway role creates its user separately with a macOS-native
-# UID (504) — that is fine because Shannon never mounts NFS volumes; it only serves them.
-storage_user_uid: 1000
-storage_user_gid: 1000
+# Local labadmin UIDs are per-host (see inventory.ini): Spark=1001, Shannon=504, Fermi=1000.
+# NFS operations on fermi use all_squash + anonuid/anongid mapping to UID 1000 in nfs-exports.j2,
+# so client-side local UIDs do NOT need to match — the export maps all requests to labadmin(1000).
+storage_user_uid: "{{ hostvars[inventory_hostname].labadmin_uid | default(1000) }}"
+storage_user_gid: "{{ hostvars[inventory_hostname].labadmin_gid | default(1000) }}"
 
 # --- Btrfs Safety Settings ---------------------------------------------------
 btrfs_disable_cow: true  # Triggers chattr +C validation playbook task for paths where cow_enabled is false

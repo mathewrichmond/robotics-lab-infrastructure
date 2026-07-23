@@ -70,7 +70,7 @@ services:
       - "19999:19999"
     environment:
       - TZ=America/Los_Angeles
-      - PGID=1000
+      - PGID=${PGID:-1000}
     cap_add:
       - SYS_PTRACE
     security_opt:

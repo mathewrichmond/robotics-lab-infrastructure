@@ -13,8 +13,12 @@
 # On Shannon (macOS), a group and user with these IDs are created during provisioning.
 
 labadmin_user: "labadmin"
-labadmin_uid: 1000
-labadmin_gid: 1000
+# Per-host labadmin UID/GID — overridden by host vars in inventory.ini for each node.
+# LDAP/SSSD is the primary identity source; local UIDs only matter for break-glass fallback
+# and Docker volume ownership. NFS relies on fermi's all_squash+anonuid=1000 mapping, so
+# client-side UIDs do not need to match across hosts (Spark=1001, Shannon=504, Fermi=1000).
+labadmin_uid: "{{ hostvars[inventory_hostname].labadmin_uid | default(1000) }}"
+labadmin_gid: "{{ hostvars[inventory_hostname].labadmin_gid | default(1000) }}"
 
 # --- System Fallback / Break-Glass User Configuration -----------------------
 # When the Authentik LDAP provider on Shannon is unreachable, SSSD falls back to

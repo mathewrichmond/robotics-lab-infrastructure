@@ -42,19 +42,19 @@ install_nvidia_toolkit: true  # Set false in inventory for non-GPU compute nodes
 
 # --- Compute Node Local Mounts ----------------------------------------------
 # Directory ledger consumed by the compute role to create per-service data roots
-# under infra_data_dir. Owner/group use unified labadmin UID/GID (1000).
+# under infra_data_dir. Owner/group use labadmin_uid/labadmin_gid variables (per-host).
 compute_data_directories:
   - path: "{{ infra_data_dir }}/ollama"
-    owner: "1000"
-    group: "1000"
+    owner: "{{ labadmin_uid }}"
+    group: "{{ labadmin_gid }}"
     mode: "0755"
   - path: "{{ infra_data_dir }}/open-webui"
-    owner: "1000"
-    group: "1000"
+    owner: "{{ labadmin_uid }}"
+    group: "{{ labadmin_gid }}"
     mode: "0755"
   - path: "{{ infra_data_dir }}/openhands"
-    owner: "1000"
-    group: "1000"
+    owner: "{{ labadmin_uid }}"
+    group: "{{ labadmin_gid }}"
     mode: "0755"
   - path: "{{ infra_data_dir }}/netdata"
     owner: "root"
