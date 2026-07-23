@@ -1,23 +1,34 @@
+networks:
+  lab_network:
+    driver: bridge
+
 services:
+  # =========================================================================
+  # CORE DATABASES (Pinned to Volume 2 / NVMe SSD for Silence & High IOPS)
+  # =========================================================================
   db:
     image: postgres:16-alpine
     container_name: nas_postgres
     restart: unless-stopped
+    networks:
+      - lab_network
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
     volumes:
-      - /volume1/postgres-data:/var/lib/postgresql/data
+      # SSD Volume: Keeps database write-chatter off the mechanical hard drives
+      - /volume2/postgres-data:/var/lib/postgresql/data
     ports:
       - "5432:5432"
-    # This allows the db to be reached by other nodes in your lab
     command: ["postgres", "-c", "listen_addresses=*"]
 
   pgadmin:
     image: dpage/pgadmin4
     container_name: nas_pgadmin
     restart: unless-stopped
+    networks:
+      - lab_network
     environment:
       PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL}
       PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD}
@@ -30,6 +41,8 @@ services:
     image: mariadb:10.11
     container_name: npm_db
     restart: unless-stopped
+    networks:
+      - lab_network
     ports:
       - "3306:3306"
     environment:
@@ -38,4 +51,49 @@ services:
       MYSQL_USER: ${MYSQL_USER}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD}
     volumes:
-      - /volume1/gateway-data/npm_db:/var/lib/mysql
+      # SSD Volume: Prevents Nginx Proxy Manager logs from thrashing HDDs
+      - /volume2/mariadb-data:/var/lib/mysql
+
+  # =========================================================================
+  # ML DATASET & OBJECT STORAGE (Pinned to Volume 1 / 84TB HDD Pool)
+  # =========================================================================
+  minio:
+    image: minio/minio:latest
+    container_name: nas_minio
+    restart: unless-stopped
+    networks:
+      - lab_network
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-labadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    ports:
+      - "9000:9000"  # S3 API Endpoint (Used by PyTorch/Spark data loaders)
+      - "9001:9001"  # MinIO Web Console UI
+    volumes:
+      # HDD Pool Volume: Massive storage space for WebDataset shards, images, and model weights
+      - /volume1/dataset-library:/data
+
+  # =========================================================================
+  # OPTIONAL: MLFLOW MODEL & ARTIFACT REGISTRY
+  # =========================================================================
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.10.0
+    container_name: nas_mlflow
+    restart: unless-stopped
+    networks:
+      - lab_network
+    depends_on:
+      - db
+      - minio
+    ports:
+      - "5000:5000"
+    environment:
+      - AWS_ACCESS_KEY_ID=${MINIO_ROOT_USER}
+      - AWS_SECRET_ACCESS_KEY=${MINIO_ROOT_PASSWORD}
+      - MLFLOW_S3_ENDPOINT_URL=http://minio:9000
+    command: >
+      mlflow server
+      --backend-store-uri postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      --default-artifact-root s3://mlflow-artifacts/
+      --host 0.0.0.0
