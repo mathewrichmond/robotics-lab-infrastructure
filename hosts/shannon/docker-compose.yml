@@ -1,7 +1,7 @@
 services:
   # --- REVERSE PROXY LAYER (NGINX PROXY MANAGER) ---
   gateway_proxy:
-    image: jc21/nginx-proxy-manager:latest
+    image: jc21/nginx-proxy-manager:2.15.1
     container_name: gateway_proxy
     restart: unless-stopped
     ports:
@@ -26,7 +26,7 @@ services:
 
   # --- SECRET MANAGEMENT PLANE ---
   vault:
-    image: hashicorp/vault:latest
+    image: hashicorp/vault:1.19.3
     container_name: core_vault
     restart: unless-stopped
     ports:
@@ -34,7 +34,7 @@ services:
       - "8201:8201"
     volumes:
       - /var/gateway-data/vault/file:/vault/file
-      - ./config/vault.hcl:/vault/config/vault.hcl:ro
+      - /Users/labadmin/gateway-stack/config/vault.hcl:/vault/config/vault.hcl:ro
     command: "server -config=/vault/config/vault.hcl"
     cap_add:
       - IPC_LOCK
@@ -67,7 +67,7 @@ services:
 
   # --- CENTRALIZED CLUSTER CONTROLLER ---
   portainer:
-    image: portainer/portainer-ce:latest
+    image: portainer/portainer-ce:2.21.5
     container_name: portainer
     restart: always
     ports:

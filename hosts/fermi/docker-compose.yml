@@ -62,7 +62,7 @@ services:
   # ML DATASET & OBJECT STORAGE (Pinned to Volume 1 / 84TB HDD Pool)
   # =========================================================================
   minio:
-    image: minio/minio:pnNc1.20.4.freshclam-beta.8  # Pinned stable tag — avoid :latest in production
+    image: minio/minio:RELEASE.2025-07-20T01-39-39Z-mc  # Pinned stable tag — avoid :latest in production
     container_name: nas_minio
     restart: unless-stopped
     networks:

@@ -66,7 +66,7 @@
 
         - name: Apply No-CoW Attribute Safely to Empty Btrfs Folders
           ansible.builtin.command:
-            cmd: "chattr +C {{ item.item }}"
+            cmd: "chattr +C {{ item }}"
           register: chattr_execution
           changed_when: "chattr_execution.rc == 0"
           failed_when: false
@@ -75,7 +75,7 @@
 
         - name: Log Security Notification for Non-Empty Directories
           ansible.builtin.debug:
-            msg: "WARNING: Path [{{ item.item }}] is not empty. Skipping 'chattr +C' to protect historical data fragmentation tables."
+            msg: "WARNING: Path [{{ item }}] is not empty. Skipping 'chattr +C' to protect historical data fragmentation tables."
           when: (directory_audits.results | selectattr('item', 'equalto', item) | first).matched > 0
           loop: "{{ fermi_directories }}"
 
