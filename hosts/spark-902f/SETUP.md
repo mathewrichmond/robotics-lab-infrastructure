@@ -73,7 +73,10 @@ sudo apt update && sudo apt install -y ansible docker.io
 **Option A — Automated (recommended):**
 ```bash
 ./setup.sh
-# Follow prompts; edit image overrides/auth settings when prompted.
+# Follow prompts; edit image overrides/auth settings when prompted. The script
+# delegates all validation and deployment to Ansible playbooks (including the
+# root-aider management agent). No manual per-variable bash validation is done —
+# Ansible handles idempotency via its task system.
 ```
 
 **Option B — Manual:**
@@ -97,7 +100,8 @@ This will:
 2. Configure SSSD + NSS switch for labadmin LDAP authentication from Shannon's Authentik
 3. Enable Wake-on-LAN on the primary network interface (`ethtool -s <iface> wol g`)
 4. Install NVIDIA Container Toolkit (if `install_nvidia_toolkit=true` in inventory.ini for spark-902f)
-5. Register Portainer Edge Agent with Shannon's Portainer instance (uses vault.yml secrets)
+5. **Deploy Root-Aider Management Agent** — installs a systemd service running on `127.0.0.1:8765` with diagnostics + container ops capabilities, using the API key from `vault_root_aider_api_key` in vars/vault.yml (encrypted)
+6. Register Portainer Edge Agent with Shannon's Portainer instance (uses vault.yml secrets)
 6. Create compute data directories (`/var/infra-data/ollama`, `/var/infra-data/netdata`) owned by labadmin(1001:1001)
 
 > **Vault requirement:** The `compute` role includes `vars_files: [vars/vault.yml]`, so you need either `.vault_pass.txt` in the ansible directory or pass `--ask-vault-pass`.
@@ -148,6 +152,39 @@ echo "Netdata available at http://spark-902f.local:19999"
 # Confirm Fermi datasets are accessible (read-only bind mount in Open WebUI container)
 ls /mnt/datasets/              # on Spark host — should show dataset files
 docker exec spark_webui ls /datasets/   # inside the container
+```
+
+## Root-Aider Agent
+
+Spark includes a root-aider management agent deployed by the Ansible `roles/root-aider/` role during compute provisioning. This daemon runs as a systemd service and provides:
+
+- **Diagnostics API** — GPU utilization, Ollama model status, NFS mount health reporting
+- **Remediation capabilities** — automated container restart on failure, log rotation
+- **Container operations** — start/stop/restart Docker containers via the socket (enabled for all hosts in `container_ops` group)
+- **Local-only binding** — listens on `127.0.0.1:8765`, accessible only via SSH tunnel from Shannon
+
+### Accessing Root-Aider from Shannon
+
+```bash
+# Create an SSH tunnel to access Spark's agent API locally (from Shannon):
+ssh -L 8765:127.0.0.1:8765 labadmin@spark-902f.local -N &
+
+# Health check via curl:
+curl http://127.0.0.1:8765/health \
+  -H "Authorization: Bearer $(grep vault_root_aider_api_key ../../provisioning/ansible/vars/vault.yml | cut -d= -f2)"
+```
+
+### Root-Aider Service Management (on Spark)
+
+```bash
+# Check status:
+sudo systemctl status root-aider-agent
+
+# View logs:
+sudo journalctl -u root-aider-agent -f
+
+# Restart if needed:
+sudo systemctl restart root-aider-agent
 ```
 
 ## Post-Setup Verification Checklist

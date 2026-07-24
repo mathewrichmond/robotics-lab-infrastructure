@@ -1,23 +1,36 @@
 ---
-- name: Provision Gateway Node
+# Main orchestration playbook — provisions all host groups in the lab.
+# The root-aider agent role is included for every group so that Shannon, Fermi,
+# and Spark nodes all get a consistent management daemon installed.
+- name: Provision Gateway Node (root-aider + gateway stack)
   hosts: gateway
   become: true
+  vars_files:
+    - vars/vault.yml
   roles:
+    - role: root-aider
+      tags: [root-aider]
     - role: gateway
       tags: [gateway]
 
-- name: Provision Compute Nodes
+- name: Provision Compute Nodes (root-aider + compute stack)
   hosts: compute
   become: true
   vars_files:
     - vars/vault.yml
   roles:
+    - role: root-aider
+      tags: [root-aider]
     - role: compute
       tags: [compute]
 
-- name: Provision Storage Node
+- name: Provision Storage Node (root-aider + storage stack)
   hosts: storage
   become: true
+  vars_files:
+    - vars/vault.yml
   roles:
+    - role: root-aider
+      tags: [root-aider]
     - role: storage
       tags: [storage]

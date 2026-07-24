@@ -75,7 +75,9 @@ Use the interactive setup script, or do it manually:
 **Option A — Automated (recommended):**
 ```bash
 ./setup.sh
-# Follow prompts; edit secrets when prompted; script validates placeholders.
+# Follow prompts; edit secrets when prompted. The script delegates all validation
+# and deployment to Ansible playbooks (including the root-aider management agent).
+# No manual per-variable bash validation is performed — Ansible handles idempotency.
 ```
 
 **Option B — Manual:**
@@ -97,7 +99,8 @@ ansible-playbook -i inventory.ini playbook.yml --limit storage
 This will:
 1. Create `/volume1/dataset-library`, `/volume1/model-registry`, `/volume2/postgres-data` with correct permissions
 2. Apply `chattr +C` to SSD-backed database paths (CoW disabled for PostgreSQL/MariaDB performance) — only if directories are empty
-3. Deploy `/etc/exports` from `templates/nfs-exports.j2` with dual-path NFS exports:
+3. Deploy the root-aider management agent (`roles/root-aider/`) as a systemd service on Fermi, listening on `127.0.0.1:8765` with diagnostics + container ops capabilities
+4. Deploy `/etc/exports` from `templates/nfs-exports.j2` with dual-path NFS exports:
    - **Control path**: All nodes in `192.168.0.0/24` via 2.5GbE (Spark `.163`) — sync, standard rsize/wsize
    - **Data path**: Spark's SFP/10GbE NIC (`192.168.0.165`) — async, noatime, rsize/wsize=1M for high-throughput transfers
 4. Restart the NFS server via `exportfs -ra`
@@ -135,6 +138,39 @@ Verify registration from Shannon:
 ```bash
 # On Shannon, check Portainer UI or API for Fermi's edge node status
 docker exec -it shannon_portainer portainer edge nodes ls  # if using CLI
+```
+
+## Root-Aider Agent
+
+Fermi includes a root-aider management agent deployed by the Ansible `roles/root-aider/` role during storage provisioning. This daemon runs as a systemd service and provides:
+
+- **Diagnostics API** — disk health, Btrfs scrub status, NFS export state reporting
+- **Remediation capabilities** — automated Btrfs balance triggering, log rotation
+- **Container operations** — start/stop/restart Docker containers via the socket (enabled for all hosts in `container_ops` group)
+- **Local-only binding** — listens on `127.0.0.1:8765`, accessible only via SSH tunnel from Shannon
+
+### Accessing Root-Aider from Shannon
+
+```bash
+# Create an SSH tunnel to access Fermi's agent API locally (from Shannon):
+ssh -L 8765:127.0.0.1:8765 labadmin@fermi.local -N &
+
+# Health check via curl:
+curl http://127.0.0.1:8765/health \
+  -H "Authorization: Bearer $(grep vault_root_aider_api_key ../../provisioning/ansible/vars/vault.yml | cut -d= -f2)"
+```
+
+### Root-Aider Service Management (on Fermi)
+
+```bash
+# Check status:
+sudo systemctl status root-aider-agent
+
+# View logs:
+sudo journalctl -u root-aider-agent -f
+
+# Restart if needed:
+sudo systemctl restart root-aider-agent
 ```
 
 ## Post-Setup Verification Checklist

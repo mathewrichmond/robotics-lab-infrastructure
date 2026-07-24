@@ -3,6 +3,8 @@
   hosts: gateway
   become: true
   gather_facts: true
+  vars_files:
+    - vars/vault.yml
 
   vars:
     labadmin_user: labadmin
@@ -65,7 +67,12 @@
         group: "{{ labadmin_gid }}"
         mode: '0755'
 
-    # Phase 2: Colima Installation
+    # Phase 2a: Install Root-Aider Management Agent
+    - name: Include root-aider agent role (host management daemon)
+      ansible.builtin.include_role:
+        name: root-aider
+
+    # Phase 2b: Colima Installation
     - name: Install Colima via Homebrew
       ansible.builtin.command:
         cmd: "/opt/homebrew/bin/brew install colima"

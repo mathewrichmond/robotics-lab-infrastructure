@@ -24,3 +24,9 @@ vault_portainer_edge_key: "your-portainer-edge-registration-key-here"
 # Used by configure-breakglass.yml to inject emergency local admin access on
 # compute/storage nodes when SSSD/LDAP is unavailable.
 vault_breakglass_public_key: "ssh-ed25519 AAAIC3NzaC1lbotgQ labadmin-maintenance-key"
+
+# --- Root-Aider Agent API Key --------------------------------------------------
+# Shared secret used by the root-aider agent to authenticate requests from the
+# Shannon gateway orchestration layer. Provisioned per-host via Ansible Vault so
+# each node has a unique key for isolation. Rotate periodically.
+vault_root_aider_api_key: "changeme-root-aider-api-key-minimum-32-chars"

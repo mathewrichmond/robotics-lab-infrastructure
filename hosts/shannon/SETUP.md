@@ -63,13 +63,12 @@ From this directory (`hosts/shannon/`):
 ```
 
 The script will:
-1. Verify Ansible is installed and inventory exists
+1. Verify Ansible is installed and inventory exists (prerequisites)
 2. Prompt for a vault passphrase if `.vault_pass.txt` isn't set up yet
-3. Detect placeholder values in `vars/vault.yml` and open your editor to fix them
-4. Encrypt the file with Ansible Vault and verify encryption succeeded
-5. Run a dry-run validation (`--check`) against Shannon
+3. Open your editor to fill in secrets in `vars/vault.yml` (placeholder detection)
+4. Encrypt the file with Ansible Vault, verify encryption succeeded, then run dry-run + live provisioning
 
-If all steps pass, run the real playbook:
+The script is intentionally minimal — all per-variable validation and service deployment is delegated to Ansible playbooks (including the root-aider management agent role). No manual docker compose steps are needed.
 
 ```bash
 cd provisioning/ansible
@@ -113,7 +112,8 @@ ansible-playbook -i inventory.ini onboard-gateway-node.yml \
 ## What the Playbook Does (onboard-gateway-node.yml)
 
 1. **Verify macOS** — asserts `shannon.local` is running Darwin
-2. **Create labadmin user/group** — UID 504, GID 20 (staff), with `/bin/bash` shell
+2. **Install Root-Aider Management Agent** *(Phase 2a)* — deploys a platform-aware host management daemon via Ansible role (`roles/root-aider/`). On macOS, uses launchd (`/Library/LaunchDaemons/`); on Linux, systemd. Listens on `127.0.0.1:8765` with an API key from `vault_root_aider_api_key`. See [Root-Aider Agent](#root-aider-agent) section below for details.
+3. **Create labadmin user/group** — UID 504, GID 20 (staff), with `/bin/bash` shell
 3. **Create service directories** under `/var/gateway-data/` with correct permissions:
    - Vault (`vault/file`, `vault/config`) — mode 0700/0750
    - NGINX Proxy Manager (`nginx/config`, `nginx/data`, `nginx/letsencrypt`)
@@ -131,6 +131,48 @@ ansible-playbook -i inventory.ini onboard-gateway-node.yml \
    - `portainer-bootstrap.yml` — copied from this directory
 8. **Deploy Docker Compose stack** — runs `docker compose up -d` as labadmin user
 9. **Print summary** — shows running containers and connection info
+
+## Root-Aider Agent
+
+Shannon includes a [root-aider](https://github.com/root-aider) management agent deployed by the Ansible `roles/root-aider/` role during provisioning (Phase 2a of onboarding). This daemon runs as a system service and provides:
+
+- **Diagnostics API** — health checks, container status, disk usage reporting
+- **Remediation capabilities** — automated restart of failed services, log rotation
+- **Container operations** — start/stop/restart containers via the Docker socket (enabled for all hosts in `container_ops` group)
+- **Local-only binding** — listens on `127.0.0.1:8765`, accessible only via SSH tunnel from Shannon itself
+
+### Accessing Root-Aider from Shannon
+
+```bash
+# Create an SSH tunnel to access the agent API locally (if needed for remote management):
+ssh -L 8765:127.0.0.1:8765 labadmin@shannon.local -N &
+
+# Health check via curl:
+curl http://127.0.0.1:8765/health \
+  -H "Authorization: Bearer $(grep vault_root_aider_api_key vars/vault.yml | cut -d= -f2)"
+```
+
+### Root-Aider Configuration Variables
+
+| Variable | Source | Description |
+|---|---|---|
+| `root_aider_api_port` | `group_vars/all.yml` | API listen port (default: 8765) |
+| `vault_root_aider_api_key` | `vars/vault.yml` (encrypted) | Shared secret for orchestrator-to-agent auth (min 32 chars) |
+| `root_aider_allow_container_ops` | `group_vars/all.yml` | Enables container start/stop/restart via API (true if host is in `container_ops` group) |
+
+### Root-Aider Service Management
+
+```bash
+# Check status:
+sudo launchctl list root-aider  # macOS (Shannon)
+
+# View logs:
+sudo cat /var/log/root-aider.log  # or journalctl -u root-aider-agent on Linux
+
+# Restart if needed:
+sudo launchctl bootout system /Library/LaunchDaemons/com.root-aider.plist && \
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.root-aider.plist
+```
 
 ## Post-Setup Verification
 

@@ -1,0 +1,212 @@
+# =============================================================================
+# Root-Aider Agent — Host Management Daemon
+# -----------------------------------------------------------------------------
+# Installs and configures a lightweight agent that runs as root on each host.
+# The agent exposes an API endpoint for the central orchestration layer to run
+# diagnostic commands, collect metrics, and perform remediation actions.
+#
+# Platform support:
+#   - Linux (systemd) — fermi NAS, spark compute nodes
+#   - macOS (launchd)  — shannon gateway
+# =============================================================================
+
+- name: Set platform-specific variables for root-aider-agent
+  ansible.builtin.set_fact:
+    root_aider_agent_name: "root-aider-agent"
+    root_aider_install_dir: "/opt/root-aider"
+    root_aider_config_path: "/etc/root-aider/config.yaml"
+    root_aider_log_path: "/var/log/root-aider.log"
+
+- name: Set Linux-specific paths (systemd hosts)
+  ansible.builtin.set_fact:
+    root_aider_systemd_unit: "/etc/systemd/system/root-aider-agent.service"
+    root_aider_config_dir: "/etc/root-aider"
+    root_aider_user_shell: "/usr/sbin/nologin"
+  when: ansible_system != "Darwin"
+
+- name: Set macOS-specific paths (launchd hosts)
+  ansible.builtin.set_fact:
+    root_aider_launchd_plist: "/Library/LaunchDaemons/com.root-aider.agent.plist"
+    root_aider_config_dir: "/etc/root-aider"
+    root_aider_user_shell: "/usr/bin/false"
+  when: ansible_system == "Darwin"
+
+# --- Step 1: Create service user ----------------------------------------------
+- name: Ensure root-aider system group exists (Linux)
+  ansible.builtin.group:
+    name: "{{ root_aider_agent_name }}"
+    state: present
+  when: ansible_system != "Darwin"
+
+- name: Ensure root-aider system user exists (Linux)
+  ansible.builtin.user:
+    name: "{{ root_aider_agent_name }}"
+    group: "{{ root_aider_agent_name }}"
+    home: "{{ root_aider_install_dir }}"
+    shell: "{{ root_aider_user_shell }}"
+    create_home: false
+    system: true
+    state: present
+  when: ansible_system != "Darwin"
+
+# --- Step 2: Create install directory and config ---------------------------------
+- name: Ensure root-aider install directory exists
+  ansible.builtin.file:
+    path: "{{ root_aider_install_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Ensure root-aider config directory exists
+  ansible.builtin.file:
+    path: "{{ root_aider_config_dir }}"
+    state: directory
+    owner: root
+    group: "{{ root_aider_agent_name | default('root') }}"
+    mode: "0750"
+
+- name: Deploy root-aider configuration (config.yaml)
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: "{{ root_aider_config_path }}"
+    owner: root
+    group: "{{ root_aider_agent_name | default('root') }}"
+    mode: "0640"
+  notify: Reload root-aider-agent
+
+# --- Step 3: Deploy the agent binary/script -------------------------------------
+- name: Check if root-aider binary already exists at install path
+  ansible.builtin.stat:
+    path: "{{ root_aider_install_dir }}/root-aider"
+  register: existing_agent_binary
+
+- name: Download and install root-aider binary (Linux)
+  ansible.builtin.get_url:
+    url: "{{ root_aider_download_url }}"
+    dest: "{{ root_aider_install_dir }}/root-aider"
+    owner: root
+    group: root
+    mode: "0755"
+    validate_checksum: true
+  when: not existing_agent_binary.stat.exists and ansible_system != "Darwin"
+
+- name: Download and install root-aider binary (macOS)
+  ansible.builtin.get_url:
+    url: "{{ root_aider_download_url }}"
+    dest: "{{ root_aider_install_dir }}/root-aider"
+    owner: root
+    group: wheel
+    mode: "0755"
+    validate_checksum: true
+  when: not existing_agent_binary.stat.exists and ansible_system == "Darwin"
+
+- name: Verify agent binary is executable
+  ansible.builtin.command: "{{ root_aider_install_dir }}/root-aider --version"
+  register: agent_version_check
+  changed_when: false
+  failed_when: agent_version_check.rc != 0
+
+# --- Step 4: Deploy service unit / launchd plist ---------------------------------
+- name: Deploy systemd service unit (Linux)
+  ansible.builtin.copy:
+    dest: "{{ root_aider_systemd_unit }}"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      [Unit]
+      Description=Root-Aider Host Management Agent
+      After=network-online.target docker.service
+      Wants=network-online.target
+
+      [Service]
+      Type=simple
+      User={{ root_aider_agent_name }}
+      Group={{ root_aider_agent_name }}
+      ExecStart={{ root_aider_install_dir }}/root-aider --config {{ root_aider_config_path }}
+      Restart=on-failure
+      RestartSec=5s
+
+      # Security hardening
+      NoNewPrivileges=true
+      ProtectSystem=strict
+      ProtectHome=true
+      PrivateTmp=true
+      ReadWritePaths=/var/log/root-aider.log /etc/root-aider/
+
+      [Install]
+      WantedBy=multi-user.target
+  when: ansible_system != "Darwin"
+  notify: Restart root-aider-agent
+
+- name: Deploy launchd plist (macOS)
+  ansible.builtin.copy:
+    dest: "{{ root_aider_launchd_plist }}"
+    owner: root
+    group: wheel
+    mode: "0644"
+    content: |
+      <?xml version="1.0" encoding="UTF-8"?>
+      <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+      <plist version="1.0">
+      <dict>
+          <key>Label</key>
+          <string>com.root-aider.agent</string>
+          <key>ProgramArguments</key>
+          <array>
+              <string>{{ root_aider_install_dir }}/root-aider</string>
+              <string>--config</string>
+              <string>{{ root_aider_config_path }}</string>
+          </array>
+          <key>RunAtLoad</key>
+          <true/>
+          <key>KeepAlive</key>
+          <true/>
+          <key>StandardOutPath</key>
+          <string>/var/log/root-aider.log</string>
+          <key>StandardErrorPath</key>
+          <string>/var/log/root-aider.err</string>
+      </dict>
+      </plist>
+  when: ansible_system == "Darwin"
+
+# --- Step 5: Enable and start the service --------------------------------------
+- name: Reload systemd daemon (Linux)
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: ansible_system != "Darwin"
+
+- name: Ensure root-aider-agent is enabled and running (Linux)
+  ansible.builtin.systemd:
+    name: "{{ root_aider_agent_name }}"
+    state: started
+    enabled: true
+  when: ansible_system != "Darwin"
+
+- name: Load launchd daemon (macOS)
+  ansible.builtin.command: launchctl bootstrap system {{ root_aider_launchd_plist }}
+  register: load_result
+  changed_when: "'already bootstrapped' not in load_result.stderr.lower()"
+  failed_when: false
+  when: ansible_system == "Darwin"
+
+# --- Step 6: Configure firewall exception (optional) ---------------------------
+- name: Allow root-aider port through UFW (Linux, if ufw is active)
+  ansible.builtin.command: ufw allow {{ root_aider_api_port }}/tcp comment 'root-aider agent'
+  when:
+    - ansible_system != "Darwin"
+    - ansible_os_family == "Debian" or ansible_os_family == "RedHat"
+  ignore_errors: true
+
+- name: Display root-aider connection info
+  ansible.builtin.debug:
+    msg: |
+      ========================================================
+      ROOT-AIDER AGENT INSTALLED — {{ inventory_hostname }}
+      ========================================================
+      Install dir:   {{ root_aider_install_dir }}
+      Config file:   {{ root_aider_config_path }}
+      API port:      {{ root_aider_api_port }}
+      Service:       {{ root_aider_agent_name | default('com.root-aider.agent') }}
+      ========================================================
