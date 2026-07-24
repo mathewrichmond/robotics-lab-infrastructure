@@ -16,6 +16,7 @@
 .env
 *.env
 secrets/
+.vault_pass.txt
 certs/*.pem
 certs/*.key
 

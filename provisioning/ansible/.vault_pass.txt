@@ -6,7 +6,7 @@
 #
 # SECURITY: Replace the placeholder below with a strong passphrase (>= 32 chars),
 # then run `chmod 600 .vault_pass.txt` so only the provisioning user can read it.
-# Add this file to .gitignore (it is already covered by the '*.env' and secrets/ patterns).
-# =============================================================================
+# This file is explicitly excluded in the root .gitignore as `.vault_pass.txt`.
+# ============================================================================
 
 REPLACE_WITH_STRONG_VAULT_PASSPHRASE_AT_LEAST_32_CHARACTERS_LONG

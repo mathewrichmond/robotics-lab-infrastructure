@@ -52,6 +52,10 @@ cd provisioning/ansible
 ansible-playbook playbook.yml --limit compute
 ```
 
+## Gateway Node First-Time Setup (Shannon)
+
+See [`hosts/shannon/SETUP.md`](https://github.com/mathewrichmond/robotics-lab-infrastructure/blob/main/hosts/shannon/SETUP.md) for a complete step-by-step guide to provisioning Shannon, including secrets setup, vault encryption, and post-deployment verification.
+
 ## Tags
 
 The main playbook defines these tags:
