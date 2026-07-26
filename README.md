@@ -4,6 +4,10 @@ This repository contains the declarative configuration, orchestration stacks, an
 
 Shannon (`shannon.local`) acts as our central control gateway, managing identity, secrets, status monitoring, and power routing, while resource-intensive tasks are run-on-demand on edge compute nodes.
 
+## Dev Host Workflow
+
+Your laptop or development machine is a **dev host** — used to provision target nodes via SSH key-based access, browse filesystems in VSCode Remote-SSH, and run setup scripts remotely. See [`hosts/dev/SETUP.md`](hosts/dev/SETUP.md) for the complete workflow: generating maintenance SSH keys, bootstrapping labadmin access on targets, configuring auto-mounts, and connecting via VSCode.
+
 ---
 
 ## Core Architecture Overview

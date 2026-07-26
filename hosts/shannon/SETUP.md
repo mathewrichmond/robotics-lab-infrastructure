@@ -132,6 +132,20 @@ ansible-playbook -i inventory.ini onboard-gateway-node.yml \
 8. **Deploy Docker Compose stack** — runs `docker compose up -d` as labadmin user
 9. **Print summary** — shows running containers and connection info
 
+## Dev Host Connection
+
+Before running this setup script, configure SSH key-based access from your dev host (laptop):
+
+```bash
+# On your dev host:
+cd hosts/dev
+sh ./setup.sh shannon.local   # generates keys + installs labadmin SSH key on Shannon
+```
+
+This bootstraps password-SSH into the fresh target and installs your dev host's public key as `labadmin`. After that, all access is key-based.
+
+See [`hosts/dev/SETUP.md`](../../hosts/dev/SETUP.md) for full details including VSCode Remote-SSH connection instructions and auto-mount setup.
+
 ## Root-Aider Agent
 
 Shannon includes a [root-aider](https://github.com/root-aider) management agent deployed by the Ansible `roles/root-aider/` role during provisioning (Phase 2a of onboarding). This daemon runs as a system service and provides:

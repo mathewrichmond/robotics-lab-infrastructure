@@ -173,6 +173,20 @@ sudo journalctl -u root-aider-agent -f
 sudo systemctl restart root-aider-agent
 ```
 
+## Dev Host Connection
+
+Before running this setup script, configure SSH key-based access from your dev host (laptop):
+
+```bash
+# On your dev host:
+cd hosts/dev
+sh ./setup.sh fermi.local   # generates keys + installs labadmin SSH key on Fermi
+```
+
+This bootstraps password-SSH into the fresh target and installs your dev host's public key as `labadmin`. After that, all access is key-based.
+
+See [`hosts/dev/SETUP.md`](../../hosts/dev/SETUP.md) for full details including VSCode Remote-SSH connection instructions and auto-mount setup.
+
 ## Post-Setup Verification Checklist
 
 | Check | Command / Action | Expected Result |

@@ -1,0 +1,131 @@
+# Dev Host — First-Time Setup Guide
+
+This document covers the complete workflow for using a **dev host** (your laptop/desktop) to provision and connect to robotics lab target nodes. All instructions are written from the perspective of your dev host machine.
+
+## Overview
+
+The dev host is a management workstation used to:
+1. Bootstrap SSH key-based access on fresh target nodes (via password SSH)
+2. Configure auto-mounts so you can browse targets in VSCode
+3. Connect via **VSCode Remote-SSH** as `labadmin` and run each target's setup script
+
+Dev hosts do **not** run Ansible service roles or the root-aider management agent — they connect *to* targets, not the other way around.
+
+## Prerequisites
+
+| Requirement | Status Check | Notes |
+|---|---|---|
+| SSH client installed | `ssh -V` | macOS: built-in; Linux: install openssh-client |
+| VSCode with Remote-SSH extension | Cmd+Shift+P → "Remote-SSH: ..." | Install from the VSCode marketplace |
+| Ansible (for inventory lookups) | `ansible --version` | Only needed for inventory.ini parsing |
+| sshfs (optional, for mounts) | `sshfs -V` | macOS: `brew install gromgit/fuse-sshfs/sshfs`; Linux: `sudo apt install sshfs` |
+
+## Step-by-Step Setup
+
+### Option A: Use the Automated Helper Script (Recommended)
+
+From this directory (`hosts/dev/`):
+
+```bash
+./setup.sh <target-hostname> [<target-hostname2> ...]
+```
+
+The script will:
+1. **Generate SSH maintenance keypair** — creates `~/.ssh/labadmin-maintenance` (ed25519) if it doesn't already exist (idempotent)
+2. **Bootstrap labadmin access on targets** — for each target hostname argument, prompts for the password and uses `sshpass` (if available) or provides manual instructions to install your public key into `~labadmin/.ssh/authorized_keys`. If key-based access is already working, this step is skipped automatically
+3. **Update SSH config** — adds/updates `~/.ssh/config` entries for each target with hostname, user=labadmin, and the maintenance key path (idempotent)
+4. **Generate mount helpers + VSCode instructions** — creates per-target `mount-<hostname>.sh` scripts in this directory and prints copy-paste VSCode Remote-SSH connection commands
+
+### Option B: Manual Steps
+
+**1. Generate SSH keypair:**
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/labadmin-maintenance -N '' \
+    -C "$(whoami)@$(hostname)"
+chmod 600 ~/.ssh/labadmin-maintenance
+chmod 644 ~/.ssh/labadmin-maintenance.pub
+```
+
+**2. Install key on target (password SSH required):**
+```bash
+# From your dev host, password-SSH into the fresh target as root or temp user:
+ssh root@<target-ip>   # or whatever bootstrap user is configured
+
+# On the TARGET:
+mkdir -p ~labadmin/.ssh
+cat >> ~labadmin/.ssh/authorized_keys << 'KEYEOF'
+$(cat ~/.ssh/labadmin-maintenance.pub)
+KEYEOF
+chmod 700 ~labadmin/.ssh && chmod 600 ~labadmin/.ssh/authorized_keys
+```
+
+**3. Add SSH config entry:**
+```bash
+# Append to ~/.ssh/config:
+Host <short-name>
+    HostName <target-ip-or-hostname>
+    User labadmin
+    IdentityFile ~/.ssh/labadmin-maintenance
+    IdentitiesOnly yes
+```
+
+## Connecting via VSCode Remote-SSH
+
+After running `setup.sh` (or the manual steps above), connect to each target:
+
+1. Open VSCode on your dev host
+2. Press **Cmd+Shift+P** → type "Remote-SSH: Connect to Host"
+3. Select the target hostname from the list (e.g., `shannon`, `fermi`, `spark`)
+4. A new VSCode window opens connected to that remote host as labadmin
+
+Once connected remotely, clone this repo and run setup:
+```bash
+git clone git@github.com:mathewrichmond/robotics-lab-infrastructure.git ~/robotics-lab-infrastructure
+cd ~/robotics-lab-infrastructure/hosts/<hostname>
+./setup.sh
+```
+
+## Auto-Mounting Targets (Optional)
+
+If you want to browse target filesystems directly in VSCode without Remote-SSH, use the generated mount helpers:
+
+```bash
+# Mount a target via SSHFS:
+hosts/dev/mount-shannon.sh     # creates ~/mnt/shannon/
+hosts/dev/mount-fermi.sh        # creates ~/mnt/fermi/
+hosts/dev/mount-spark.sh        # creates ~/mnt/spark/
+```
+
+To unmount: `fusermount -u ~/mnt/<hostname>` (Linux) or `diskutil unmount ~/mnt/<hostname>` (macOS).
+
+## SSH Key Rotation
+
+If you need to regenerate your maintenance key:
+
+```bash
+# Remove old keys from all targets first, then:
+rm ~/.ssh/labadmin-maintenance*
+./setup.sh <target-hostname>   # regenerates + reinstalls everywhere
+```
+
+To remove the key from a specific target's authorized_keys:
+```bash
+ssh labadmin@<hostname> "sed -i '/labadmin-maintenance/d' ~/.ssh/authorized_keys"
+```
+
+## Adding Additional Dev Hosts
+
+Each dev host maintains its own `~/.ssh/labadmin-maintenance` keypair and `~/.ssh/config`. To set up a new laptop/desktop as a dev host:
+
+1. Clone this repo on the new machine
+2. Run `hosts/dev/setup.sh <target-hostname>` — it will generate a fresh key pair for that machine
+3. The script handles installing *this* dev host's public key onto targets (you'll need password access to each target from the new dev host)
+
+## Troubleshooting
+
+| Problem | Solution |
+|---|---|
+| "Permission denied (publickey)" when SSHing as labadmin | Run `setup.sh` again to reinstall your key, or check `~/.ssh/config` for correct IdentityFile path |
+| sshfs mount fails on macOS | Ensure you have the macFUSE framework installed (`brew install --cask macfuse`) and restarted after installation |
+| VSCode Remote-SSH doesn't list target hostname | Check that `~/.ssh/config` has a `Host <name>` entry matching what you expect; reload VSCode window (Cmd+Shift+P → "Developer: Reload Window") |
+| Target not in inventory.ini | Add it to the appropriate group (`[gateway]`, `[compute]`, or `[storage]`) in `provisioning/ansible/inventory.ini`, then re-run setup
