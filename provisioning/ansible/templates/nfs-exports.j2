@@ -10,8 +10,18 @@
 # Optimized export: Spark's SFP/10GbE data NIC (.165) with rsize/wsize=1M for high-throughput transfers
 /volume1/dataset-library    192.168.0.165(rw,async,no_subtree_check,noatime,rsize=1048576,wsize=1048576,all_squash,anonuid=1000,anongid=1000)
 
-# Model registry — HDD pool for MLflow artifacts and checkpoints
+# Model registry — HDD pool for MLflow artifacts, model weights, and Triton layouts
 /volume1/model-registry     192.168.0.0/24(rw,sync,no_subtree_check,all_squash,anonuid=1000,anongid=1000)
 
-# PostgreSQL data — SSD volume (exported for backup access only; not mounted by compute nodes directly)
-/volume2/postgres-data      192.168.0.0/24(rw,sync,no_subtree_check,all_squash,anonuid=1000,anongid=1000)
+# Model manager — HDD pool for Triton model layouts and dispatcher-written weights
+/volume1/model_mgr/weights  192.168.0.0/24(rw,sync,no_subtree_check,all_squash,anonuid=1000,anongid=1000)
+# Optimized data path: Spark's SFP/10GbE NIC (.165) for high-throughput model transfers
+/volume1/model_mgr/weights  192.168.0.165(rw,async,no_subtree_check,noatime,rsize=1048576,wsize=1048576,all_squash,anonuid=1000,anongid=1000)
+
+# Dataset manager — HDD pool for MinIO S3 object storage data and master dataset library
+/volume1/dataset_mgr/s3_data 192.168.0.0/24(rw,sync,no_subtree_check,all_squash,anonuid=1000,anongid=1000)
+# Optimized data path: Spark's SFP/10GbE NIC (.165) for high-throughput dataset transfers
+/volume1/dataset_mgr/s3_data 192.168.0.165(rw,async,no_subtree_check,noatime,rsize=1048576,wsize=1048576,all_squash,anonuid=1000,anongid=1000)
+
+# Dataset library — HDD pool for ML training data (master copy referenced by fiftyone)
+/volume1/dataset_mgr/master  192.168.0.0/24(rw,sync,no_subtree_check,all_squash,anonuid=1000,anongid=1000)

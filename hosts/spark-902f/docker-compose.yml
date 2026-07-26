@@ -1,4 +1,40 @@
 services:
+
+  # =========================================================================
+  # TRITON INFERENCE SERVER (Spatial/Planner Models — Model 3)
+  # -------------------------------------------------------------------------
+  # Hot-reloaded by fermi's model-dispatcher via MLflow webhooks. Uses explicit
+  # control mode so the dispatcher can call /v2/repository/models/{name}/load
+  # atomically without restarting the container. NFS mount points to Fermi NAS
+  # (/volume1/model_mgr/weights) where the dispatcher writes Triton layouts.
+  # =========================================================================
+  triton:
+    image: ${TRITON_IMAGE:-nvcr.io/nvidia/tritonserver:24.01-py3}  # Pinned stable tag — override via .env
+    container_name: spark_triton
+    restart: unless-stopped
+    runtime: nvidia
+    ports:
+      - "8000:8000" # HTTP API (inference + model control)
+      - "8001:8001" # gRPC API
+      - "8002:8002" # Prometheus Metrics
+    volumes:
+      # NFS mount pointing to NAS Fermi (/volume1/model_mgr/weights) — dispatcher writes here
+      - /mnt/nas/model_weights:/models
+    command: >
+      tritonserver
+      --model-repository=/models
+      --model-control-mode=explicit  # Uses API calls for atomic model loading (hot-reload via webhook)
+      --allow-http=true
+      --allow-grpc=true
+      --repository-poll-interval-s=30
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
   ollama:
     image: ${OLLAMA_IMAGE:-ollama/ollama:0.6.7}  # Pinned stable tag — avoid :latest in production
     container_name: spark_ollama
@@ -86,8 +122,33 @@ services:
       - lab_network
       - lab_network_10g
 
+  # =========================================================================
+  # VECTOR TELEMETRY SHIPPER (Inference Feedback Loop — Model 4)
+  # -------------------------------------------------------------------------
+  # Ships high-loss/anomaly inference events from robot telemetry to Fermi NAS.
+  # Reads JSON logs written by the closed-loop pipeline, filters for loss_score > 0.35
+  # or anomaly=true, compresses with gzip, and sinks to MinIO bucket 'telemetry-mcap'.
+  # =========================================================================
+  vector-shipper:
+    image: ${VECTOR_IMAGE:-timberio/vector:0.36.0-alpine}  # Pinned stable tag — override via .env
+    container_name: spark_vector_shipper
+    restart: unless-stopped
+    ports:
+      - "514:514" # Syslog input for any local syslog sources (optional)
+    volumes:
+      # Telemetry logs from robot inference pipeline — JSON per event
+      - /var/log/telemetry:/var/log/telemetry:ro  # Read-only — vector only reads & ships
+      # Vector configuration file
+      - ./config/vector.toml:/etc/vector/vector.toml:ro
+    environment:
+      # MinIO S3 credentials for Fermi NAS (192.168.0.148)
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER:-labadmin}
+      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD:-changeme}
+    command: ["--config", "/etc/vector/vector.toml"]
+    networks:
+      - lab_network
+
 networks:
-  lab_network:
     driver: bridge
   # Dedicated SFP/10GbE network segment for high-speed NFS dataset transfers (Spark .165 ↔ Fermi)
   lab_network_10g:

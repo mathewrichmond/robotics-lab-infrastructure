@@ -98,6 +98,10 @@ This matrix establishes exactly what software components are installed, their ho
   * **NFSv4 Server Daemon Engine:** Coordinates continuous storage volume exports to compute node kernels.
   * **Private Docker Registry Container:** Dedicated local application storage node listening on internal port 5000 to buffer custom image drops compiled during software update cycles.
   * **Portainer-managed Docker stacks:** Centralized deployment of storage-adjacent services, including the PostgreSQL database, using declarative Compose stacks managed through the Portainer web interface.
+  * **MinIO S3 Object Store (ports 9000/API + 9001/console):** High-performance S3-compatible object storage for ML datasets (`datasets` bucket), model artifacts (`models` bucket — used as MLflow artifact root via `s3://models/`), and compressed telemetry feedback (`telemetry-mcap` bucket with gzip compression). Initialized by a dedicated `minio-init` container that creates all three buckets on startup.
+  * **MLflow Tracking Server (port 5000):** Model experiment tracking with artifacts stored in MinIO's `s3://models/` bucket. Emits webhook events (`model_version_alias.created`) consumed by the model-dispatcher for hot-reload of inference engines.
+  * **FiftyOne Dataset Viewer (port 5151):** Interactive dataset inspection and visualization tool mounted to `/volume1/dataset_mgr/master` — provides web-based exploration of ML training datasets over NFS.
+  * **Model Dispatcher Service (port 5050):** Python webhook listener that receives MLflow `model_version_alias.created` events, downloads artifacts from MinIO (`s3://models/`), and hot-reloads inference engines: writes TensorRT `.engine` files to Triton's model repository layout (`/triton_models/<name>/<version>/model.plan` + `config.pbtxt`) then calls the Triton HTTP API `/v2/repository/models/{name}/load`; or POSTs dynamic Modelfiles to Spark's Ollama `/api/create`.
 
 ### **spark-902f.local (NVIDIA DGX Spark)**
 
