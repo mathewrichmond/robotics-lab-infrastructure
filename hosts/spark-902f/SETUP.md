@@ -20,6 +20,7 @@ This guide covers the complete first-time provisioning of **Spark** (`spark-902f
 | `spark_webui` | ghcr.io/open-webui/open-webui:v1.7.9 | 3000→8080 | Web UI for Ollama chat/completion | `/var/infra-data/open-web-ui` + NFS bind mount to `/datasets` |
 | `spark_openhands` | ghcr.io/all-hands-ai/openhands:v0.21.3 | 3001 | AI agent runtime with autonomous coding | `/var/infra-data/openhands` + NFS bind mount to `/datasets` |
 | `spark_netdata` | netdata/netdata:v2.0.3 | 19999 | Real-time system metrics & monitoring | Docker-managed |
+| `spark_vector` | timberio/vector:0.36.0 | n/a | Telemetry shipper (filters high-loss/anomaly events and ships to MinIO) | system package / /etc/vector/vector.toml |
 
 > **Note:** Open WebUI and OpenHands both access Fermi's dataset library via a read-only NFS bind mount at `/mnt/datasets`. This is mounted over Spark's SFP/10GbE data NIC for high-throughput ML training data transfers.
 
@@ -97,12 +98,17 @@ ansible-playbook -i inventory.ini playbook.yml --limit compute
 
 This will:
 1. Install common packages (sssd, sssd-tools, libpam-sss, ethtool, curl, git)
-2. Configure SSSD + NSS switch for labadmin LDAP authentication from Shannon's Authentik
-3. Enable Wake-on-LAN on the primary network interface (`ethtool -s <iface> wol g`)
-4. Install NVIDIA Container Toolkit (if `install_nvidia_toolkit=true` in inventory.ini for spark-902f)
-5. **Deploy Root-Aider Management Agent** — installs a systemd service running on `127.0.0.1:8765` with diagnostics + container ops capabilities, using the API key from `vault_root_aider_api_key` in vars/vault.yml (encrypted)
-6. Register Portainer Edge Agent with Shannon's Portainer instance (uses vault.yml secrets)
-6. Create compute data directories (`/var/infra-data/ollama`, `/var/infra-data/netdata`) owned by labadmin(1001:1001)
+2. Install Vector telemetry shipper and deploy `/etc/vector/vector.toml` (reads
+  telemetry logs and ships high-loss/anomaly events to Fermi MinIO)
+  - If a host-local config exists at `hosts/spark-902f/config/vector.toml` in
+    the repository, Ansible will deploy that file in preference to the default
+    template.
+3. Configure SSSD + NSS switch for labadmin LDAP authentication from Shannon's Authentik
+4. Enable Wake-on-LAN on the primary network interface (`ethtool -s <iface> wol g`)
+5. Install NVIDIA Container Toolkit (if `install_nvidia_toolkit=true` in inventory.ini for spark-902f)
+6. **Deploy Root-Aider Management Agent** — installs a systemd service running on `127.0.0.1:8765` with diagnostics + container ops capabilities, using the API key from `vault_root_aider_api_key` in vars/vault.yml (encrypted)
+7. Register Portainer Edge Agent with Shannon's Portainer instance (uses vault.yml secrets)
+8. Create compute data directories (`/var/infra-data/ollama`, `/var/infra-data/netdata`) owned by labadmin(1001:1001)
 
 > **Vault requirement:** The `compute` role includes `vars_files: [vars/vault.yml]`, so you need either `.vault_pass.txt` in the ansible directory or pass `--ask-vault-pass`.
 

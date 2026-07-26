@@ -1,0 +1,79 @@
+# =============================================================================
+# Vector Telemetry Shipper Configuration (Inference Feedback Loop)
+# -----------------------------------------------------------------------------
+# Reads JSON telemetry logs from /var/log/telemetry/*.json, filters for:
+#   - High-loss/anomaly inference events (loss_score > 0.35 || .anomaly == true)
+#   - Operational telemetry from the model-dispatcher service (event_type set)
+# Compresses with gzip and ships to MinIO S3 bucket 'telemetry-mcap' on Fermi NAS.
+#
+# This closes two feedback loops:
+# 1. Robot inference failures → telemetry logs → vector shipper → MinIO S3 → training pool → MLflow retraining cycle.
+# 2. Model dispatcher operational events (deployments, errors) → same pipeline for observability & alerting.
+# =============================================================================
+
+# --------------------------------------------------------------------------- #
+# Sources — Read JSON log files written by robot inference pipelines          #
+# and the model-dispatcher service (Fermi NAS).                               #
+# --------------------------------------------------------------------------- #
+[sources.inference_logs]
+type = "file"
+include = "/var/log/telemetry/*.json"
+ignore_older = 86400  # Skip files older than 24 hours (seconds)
+
+# Parse each line as JSON — fields like loss_score, anomaly are extracted here
+[sources.inference_logs.decode]
+type = "json"
+
+# --------------------------------------------------------------------------- #
+# Transforms — Filter for high-loss / anomaly events AND dispatcher ops       #
+# --------------------------------------------------------------------------- #
+[transforms.filter_high_loss]
+type = "filter"
+inputs = ["inference_logs"]
+
+# Forward events where:
+# - loss_score exceeds 0.35 OR the event is flagged as anomaly (inference feedback), OR
+# - the event has an 'event_type' field (dispatcher operational telemetry)
+condition = '.loss_score > 0.35 || .anomaly == true || .event_type != null'
+
+# Add metadata about which node shipped this event (for dataset provenance)
+[transforms.filter_high_loss.enrichment]
+"shipper_node" = "spark-902f.local"
+"compression" = "gzip"
+
+# --------------------------------------------------------------------------- #
+# Sinks — Ship filtered events to MinIO S3 bucket                             #
+# --------------------------------------------------------------------------- #
+[sinks.nas_minio_s3]
+type = "aws_s3"
+inputs = ["filter_high_loss"]
+
+# Fermi NAS MinIO endpoint (192.168.0.148:9000) — same as fermi/docker-compose.yml
+endpoint = "http://192.168.0.148:9000"
+bucket = "telemetry-mcap"
+region = "us-east-1"
+
+# Credentials from environment variables (set in spark .env.template)
+auth.strategy = "v4"
+auth.access_key_id = "${MINIO_ROOT_USER}"
+auth.secret_access_key = "${MINIO_ROOT_PASSWORD}"
+
+# Compress with gzip for high-loss/anomaly events — reduces bandwidth + storage
+compression = "gzip"
+
+# Encode as JSON (preserves all fields including loss_score, anomaly flag)
+encoding.codec = "json"
+
+# Batch settings for efficient bulk uploads to MinIO
+[sinks.nas_minio_s3.batch]
+max_bytes = 1048576    # 1 MB batch size
+max_events = 100       # or 100 events, whichever comes first
+timeout_secs = 5
+
+# File key format — organize by date for easy querying in training pipelines
+key_prefix = "spark-902f/%Y/%m/%d/"
+filename_suffix = ".json.gz"
+
+# Healthcheck — verify connectivity to MinIO on startup (required for docker-compose)
+[sinks.nas_minio_s3.healthcheck]
+enabled = true

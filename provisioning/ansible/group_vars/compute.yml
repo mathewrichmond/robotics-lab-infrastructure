@@ -66,3 +66,14 @@ compute_data_directories:
     owner: "{{ labadmin_uid }}"
     group: "{{ labadmin_gid }}"
     mode: "0755"
+
+# --- Vector Telemetry Shipper (defaults) ------------------------------------
+vector_enabled: true
+vector_minio_endpoint: "http://192.168.0.148:9000"
+vector_minio_bucket: "telemetry-mcap"
+vector_minio_region: "us-east-1"
+# These may be provided via vault or host vars; template falls back to placeholders
+vector_minio_access_key: "{{ minio_root_user | default('MINIO_ROOT_USER') }}"
+vector_minio_secret_key: "{{ minio_root_password | default('MINIO_ROOT_PASSWORD') }}"
+vector_shipper_node: "{{ inventory_hostname }}"
+vector_key_prefix: "{{ inventory_hostname }}/%Y/%m/%d/"

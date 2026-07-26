@@ -51,7 +51,7 @@ echo -e "${BOLD}${BLUE}"
 cat <<'BANNER'
 ╔═══════════════════════════════════════════════════════════╗
 ║   Spark Compute Node — Setup Helper                      ║
-║  Ollama · Open WebUI · OpenHands · netdata · NFS Mounts  ║
+║  Ollama · Open WebUI · OpenHands · netdata · vector · NFS ║
 ╚═══════════════════════════════════════════════════════════╝
 BANNER
 echo -e "${NC}"
@@ -113,8 +113,9 @@ Spark uses two sources of configuration:
 1. Host-local .env file (image overrides, PGID, optional API keys)
 2. vars/vault.yml encrypted with Ansible Vault (compute role includes it)
 
-The root-aider agent will be deployed by Ansible alongside your services — no
-manual per-variable validation needed here; the playbook handles idempotency.
+The root-aider agent and the Vector telemetry shipper will be deployed by
+Ansible alongside your services — no manual per-variable validation needed
+here; the playbook handles idempotency.
 INSTRUCTIONS
 echo ""
 
@@ -142,6 +143,10 @@ else
         ansible-playbook -i inventory.ini playbook.yml --limit compute --tags compute
         log_ok "Compute node provisioned (SSSD, Docker, root-aider agent)."
     fi
+
+    echo ""
+    log_info "Ansible installs the Vector telemetry shipper and deploys /etc/vector/vector.toml."
+    log_info "If you plan to run the containerized shipper via docker compose, ensure config/vector.toml exists in this directory."
 
     echo ""
     if confirm "Deploy Docker Compose stack now?"; then

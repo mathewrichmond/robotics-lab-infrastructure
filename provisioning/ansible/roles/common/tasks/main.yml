@@ -95,6 +95,49 @@
       EDGE_KEY: "{{ vault_portainer_edge_key }}"          # Authenticates against Edge group
     volumes: "{{ portainer_edge_volumes }}"
 
+# --- Vector telemetry shipper installation & config -------------------------
+- name: Add Timber Vector APT GPG key
+  ansible.builtin.apt_key:
+    url: https://packages.timber.io/gpg.key
+    state: present
+
+- name: Add Timber Vector APT repository
+  ansible.builtin.apt_repository:
+    repo: "deb [arch=amd64] https://packages.timber.io/vector/deb {{ ansible_lsb.codename | default('focal') }} main"
+    state: present
+
+- name: Install Vector telemetry agent
+  ansible.builtin.apt:
+    name: vector
+    state: present
+    update_cache: true
+  when: vector_enabled | default(true)
+
+ - name: Check for repo-hosted Vector config
+  ansible.builtin.stat:
+    path: "{{ playbook_dir }}/../hosts/{{ inventory_hostname }}/config/vector.toml"
+  register: repo_vector_config
+
+- name: Deploy host-specific Vector config (if present in repo)
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../hosts/{{ inventory_hostname }}/config/vector.toml"
+    dest: /etc/vector/vector.toml
+    owner: root
+    group: root
+    mode: '0644'
+  when: repo_vector_config.stat.exists
+  notify: Restart Vector
+
+- name: Deploy Vector configuration file (default template)
+  ansible.builtin.template:
+    src: templates/vector.toml.j2
+    dest: /etc/vector/vector.toml
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Restart Vector
+  when: vector_enabled | default(true) and not (repo_vector_config.stat.exists | default(false))
+
 # --- Break-Glass Local Administrative User Provisioning ----------------------
 # Ensures an emergency local user exists on bare-metal storage, bypassing SSSD/LDAP.
 # If Shannon, Vault, or Authentik are completely unreachable, these credentials

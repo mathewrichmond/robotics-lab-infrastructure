@@ -1,0 +1,52 @@
+# =============================================================================
+# Vector Telemetry Shipper Configuration (deployed via Ansible template)
+# -----------------------------------------------------------------------------
+# Reads JSON telemetry logs from /var/log/telemetry/*.json, filters for high-loss
+# or anomaly events (loss_score > 0.35 || .anomaly == true), compresses with gzip,
+# and ships to MinIO S3 bucket configured below. Values are templated from
+# Ansible group/host vars when available.
+# =============================================================================
+
+[sources.inference_logs]
+type = "file"
+include = "/var/log/telemetry/*.json"
+ignore_older = 86400  # Skip files older than 24 hours (seconds)
+
+[sources.inference_logs.decode]
+type = "json"
+
+[transforms.filter_high_loss]
+type = "filter"
+inputs = ["inference_logs"]
+condition = '.loss_score > 0.35 || .anomaly == true'
+
+[transforms.filter_high_loss.enrichment]
+"shipper_node" = "{{ vector_shipper_node | default(inventory_hostname) }}"
+"compression" = "gzip"
+
+[sinks.nas_minio_s3]
+type = "aws_s3"
+inputs = ["filter_high_loss"]
+
+# Endpoint & bucket (override via group_vars/host_vars)
+endpoint = "{{ vector_minio_endpoint | default('http://192.168.0.148:9000') }}"
+bucket = "{{ vector_minio_bucket | default('telemetry-mcap') }}"
+region = "{{ vector_minio_region | default('us-east-1') }}"
+
+auth.strategy = "v4"
+auth.access_key_id = "{{ vector_minio_access_key | default(minio_root_user | default('MINIO_ROOT_USER')) }}"
+auth.secret_access_key = "{{ vector_minio_secret_key | default(minio_root_password | default('MINIO_ROOT_PASSWORD')) }}"
+
+compression = "gzip"
+encoding.codec = "json"
+
+[sinks.nas_minio_s3.batch]
+max_bytes = 1048576
+max_events = 100
+timeout_secs = 5
+
+key_prefix = "{{ vector_key_prefix | default('spark-902f/%Y/%m/%d/') }}"
+filename_suffix = ".json.gz"
+
+[sinks.nas_minio_s3.healthcheck]
+enabled = true
