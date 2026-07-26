@@ -20,16 +20,17 @@ labadmin_user: "labadmin"
 labadmin_uid: "{{ hostvars[inventory_hostname].labadmin_uid | default(1000) }}"
 labadmin_gid: "{{ hostvars[inventory_hostname].labadmin_gid | default(1000) }}"
 
-# --- System Fallback / Break-Glass User Configuration -----------------------
-# When the Authentik LDAP provider on Shannon is unreachable, SSSD falls back to
-# local /etc/passwd lookups (see nsswitch.conf: passwd: files sss). This break-
-# glass user guarantees administrative access without network dependency.
-breakglass_user: "labadmin_local"
-breakglass_pub_key: "{{ vault_breakglass_public_key }}"  # Pulled from encrypted vars/vault.yml
+# --- Maintenance / Break-Glass SSH Key Configuration -------------------------
+# The canonical maintenance public key is stored encrypted in vars/vault.yml as
+# vault_breakglass_public_key. It is provisioned into labadmin's authorized_keys on
+# ALL host groups by the roles/ssh-keys/ role (included in playbook.yml). This gives
+# every node a local fallback login path when SSSD/LDAP or Shannon are unreachable —
+# no separate break-glass user is needed; labadmin handles both LDAP and local keys.
+maintenance_pub_key: "{{ vault_breakglass_public_key }}"  # Pulled from encrypted vars/vault.yml
 
-# TODO(roles/common): Add a task to provision {{ breakglass_user }} with the above
-# public key in ~/.ssh/authorized_keys on compute/storage nodes. Scope deferred —
-# gateway (macOS) user creation is handled separately by the gateway role.
+# Legacy aliases retained for backward compatibility with existing templates/scripts.
+breakglass_user: "labadmin_local"      # Deprecated — kept for reference only; no separate user is created.
+breakglass_pub_key: "{{ maintenance_pub_key }}"
 
 # --- Storage Base Paths -----------------------------------------------------
 infra_data_dir: "/var/infra-data"  # Canonical data root for compute node mounts
@@ -52,3 +53,10 @@ root_aider_api_port: "8765"          # Local-only port; access via SSH tunnel
 # Container operations capability — enabled only on hosts that manage Docker stacks
 # (gateway runs Colima/Docker; compute nodes run Ollama/OpenWebUI/etc.)
 root_aider_allow_container_ops: "{{ true if 'container_ops' in group_names else false }}"
+
+# Root-Aider acts as labadmin for user-level operations (docker compose, git, file edits).
+# The agent itself runs as root but performs these actions via `sudo -u {{ admin_user }}`.
+admin_user: "labadmin"               # User that root-aider impersonates for repo/docker/git ops
+
+# Per-host labadmin home directory — /home on Linux, /Users on macOS (Shannon gateway)
+labadmin_home_dir: "{{ '/Users/' + admin_user if ansible_system == 'Darwin' else '/home/' + admin_user }}"

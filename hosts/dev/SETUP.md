@@ -17,7 +17,7 @@ Dev hosts do **not** run Ansible service roles or the root-aider management agen
 |---|---|---|
 | SSH client installed | `ssh -V` | macOS: built-in; Linux: install openssh-client |
 | VSCode with Remote-SSH extension | Cmd+Shift+P → "Remote-SSH: ..." | Install from the VSCode marketplace |
-| Ansible (for inventory lookups) | `ansible --version` | Only needed for inventory.ini parsing |
+| Ansible (for target provisioning) | `ansible --version` | Required for ongoing key management via roles/ssh-keys/ |
 | sshfs (optional, for mounts) | `sshfs -V` | macOS: `brew install gromgit/fuse-sshfs/sshfs`; Linux: `sudo apt install sshfs` |
 
 ## Step-by-Step Setup
@@ -32,11 +32,18 @@ From this directory (`hosts/dev/`):
 
 The script will:
 1. **Generate SSH maintenance keypair** — creates `~/.ssh/labadmin-maintenance` (ed25519) if it doesn't already exist (idempotent)
-2. **Bootstrap labadmin access on targets** — for each target hostname argument, prompts for the password and uses `sshpass` (if available) or provides manual instructions to install your public key into `~labadmin/.ssh/authorized_keys`. If key-based access is already working, this step is skipped automatically
-3. **Update SSH config** — adds/updates `~/.ssh/config` entries for each target with hostname, user=labadmin, and the maintenance key path (idempotent)
-4. **Generate mount helpers + VSCode instructions** — creates per-target `mount-<hostname>.sh` scripts in this directory and prints copy-paste VSCode Remote-SSH connection commands
+2. **Configure SSH config + optional one-time bootstrap** — for each target hostname argument, checks whether key-based access to `labadmin@<target>` is already working; if not, offers an optional password-SSH bootstrap so Ansible has an entry point on a fresh host. Also updates `~/.ssh/config` with per-target entries (idempotent)
+3. **Generate mount helpers + VSCode instructions** — creates per-target `mount-<hostname>.sh` scripts in this directory and prints copy-paste VSCode Remote-SSH connection commands
+
+> **Note:** Target-side SSH key provisioning is owned by Ansible's `roles/ssh-keys/` role (see `provisioning/ansible/playbook.yml`). This script handles only dev-host configuration. For ongoing key management use:
+> ```bash
+> ansible-playbook -i provisioning/ansible/inventory.ini \
+>   --limit <group> --tags ssh-keys provisioning/ansible/playbook.yml
+> ```
 
 ### Option B: Manual Steps
+
+If you prefer to do things manually instead of using the helper script:
 
 **1. Generate SSH keypair:**
 ```bash
@@ -46,19 +53,23 @@ chmod 600 ~/.ssh/labadmin-maintenance
 chmod 644 ~/.ssh/labadmin-maintenance.pub
 ```
 
-**2. Install key on target (password SSH required):**
+**2. Install key on target (one-time bootstrap):**
+On a fresh target, you need to get your public key into `~labadmin/.ssh/authorized_keys`. After the one-time password-SSH install, ongoing provisioning is handled by Ansible — see below for details:
 ```bash
 # From your dev host, run this single command — it will prompt for the labadmin password:
 ssh labadmin@<target-ip> "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys" <<< "$(cat ~/.ssh/labadmin-maintenance.pub)"
 chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys   # fix perms if needed (rare)
 ```
 
-If you have `sshpass` installed and want to avoid interactive prompts:
-```bash
-sshpass -p '<labadmin-password>' ssh labadmin@<target-ip> "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys" <<< "$(cat ~/.ssh/labadmin-maintenance.pub)"
-```
-
 **3. Add SSH config entry:**
+```bash
+# Append to ~/.ssh/config:
+Host <short-name>
+    HostName <target-ip-or-hostname>
+    User labadmin
+    IdentityFile ~/.ssh/labadmin-maintenance
+    IdentitiesOnly yes
+```
 ```bash
 # Append to ~/.ssh/config:
 Host <short-name>

@@ -1,10 +1,24 @@
+# =============================================================================
+# DEPRECATED — DO NOT USE FOR NEW PROVISIONING
+# -----------------------------------------------------------------------------
+# This file is preserved for historical reference only. SSH key provisioning has
+# been consolidated into the roles/ssh-keys/ role, which is included in playbook.yml
+# for all host groups (gateway, compute, storage) via:
+#
+#   ansible-playbook -i inventory.ini --tags ssh-keys playbook.yml
+#
+# The original content of configure-breakglass.yml follows below. It used the
+# vault_breakglass_public_key variable directly; that has been replaced by the
+# maintenance_pub_key model defined in vars/vault.yml and consumed by roles/ssh-keys/.
+# =============================================================================
+
 ---
-- name: Configure Emergency Break-Glass Administrative Access
+- name: Configure Emergency Break-Glass Administrative Access (DEPRECATED)
   hosts: compute
   become: true
 
   vars_files:
-    - vars/vault.yml
+    - ../vars/vault.yml
 
   tasks:
     # ========================================================

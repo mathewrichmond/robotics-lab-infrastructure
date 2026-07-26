@@ -1,0 +1,40 @@
+# =============================================================================
+# SSH Keys Role — Unified Maintenance Key Provisioning
+# -----------------------------------------------------------------------------
+# Provisions the canonical maintenance public key (from vault_breakglass_public_key)
+# into labadmin's authorized_keys on ALL host groups. This replaces both:
+#   - provisioning/ansible/configure-breakglass.yml (legacy break-glass playbook)
+#   - hosts/dev/setup.sh manual sshpass bootstrap of keys onto targets
+#
+# The dev-host setup script now only handles *dev-side* configuration (SSH config
+# entries, mount helpers). Target key provisioning is fully managed by Ansible.
+#
+# Platform support:
+#   - Linux compute/storage nodes — /home/{{ labadmin_user }}/.ssh/authorized_keys
+#   - macOS gateway node          — /Users/{{ labadmin_user }}/.ssh/authorized_keys
+# =============================================================================
+
+- name: Set platform-specific home directory for labadmin user
+  ansible.builtin.set_fact:
+    labadmin_home_dir: "{{ '/home/' + labadmin_user if ansible_system != 'Darwin' else '/Users/' + labadmin_user }}"
+
+- name: Ensure .ssh directory exists for {{ labadmin_user }} ({{ ansible_system }})
+  ansible.builtin.file:
+    path: "{{ labadmin_home_dir }}/.ssh"
+    state: directory
+    owner: "{{ labadmin_uid | default('root') }}"
+    group: "{{ labadmin_gid | default(labadmin_user) }}"
+    mode: '0700'
+
+- name: Check if maintenance key already present in authorized_keys (idempotency check)
+  ansible.builtin.command: "grep -qF '{{ maintenance_pub_key }}' {{ labadmin_home_dir }}/.ssh/authorized_keys"
+  register: key_check_result
+  changed_when: false
+  failed_when: false
+
+- name: Inject maintenance public key into authorized_keys (if not already present)
+  ansible.builtin.authorized_key:
+    user: "{{ labadmin_user }}"
+    state: present
+    key: "{{ maintenance_pub_key }}"
+  when: maintenance_pub_key | length > 0

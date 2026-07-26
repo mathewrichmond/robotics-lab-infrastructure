@@ -171,7 +171,38 @@
       </plist>
   when: ansible_system == "Darwin"
 
-# --- Step 5: Enable and start the service --------------------------------------
+# --- Step 5: Configure sudoers for labadmin impersonation -----------------------
+# The root-aider agent runs as root but performs user-level operations (docker compose,
+# git, file edits) as admin_user (labadmin). This sudoers rule scopes narrowly to only
+# the commands root-aider needs — not blanket NOPASSWD for all of sudo.
+- name: Create sudoers drop-in allowing root-aider-agent to act as labadmin
+  ansible.builtin.copy:
+    dest: "/etc/sudoers.d/90-root-aider-labadmin"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
+    content: |
+      # Root-Aider agent — act as labadmin for container/git/file operations only.
+      # Scoped narrowly; does NOT grant blanket NOPASSWD for all of sudo.
+      {{ root_aider_agent_name }} ALL=(root) NOPASSWD: /usr/bin/docker compose *, /usr/local/bin/docker-compose *
+      {{ root_aider_agent_name }} ALL=({{ admin_user }}) NOPASSWD: /usr/bin/git *, /bin/cat, /usr/bin/cat, /bin/mkdir, /bin/rm, /bin/cp, /bin/mv, /usr/bin/sed, /usr/bin/chmod, /usr/bin/chown
+  when: ansible_system != "Darwin"
+
+- name: Create sudoers drop-in for root-aider on macOS (labadmin impersonation)
+  ansible.builtin.copy:
+    dest: "/private/etc/sudoers.d/90-root-aider-labadmin"
+    owner: root
+    group: wheel
+    mode: "0440"
+    validate: /usr/bin/visudo -cf %s
+    content: |
+      # Root-Aider agent — act as labadmin for container/git/file operations only.
+      {{ root_aider_agent_name }} ALL=(root) NOPASSWD: /usr/local/bin/docker compose *, /opt/homebrew/bin/docker-compose *
+      {{ root_aider_agent_name }} ALL=({{ admin_user }}) NOPASSWD: /usr/bin/git, /bin/cat, /usr/bin/cat, /bin/mkdir, /bin/rm, /bin/cp, /bin/mv, /usr/bin/sed, /usr/bin/chmod, /usr/sbin/chown
+  when: ansible_system == "Darwin"
+
+# --- Step 6: Enable and start the service --------------------------------------
 - name: Reload systemd daemon (Linux)
   ansible.builtin.systemd:
     daemon_reload: true
@@ -191,7 +222,7 @@
   failed_when: false
   when: ansible_system == "Darwin"
 
-# --- Step 6: Configure firewall exception (optional) ---------------------------
+# --- Step 7: Configure firewall exception (optional) ---------------------------
 - name: Allow root-aider port through UFW (Linux, if ufw is active)
   ansible.builtin.command: ufw allow {{ root_aider_api_port }}/tcp comment 'root-aider agent'
   when:

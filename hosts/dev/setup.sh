@@ -3,10 +3,18 @@
 # Dev Host — Target Provisioning Setup Helper
 # -----------------------------------------------------------------------------
 # Run this from your laptop/dev host to prepare a target node for labadmin SSH
-# access. The workflow is: password-SSH into the fresh target, install the dev
-# host's maintenance key as labadmin, configure SSH config + auto-mounts on the
-# dev host so you can browse the target in VSCode Remote-SSH. All steps are
-# idempotent — safe to re-run if interrupted or for adding new targets later.
+# access. The workflow is: password-SSH into the fresh target (optional, one-time),
+# configure SSH config + auto-mounts on the dev host so you can browse the
+# target in VSCode Remote-SSH. All steps are idempotent — safe to re-run if
+# interrupted or for adding new targets later.
+#
+# Target-side SSH key provisioning is now handled by Ansible via the roles/ssh-keys/
+# role (see provisioning/ansible/playbook.yml). This script only manages dev-host-side
+# configuration (keygen, ssh_config, mount helpers) and can optionally bootstrap
+# access on a fresh target using password-SSH so that Ansible has an entry point.
+# For ongoing key management use:
+#   ansible-playbook -i provisioning/ansible/inventory.ini \
+#     --limit <group> --tags ssh-keys provisioning/ansible/playbook.yml
 # =============================================================================
 
 set -euo pipefail
@@ -55,7 +63,7 @@ if [[ $# -lt 1 ]]; then
 fi
 
 # --- Step 1: Generate SSH maintenance keypair ---------------------------------
-log_info "Step 1/4 — Generating maintenance SSH key..."
+log_info "Step 1/3 — Generating maintenance SSH key..."
 
 SSH_DIR="$HOME/.ssh"
 KEY_NAME="labadmin-maintenance"
@@ -79,125 +87,86 @@ else
     log_ok "Generated ed25519 keypair: $PRIV_KEY"
 fi
 
-# --- Step 2: Bootstrap SSH key onto each target -------------------------------
-log_info "Step 2/4 — Bootstrapping labadmin access on targets..."
-
-if [[ ! -f "${ANSIBLE_DIR}/inventory.ini" ]]; then
-    log_error "inventory.ini not found at ${ANSIBLE_DIR}"
-    exit 1
-fi
+# --- Step 2: Configure SSH config + optional one-time bootstrap per target ----
+log_info "Step 2/3 — Configuring SSH access for targets..."
 
 for TARGET in "$@"; do
     echo ""
     echo -e "${BOLD}Target: $TARGET${NC}"
 
-    # Look up host details from inventory.ini
-    INVENTORY_LINE=$(grep "^${TARGET%%.*}\." "${ANSIBLE_DIR}/inventory.ini" 2>/dev/null || \
-                     grep -E "^\s*${TARGET}\b" "${ANSIBLE_DIR}/inventory.ini" 2>/dev/null || true)
-
-    if [[ -z "$INVENTORY_LINE" ]]; then
-        log_warn "Target '$TARGET' not found in inventory.ini — proceeding with hostname only."
-        TARGET_IP="$TARGET"
-        BOOTSTRAP_USER=""
-    else
-        # Extract ansible_host and ansible_user from the inventory line
-        TARGET_IP=$(echo "$INVENTORY_LINE" | grep -oP 'ansible_host=\K\S+' || echo "")
-        BOOTSTRAP_USER=$(echo "$INVENTORY_LINE" | grep -oP 'ansible_user=\K\S+' || echo "labadmin")
-    fi
-
-    HOST_TO_SSH="${TARGET_IP:-$TARGET}"
-    USER_FOR_BOOTSTRAP="${BOOTSTRAP_USER:-labadmin}"
-
-    # Check if key is already installed (idempotent)
+    # Check if key-based SSH already works (Ansible ssh-keys role provisioned it)
     if ssh -o BatchMode=yes -o ConnectTimeout=5 \
-        -i "$PRIV_KEY" "labadmin@${HOST_TO_SSH}" 'echo' &>/dev/null 2>&1; then
-        log_ok "Key-based access to labadmin@${TARGET} already working — skipping bootstrap."
+        -i "$PRIV_KEY" "labadmin@${TARGET}" 'echo' &>/dev/null 2>&1; then
+        log_ok "Key-based access to labadmin@${TARGET} already working."
     else
-        echo ""
-        read -rs -p "  Enter password for ${USER_FOR_BOOTSTRAP}@${HOST_TO_SSH}: " SSH_PASS && echo ""
+        log_warn "No key-based SSH access to ${TARGET} yet."
 
-        # Use sshpass if available, otherwise fall back to manual instructions
-        if command -v sshpass &>/dev/null; then
-            install_key_to_target() {
-                local host="$1" user="$2" pass="$3" pubkey="$4"
-                # SSH as the target user (labadmin) with password and append our
-                # public key directly into their ~/.ssh/authorized_keys. No root
-                # access required — this works because we have labadmin's password.
-                sshpass -p "$pass" ssh -o StrictHostKeyChecking=no \
-                    "${user}@${host}" "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys << 'KEYEOF'
-$(cat "$pubkey")
-KEYEOF
-chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys" 2>/dev/null || return 1
-            }
+        # Offer optional password-SSH bootstrap so Ansible has an entry point.
+        if confirm "Attempt one-time password bootstrap for ${TARGET}? (recommended)"; then
+            echo ""
+            read -rs -p "  Enter password for labadmin@${TARGET}: " SSH_PASS && echo ""
 
-            if install_key_to_target "$HOST_TO_SSH" "$USER_FOR_BOOTSTRAP" "$SSH_PASS" "$PUB_KEY"; then
-                log_ok "Key installed on ${TARGET}."
-            else
-                # Fallback: macOS (shannon) may use /Users/labadmin as home dir,
-                # but since we're SSHing AS labadmin the ~ should resolve correctly.
-                sshpass -p "$SSH_PASS" ssh -o StrictHostKeyChecking=no \
-                    "${USER_FOR_BOOTSTRAP}@${HOST_TO_SSH}" "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys << 'KEYEOF'
+            if command -v sshpass &>/dev/null; then
+                if sshpass -p "$SSH_PASS" ssh -o StrictHostKeyChecking=no \
+                    "labadmin@${TARGET}" "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys << 'KEYEOF'
 $(cat "$PUB_KEY")
 KEYEOF
-chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys" 2>/dev/null || {
-                    log_error "Could not install key on ${TARGET}. You may need to do this manually."
-                    echo "    Manual: SSH as labadmin and run:"
-                    echo "      ssh ${USER_FOR_BOOTSTRAP}@${HOST_TO_SSH}"
-                    echo "      mkdir -p ~/.ssh"
-                    echo "      cat >> ~/.ssh/authorized_keys <<< '\$(cat $PUB_KEY)'"
-                    echo "      chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys"
-                }
+chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys" 2>/dev/null; then
+                    log_ok "Key installed on ${TARGET} via password-SSH."
+                else
+                    log_error "Could not install key on ${TARGET}. See manual instructions below."
+                fi
+            else
+                log_warn "sshpass not installed — cannot automate. Manual bootstrap required:"
+                echo ""
+                echo "    ssh labadmin@${TARGET}"
+                echo "    mkdir -p ~/.ssh"
+                echo "    cat >> ~/.ssh/authorized_keys <<< '\$(cat $PUB_KEY)'"
+                echo "    chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys"
             fi
-        else
-            log_warn "sshpass not installed — providing manual bootstrap instructions."
-            echo ""
-            echo "    Run this manually to install your key on ${TARGET}:"
-            echo "      ssh ${USER_FOR_BOOTSTRAP}@${HOST_TO_SSH}"
-            echo "      mkdir -p ~/.ssh"
-            echo "      cat >> ~/.ssh/authorized_keys <<< '\$(cat $PUB_KEY)'"
-            echo "      chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys"
-            confirm "Did you manually install the key?" || { log_error "Cannot continue without key installed."; exit 1; }
+
+            # Verify key access now works
+            if ssh -o BatchMode=yes -o ConnectTimeout=5 \
+                -i "$PRIV_KEY" "labadmin@${TARGET}" 'echo' &>/dev/null 2>&1; then
+                log_ok "Key-based SSH to labadmin@${TARGET} verified."
+            else
+                log_error "Could not verify key access to ${TARGET}. Check the target host."
+            fi
         fi
 
-        # Verify key access now works
-        if ssh -o BatchMode=yes -o ConnectTimeout=5 \
-            -i "$PRIV_KEY" "labadmin@${HOST_TO_SSH}" 'echo' &>/dev/null 2>&1; then
-            log_ok "Key-based SSH to labadmin@${TARGET} verified."
-        else
-            log_error "Could not verify key access to labadmin@${TARGET}. Check the target host."
-            exit 1
-        fi
+        echo ""
+        echo -e "${YELLOW}NOTE:${NC} Ongoing key management is handled by Ansible. Run:"
+        echo "  ansible-playbook -i provisioning/ansible/inventory.ini \\"
+        echo "    --limit <group> --tags ssh-keys provisioning/ansible/playbook.yml"
     fi
 
-    # --- Step 3: Update ~/.ssh/config (idempotent) ---------------------------
+    # --- Update ~/.ssh/config (idempotent) -----------------------------------
     SSH_CONFIG="$HOME/.ssh/config"
-    if [[ -f "$SSH_CONFIG" ]] && grep -q "^Host ${TARGET%%.*}$" "$SSH_CONFIG"; then
-        log_ok "SSH config entry for ${TARGET%%.*} already exists — updating."
-    fi
+    if [[ ! -f "$SSH_CONFIG" ]]; then touch "$SSH_CONFIG"; chmod 600 "$SSH_CONFIG"; fi
+
+    SHORT_NAME="${TARGET%%.*}"
 
     # Remove existing block and re-add (idempotent update)
-    if [[ -f "$SSH_CONFIG" ]]; then
-        grep -v "^Host ${TARGET%%.*}$" "$SSH_CONFIG" | \
-            awk "/^Host /{p=0} /^# --- BEGIN ${TARGET%%.*} ---/{p=1;next} /^# --- END ${TARGET%%.*} ---/{p=0;next} !p" > "${SSH_CONFIG}.tmp" || true
-        mv "${SSH_CONFIG}.tmp" "$SSH_CONFIG" 2>/dev/null || true
-    fi
+    grep -v "^Host ${SHORT_NAME}$" "$SSH_CONFIG" | \
+        awk "/^Host /{p=0} /^# --- BEGIN ${SHORT_NAME} ---/{p=1;next} /^# --- END ${SHORT_NAME} ---/{p=0;next} !p" > "${SSH_CONFIG}.tmp" || true
+    mv "${SSH_CONFIG}.tmp" "$SSH_CONFIG" 2>/dev/null || true
 
     cat >> "$SSH_CONFIG" <<EOF
 
-# --- BEGIN ${TARGET%%.*} --- (managed by hosts/dev/setup.sh)
-Host ${TARGET%%.*}
-    HostName ${HOST_TO_SSH}
+# --- BEGIN ${SHORT_NAME} --- (managed by hosts/dev/setup.sh)
+Host ${SHORT_NAME}
+    HostName ${TARGET}
     User labadmin
     IdentityFile ${PRIV_KEY}
     IdentitiesOnly yes
-# --- END ${TARGET%%.*} ---
+# --- END ${SHORT_NAME} ---
 EOF
 
-    echo -e "${GREEN}[OK]${NC} SSH config updated for ${TARGET%%.*}"
+    echo -e "${GREEN}[OK]${NC} SSH config updated for ${SHORT_NAME}"
 done
 
-# --- Step 4: Generate mount helpers + VSCode instructions --------------------
-log_info "Step 4/4 — Generating auto-mount helpers and VSCode instructions..."
+# --- Step 3: Generate mount helpers + VSCode instructions --------------------
+log_info "Step 3/3 — Generating auto-mount helpers and VSCode instructions..."
 
 MOUNT_DIR="$HOME/mnt"
 mkdir -p "$MOUNT_DIR"
