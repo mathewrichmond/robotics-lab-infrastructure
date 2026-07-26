@@ -167,6 +167,7 @@ services:
       MLFLOW_TRACKING_URI: "http://mlflow:5000"
       MINIO_ENDPOINT: "http://minio:9000"  # Internal container name for MinIO access
       TRITON_NFS_PATH: "/triton_models"    # Mount point shared with Triton's model repository
+      TRITON_HTTP_URL: "${TRITON_HTTP_URL:-http://triton:8000}"  # Override for cross-host or proxied access
       SPARK_OLLAMA_ENDPOINT: "http://192.168.0.163:11434"  # Spark DGX Ollama API for LLM hot-reload
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-labadmin}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
