@@ -38,7 +38,7 @@ The entire stack is hosted in a system-standard directory to ensure path stabili
 
 ### **Key Configurations**
 
-* **Colima:** Configured for 2 CPUs / 4GB RAM. Starts via /Library/LaunchDaemons/com.labadmin.colima.plist.
+* **Colima:** Configured for 2 CPUs / 4GB RAM. Starts via `/Library/LaunchDaemons/com.labadmin.colima.plist` with **bridged networking** (`--network-mode bridged --network-interface en0`) so all gateway services are directly reachable at `shannon.local` (192.168.0.15) without port forwarding, and to support Wake-on-LAN broadcast traffic.
 * **Vault Config:** Uses vault.hcl and requires manual **Unsealing** after any reboot.
 
 ### **Current Services**
@@ -83,7 +83,7 @@ services:
       timeout: 10s
       retries: 3
   vault:
-    image: hashicorp/vault:2.0.3
+    image: hashicorp/vault:1.19.3
     container_name: core_vault
     restart: unless-stopped
     entrypoint: ["sh", "-c", "VAULT_SKIP_CHOWN=true vault server -config=/vault/config/vault.hcl"]
