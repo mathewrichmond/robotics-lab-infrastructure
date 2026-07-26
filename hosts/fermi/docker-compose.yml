@@ -158,23 +158,30 @@ services:
   # Listens to MLflow model promotion webhooks and hot-reloads Triton/Ollama serving engines.
   # See hosts/fermi/services/dispatcher/dispatcher_service.py for implementation details.
   model-dispatcher:
-    image: python:3.11-slim
+    build: ./services/dispatcher          # Builds from Dockerfile + pyproject.toml
+    image: ghcr.io/mathewrichmond/model-dispatcher:v0.1.0
     container_name: nas_model_dispatcher
     restart: unless-stopped
     networks:
       - lab_network
+    ports:
+      - "5050:5050"   # Expose webhook endpoint for MLflow callbacks
     environment:
       MLFLOW_TRACKING_URI: "http://mlflow:5000"
-      MINIO_ENDPOINT: "http://minio:9000"  # Internal container name for MinIO access
-      TRITON_NFS_PATH: "/triton_models"    # Mount point shared with Triton's model repository
+      MINIO_ENDPOINT: "http://minio:9000"          # Internal container name for MinIO access
+      TRITON_NFS_PATH: "/triton_models"            # Mount point shared with Triton's model repository
       TRITON_HTTP_URL: "${TRITON_HTTP_URL:-http://triton:8000}"  # Override for cross-host or proxied access
-      SPARK_OLLAMA_ENDPOINT: "http://192.168.0.163:11434"  # Spark DGX Ollama API for LLM hot-reload
+      SPARK_OLLAMA_ENDPOINT: "http://192.168.0.163:11434"       # Spark DGX Ollama API for LLM hot-reload
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-labadmin}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
     volumes:
       - /volume1/model_mgr/weights:/triton_models  # Direct mount — dispatcher writes Triton layouts here
-      - ./services/dispatcher:/app                # Local code mount (dispatcher_service.py)
-    command: ["python", "/app/dispatcher_service.py"]
+      - /var/log/telemetry:/var/log/telemetry       # Shared telemetry log dir for Vector to ship
+    healthcheck:
+      test: ["CMD", "python", "-c", "import requests,sys; sys.exit(0 if requests.get('http://localhost:5050/healthz', timeout=5).status_code==200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
 
   # =========================================================================
   # NAS SYSTEM MONITORING (Lightweight telemetry for disk I/O, network)
