@@ -149,6 +149,7 @@ services:
       - lab_network
 
 networks:
+  lab_network:
     driver: bridge
   # Dedicated SFP/10GbE network segment for high-speed NFS dataset transfers (Spark .165 ↔ Fermi)
   lab_network_10g:
