@@ -48,15 +48,14 @@ chmod 644 ~/.ssh/labadmin-maintenance.pub
 
 **2. Install key on target (password SSH required):**
 ```bash
-# From your dev host, password-SSH into the fresh target as root or temp user:
-ssh root@<target-ip>   # or whatever bootstrap user is configured
+# From your dev host, run this single command — it will prompt for the labadmin password:
+ssh labadmin@<target-ip> "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys" <<< "$(cat ~/.ssh/labadmin-maintenance.pub)"
+chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys   # fix perms if needed (rare)
+```
 
-# On the TARGET:
-mkdir -p ~labadmin/.ssh
-cat >> ~labadmin/.ssh/authorized_keys << 'KEYEOF'
-$(cat ~/.ssh/labadmin-maintenance.pub)
-KEYEOF
-chmod 700 ~labadmin/.ssh && chmod 600 ~labadmin/.ssh/authorized_keys
+If you have `sshpass` installed and want to avoid interactive prompts:
+```bash
+sshpass -p '<labadmin-password>' ssh labadmin@<target-ip> "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys" <<< "$(cat ~/.ssh/labadmin-maintenance.pub)"
 ```
 
 **3. Add SSH config entry:**
