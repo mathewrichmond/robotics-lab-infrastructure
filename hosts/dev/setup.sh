@@ -102,11 +102,11 @@ for TARGET in "$@"; do
     else
         # Extract ansible_host and ansible_user from the inventory line
         TARGET_IP=$(echo "$INVENTORY_LINE" | grep -oP 'ansible_host=\K\S+' || echo "")
-        BOOTSTRAP_USER=$(echo "$INVENTORY_LINE" | grep -oP 'ansible_user=\K\S+' || echo "root")
+        BOOTSTRAP_USER=$(echo "$INVENTORY_LINE" | grep -oP 'ansible_user=\K\S+' || echo "labadmin")
     fi
 
     HOST_TO_SSH="${TARGET_IP:-$TARGET}"
-    USER_FOR_BOOTSTRAP="${BOOTSTRAP_USER:-root}"
+    USER_FOR_BOOTSTRAP="${BOOTSTRAP_USER:-labadmin}"
 
     # Check if key is already installed (idempotent)
     if ssh -o BatchMode=yes -o ConnectTimeout=5 \
@@ -120,26 +120,32 @@ for TARGET in "$@"; do
         if command -v sshpass &>/dev/null; then
             install_key_to_target() {
                 local host="$1" user="$2" pass="$3" pubkey="$4"
-                # Try creating labadmin user + installing key (Linux) or just adding key (macOS/existing)
+                # SSH as the target user (labadmin) with password and append our
+                # public key directly into their ~/.ssh/authorized_keys. No root
+                # access required — this works because we have labadmin's password.
                 sshpass -p "$pass" ssh -o StrictHostKeyChecking=no \
-                    "${user}@${host}" "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys <<< '$(cat "$pubkey")' && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys" 2>/dev/null || {
-                    # If direct append fails, try with sudo for root user creating labadmin home
-                    sshpass -p "$pass" ssh -o StrictHostKeyChecking=no \
-                        "${user}@${host}" "mkdir -p /home/labadmin/.ssh && echo '$(cat "$pubkey")' >> /home/labadmin/.ssh/authorized_keys && chmod 700 /home/labadmin/.ssh && chmod 600 /home/labadmin/.ssh/authorized_keys" 2>/dev/null || return 1
-                }
+                    "${user}@${host}" "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys << 'KEYEOF'
+$(cat "$pubkey")
+KEYEOF
+chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys" 2>/dev/null || return 1
             }
 
             if install_key_to_target "$HOST_TO_SSH" "$USER_FOR_BOOTSTRAP" "$SSH_PASS" "$PUB_KEY"; then
                 log_ok "Key installed on ${TARGET}."
             else
-                # On macOS (shannon) the home is /Users/labadmin, not /home/labadmin
+                # Fallback: macOS (shannon) may use /Users/labadmin as home dir,
+                # but since we're SSHing AS labadmin the ~ should resolve correctly.
                 sshpass -p "$SSH_PASS" ssh -o StrictHostKeyChecking=no \
-                    "${USER_FOR_BOOTSTRAP}@${HOST_TO_SSH}" "mkdir -p /Users/labadmin/.ssh && echo '$(cat "$PUB_KEY")' >> /Users/labadmin/.ssh/authorized_keys && chmod 700 /Users/labadmin/.ssh && chmod 600 /Users/labadmin/.ssh/authorized_keys" 2>/dev/null || {
+                    "${USER_FOR_BOOTSTRAP}@${HOST_TO_SSH}" "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys << 'KEYEOF'
+$(cat "$PUB_KEY")
+KEYEOF
+chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys" 2>/dev/null || {
                     log_error "Could not install key on ${TARGET}. You may need to do this manually."
-                    echo "    Manual: SSH as root/temp-user and run:"
-                    echo "      mkdir -p ~labadmin/.ssh"
-                    echo "      cat >> ~labadmin/.ssh/authorized_keys <<< '\$(cat $PUB_KEY)'"
-                    echo "      chmod 700 ~labadmin/.ssh && chmod 600 ~labadmin/.ssh/authorized_keys"
+                    echo "    Manual: SSH as labadmin and run:"
+                    echo "      ssh ${USER_FOR_BOOTSTRAP}@${HOST_TO_SSH}"
+                    echo "      mkdir -p ~/.ssh"
+                    echo "      cat >> ~/.ssh/authorized_keys <<< '\$(cat $PUB_KEY)'"
+                    echo "      chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys"
                 }
             fi
         else
@@ -147,9 +153,9 @@ for TARGET in "$@"; do
             echo ""
             echo "    Run this manually to install your key on ${TARGET}:"
             echo "      ssh ${USER_FOR_BOOTSTRAP}@${HOST_TO_SSH}"
-            echo "      mkdir -p ~labadmin/.ssh"
-            echo "      cat >> ~labadmin/.ssh/authorized_keys <<< '\$(cat $PUB_KEY)'"
-            echo "      chmod 700 ~labadmin/.ssh && chmod 600 ~labadmin/.ssh/authorized_keys"
+            echo "      mkdir -p ~/.ssh"
+            echo "      cat >> ~/.ssh/authorized_keys <<< '\$(cat $PUB_KEY)'"
+            echo "      chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys"
             confirm "Did you manually install the key?" || { log_error "Cannot continue without key installed."; exit 1; }
         fi
 
