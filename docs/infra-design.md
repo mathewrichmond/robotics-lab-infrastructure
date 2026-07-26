@@ -6,7 +6,7 @@ To avoid initialization deadlocks and ensure absolute structural path safety, al
 
 ### **Physical Node & Static IP Core Registry**
 
-**Subnet Isolation:** 192.168.10.0/24 (Dedicated Lab Management VLAN)
+**Subnet Structure:** Two subnets in use — **Control plane** is `192.168.0.0/24` (all management, SSH, API traffic); a dedicated **Data path** subnet `192.168.10.0/24` exists for Spark's SFP+/10GbE data NIC and high-throughput NFS transfers. See the Dual-Network Topology section below.
 
 | Hardware | Hostname | IP | Protocol | Port | Address | Notes/URL |
 | :---- | :---- | :---- | :---- | :---- | :---- | :---- |
@@ -15,7 +15,7 @@ To avoid initialization deadlocks and ensure absolute structural path safety, al
 | Mac Mini (Intel Core i3) | shannon.local | 192.168.0.15 | ssh | 22 |  |  |
 |  |  |  |  | 81 | [https://nginx.robotics-lab.org](https://nginx.robotics-lab.org) |  |
 |  |  |  |  | 8200 | [https://vault.robotics-lab.org](https://vault.robotics-lab.org) |  |
-|  |  |  |  | 9000 | [http://authentik.robotics-lab.org](http://authentik.robotics-lab.org) | [https://authentik.robotics-lab.org/if/admin/](https://authentik.robotics-lab.org/if/admin/) |
+|  |  |  |  | 9002 | [http://authentik.robotics-lab.org](http://authentik.robotics-lab.org) | HTTP — host-mapped to `AUTHENTIK_PORT_HTTP:-9002` (container internal:9000). See docker-compose.yml. |
 | Asustor AS5404T NAS | fermi.local | 192.168.0.148 | ssh | 22 |  |  |
 |  |  |  | http | 8000 |  | [http://192.168.0.148:8000/portal/index.cgi](http://192.168.0.148:8000/portal/index.cgi) |
 |  |  |  | https | 8001 | [https://nas.robotics-lab.org/](https://nas.robotics-lab.org/) | Secure ADM Console |
@@ -48,12 +48,16 @@ The Asustor NAS (fermi.lab) functions strictly as a headless network-attached st
 
 The default system folders (Admin, Public, Web) remain untouched to ensure firmware path stability. Your specialized home lab directory trees are explicitly provisioned alongside them within the Asustor ADM panel.
 
-| Volume | Notes | Volume | User/Client | Permission |
-| :---- | :---- | :---- | :---- | :---- |
-| Docker | Docker data | SSD |  |  |
-| postgres-data | Postgres database storage | SSD | LabAdmin | Read \+ Write |
-| marinadb-data | MarinaDB database storage | SSD | LabAdmin | Read \+ Write |
-| dataset-library | Managed dataset storage | HD | LabAdmin | Read \+ Write |
+| Volume | Path (Fermi NAS) | Medium | CoW Status | User/Client | Permission |
+| :---- | :---- | :---- | :---- | :---- | :---- |
+| Docker | /volume2/docker-stacks/ml-storage | SSD (/volume2/) | Disabled (`+C`) |  | 0750 |
+| postgres-data | /volume2/postgres-data | SSD (/volume2/) | Disabled (`+C`) | LabAdmin | 0700 |
+| mariadb-data | /volume1/mariadb-data | HD (/volume1/) | Enabled | LabAdmin | Read \+ Write |
+| dataset-library | /volume1/dataset-library | HD (/volume1/) | Enabled | LabAdmin | 0775 |
+| model-registry | /volume1/model-registry | HD (/volume1/) | Enabled |  | 0755 |
+| model_mgr/weights | /volume1/model_mgr/weights | HD (/volume1/) | Enabled |  | 0755 |
+| dataset_mgr/s3_data | /volume1/dataset_mgr/s3_data | HD (/volume1/) | Enabled |  | 0755 |
+| dataset_mgr/master | /volume1/dataset_mgr/master | HD (/volume1/) | Enabled | LabAdmin | 0775 |
 
 ### **Shared Network Mount & Access Control Specifications**
 
@@ -96,12 +100,11 @@ This matrix establishes exactly what software components are installed, their ho
 * **Software Components:**
   * **Btrfs Storage Allocation Framework:** Low-level file engine operating over the Exos RAID 5 partition to handle background parity verification and data scrubbing tasks.
   * **NFSv4 Server Daemon Engine:** Coordinates continuous storage volume exports to compute node kernels.
-  * **Private Docker Registry Container:** Dedicated local application storage node listening on internal port 5000 to buffer custom image drops compiled during software update cycles.
   * **Portainer-managed Docker stacks:** Centralized deployment of storage-adjacent services, including the PostgreSQL database, using declarative Compose stacks managed through the Portainer web interface.
   * **MinIO S3 Object Store (ports 9000/API + 9001/console):** High-performance S3-compatible object storage for ML datasets (`datasets` bucket), model artifacts (`models` bucket — used as MLflow artifact root via `s3://models/`), and compressed telemetry feedback (`telemetry-mcap` bucket with gzip compression). Initialized by a dedicated `minio-init` container that creates all three buckets on startup.
   * **MLflow Tracking Server (port 5000):** Model experiment tracking with artifacts stored in MinIO's `s3://models/` bucket. Emits webhook events (`model_version_alias.created`) consumed by the model-dispatcher for hot-reload of inference engines.
   * **FiftyOne Dataset Viewer (port 5151):** Interactive dataset inspection and visualization tool mounted to `/volume1/dataset_mgr/master` — provides web-based exploration of ML training datasets over NFS.
-  * **Model Dispatcher Service (port 5050):** Python webhook listener that receives MLflow `model_version_alias.created` events, downloads artifacts from MinIO (`s3://models/`), and hot-reloads inference engines: writes TensorRT `.engine` files to Triton's model repository layout (`/triton_models/<name>/<version>/model.plan` + `config.pbtxt`) then calls the Triton HTTP API `/v2/repository/models/{name}/load`; or POSTs dynamic Modelfiles to Spark's Ollama `/api/create`.
+  * **Model Dispatcher Service (port 5050):** Python webhook listener that receives MLflow `model_version_alias.created` events, downloads artifacts from MinIO (`s3://models/`), and hot-reloads inference engines: writes TensorRT `.engine` files to Triton's model repository layout at the host NFS path `/triton_models/<name>/<version>/model.plan` + `config.pbtxt`, which is bind-mounted as `/models` inside the Triton container (`/volume1/model_mgr/weights:/models`) — then calls the Triton HTTP API `/v2/repository/models/{name}/load`; or POSTs dynamic Modelfiles to Spark's Ollama `/api/create`.
 
 ### **spark-902f.local (NVIDIA DGX Spark)**
 
@@ -191,3 +194,60 @@ A centralized monitoring stack on shannon.lab collects cluster system performanc
 ### **Native Target Execution Layer**
 
 * Establish a hard architectural boundary: code compilation and build artifacts must occur within isolated environment-specific containers or virtual machines, strictly prohibiting host-level library contamination.
+
+## **Closed-Loop AI Pipeline & Service Registry**
+
+The lab operates a continuous training → serving → execution → feedback loop across Fermi (training/storage) and Spark (inference/compute). The table below consolidates all service ports with exposure classification for Nginx Proxy Manager routing decisions:
+
+### **Service Port Mapping Table**
+
+| Host | Service | Internal Port | External/Subdomain | Exposure | Purpose | Pipeline Stage |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| fermi.local | MinIO API | 9000 | `minio.robotics-lab.org` | Public (Nginx TLS) | S3-compatible object store (datasets, models, telemetry) | Storage / Feedback sink |
+| fermi.local | MinIO Console | 9001 | — | Internal only | Web UI for bucket management; proxied via API subdomain | Storage / Admin |
+| fermi.local | MLflow Tracking | 5000 | `mlflow.robotics-lab.org` | Public (Nginx TLS) | Experiment tracking; emits webhook on model version changes | Training → Dispatch trigger |
+| fermi.local | FiftyOne Viewer | 5151 | `fiftyone.robotics-lab.org` | Public (Nginx TLS) | Dataset inspection & visualization over NFS | Training / Data curation |
+| fermi.local | Model Dispatcher | 5050 | — | Internal only | Webhook listener; hot-reloads Triton + Ollama models. No proxy rule needed — MLflow webhooks reach it via direct LAN IP or Docker network alias (`fermi:5050`). | Dispatch / Hot-reload |
+| spark-902f.local | Open WebUI | 3000 | `spark-admin.gateway.lab` | Public (Nginx TLS) | LLM management dashboard via Ollama | Inference UI |
+| spark-902f.local | OpenHands Agent | 3001 | — | Internal only | Autonomous coding agent runtime; routes LLM calls through local Ollama engine | Dev / Tooling |
+| spark-902f.local | Triton HTTP API | 8000 | `triton.robotics-lab.org` | Public (Nginx TLS) | Spatial/planner model inference + `/v2/repository/models/{name}/load` hot-reload endpoint | Inference (hot-reload) |
+| spark-902f.local | Triton gRPC API | 8001 | — | Internal only (TCP stream) | Binary protocol for low-latency inference; **not** proxied through Nginx. Route directly from robot clients via `triton.robotics-lab.org:8001` using a TCP stream proxy or direct IP with port mapping. | Inference / Runtime |
+| spark-902f.local | Triton Metrics | 8002 | `triton-metrics.robotics-lab.org` | Public (Nginx TLS) | Prometheus scraping endpoint | Observability |
+| spark-902f.local | Vector Shipper | 514 | — | Internal only | Reads telemetry logs and ships to MinIO `telemetry-mcap` bucket. No proxy rule needed; reads local log files over control plane. | Feedback / Telemetry sink |
+
+> **Routing Notes:** All external services (MinIO, MLflow, FiftyOne, Triton HTTP/Metrics) terminate TLS at the Nginx layer on shannon.local. Use subfilter to rewrite internal `http://` references in MinIO Console and Open WebUI responses.
+
+### **Pipeline Flow Diagram**
+
+```mermaid
+flowchart LR
+    subgraph "Training Phase"
+        A[Robot Edge Failures] --> B[Telemetry JSON Logs<br/>loss_score > 0.35]
+        B --> C[Vector Shipper<br/>port 514]
+        C --> D[MinIO S3<br/>telemetry-mcap bucket<br/>+ gzip compression]
+    end
+
+    subgraph "Fermi NAS"
+        D --> E[Training Pool<br/>s3://datasets/]
+        E --> F[MLflow Training Job<br/>port 5000]
+        F --> G[Model Exported + Tagged<br/>model_version_alias.created webhook]
+        G --> H[Model Dispatcher<br/>port 5050]
+    end
+
+    subgraph "Serving Phase"
+        H -- TensorRT .engine --> I[Triton Inference Server<br/>ports 8000/8001/8002<br/>explicit hot-reload via /v2/repository/models/{name}/load]
+        H -- GGUF Modelfile --> J[Ollama on Spark<br/>port 11434]
+    end
+
+    subgraph "Execution Phase"
+        I --> K[Robots Execute<br/>Spatial/Planner Inference]
+        J --> L[Agents Execute<br/>LLM Tasks]
+        K --> A
+        L --> M[Telemetry Feedback]
+        M --> B
+    end
+
+    style H fill:#4a90d9,color:#fff
+    style I fill:#50c878,color:#fff
+    style C fill:#e67e22,color:#fff
+```
