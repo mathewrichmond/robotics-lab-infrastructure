@@ -61,6 +61,11 @@
               <string>{{ colima_cpus }}</string>
               <string>--memory</string>
               <string>{{ colima_memory }}</string>
+              <!-- Bridged networking for direct LAN reachability at shannon.local (192.168.0.15) and Wake-on-LAN broadcast support -->
+              <string>--network-mode</string>
+              <string>bridged</string>
+              <string>--network-interface</string>
+              <string>en0</string>
           </array>
           <key>RunAtLoad</key>
           <true/>
@@ -74,7 +79,7 @@
 
 - name: Start Colima service
   ansible.builtin.command:
-    cmd: "/opt/homebrew/bin/colima start --cpu {{ colima_cpus }} --memory {{ colima_memory }}"
+    cmd: "/opt/homebrew/bin/colima start --cpu {{ colima_cpus }} --memory {{ colima_memory }} --network-mode bridged --network-interface en0"
   register: colima_start_result
   changed_when: "'already running' not in colima_start_result.stdout.lower()"
 
