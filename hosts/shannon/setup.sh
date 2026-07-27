@@ -16,14 +16,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 ANSIBLE_DIR="$REPO_ROOT/provisioning/ansible"
 
-# --- Parse flags ---------------------------------------------------------------
+# --- Parse flags (scan all args so order doesn't matter) ----------------------
 GENERATE_SECRETS=false
+TARGETS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --generate-secrets) GENERATE_SECRETS=true; shift ;;
-        *) break ;;
+        *) TARGETS+=("$1"); shift ;;
     esac
 done
+# Restore positional args as just the targets (no flags mixed in)
+set -- "${TARGETS[@]}"
 
 if [[ -t 1 ]]; then
     RED='\033[0;31m'   GREEN='\033[0;32m'   YELLOW='\033[1;33m'
