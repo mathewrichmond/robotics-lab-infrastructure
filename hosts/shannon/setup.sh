@@ -144,6 +144,11 @@ fi
 # --- Step 4: Encrypt + run onboarding playbook --------------------------------
 log_info "Step 4/4 — Provision host..."
 
+# Unset any stale ANSIBLE_VAULT_PASSWORD_FILE from prior runs that may point to a
+# non-existent path. We pass --vault-password-file explicitly with an absolute path below.
+unset ANSIBLE_VAULT_PASSWORD_FILE
+VAULT_PASS="${ANSIBLE_DIR}/.vault_pass.txt"
+
 if [[ "$ENCRYPTED" == false ]]; then
     if confirm "Encrypt vars/vault.yml with Ansible Vault now?"; then
         ansible-vault encrypt vars/vault.yml --vault-password-file .vault_pass.txt
@@ -158,14 +163,14 @@ echo ""
 if confirm "Run onboarding playbook now (dry-run first)?"; then
     log_info "Running --check..."
     if ! ansible-playbook -i inventory.ini onboard-gateway-node.yml \
-        --vault-password-file .vault_pass.txt --check; then
+        --vault-password-file "$VAULT_PASS" --check; then
         confirm "Dry-run reported issues. Proceed anyway?" || exit 1
     fi
 
     echo ""
     log_info "Deploying Shannon gateway stack (idempotent — safe to re-run)..."
     ansible-playbook -i inventory.ini onboard-gateway-node.yml \
-        --vault-password-file .vault_pass.txt
+        --vault-password-file "$VAULT_PASS"
 fi
 
 echo ""
