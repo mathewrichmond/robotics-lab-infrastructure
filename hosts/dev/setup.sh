@@ -32,12 +32,29 @@ source "$SCRIPT_DIR/lib/mount-helpers.sh"
 print_banner "Dev Host — Target Provisioning Helper" "SSH Key Setup · Auto-Mounts · VSCode Remote-SSH"
 
 # --- Validate arguments -------------------------------------------------------
+GENERATE_ONLY=false
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --generate-keys-only)
+            GENERATE_ONLY=true
+            shift
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
 if [[ $# -lt 1 ]]; then
-    echo "Usage: $0 <target-hostname> [<target-hostname2> ...]"
+    echo "Usage: $0 [--generate-keys-only] <target-hostname> [<target-hostname2> ...]"
+    echo ""
+    echo "--generate-keys-only  Only generate SSH keypairs + register git deploy key, skip target config."
     echo ""
     echo "Targets must be defined in provisioning/ansible/inventory.ini."
     echo "Examples:"
     echo "  $0 shannon.local"
+    echo "  $0 --generate-keys-only"
     echo "  $0 fermi.local spark-902f.local"
     exit 1
 fi
@@ -77,6 +94,15 @@ DEPLOY_LABEL="${GIT_KEY_NAME}-$(hostname)"
 
 gitkey_register_deploy_key "$REPO_OWNER" "$REPO_NAME" "$DEPLOY_LABEL" "$GIT_PUB_KEY" \
     "repo,read:public_key,write:public_key" || true
+
+# --- If --generate-keys-only, stop here (skip target configuration) ------------
+if [[ "$GENERATE_ONLY" == "true" ]]; then
+    echo ""
+    log_ok "Keys generated and registered. Skipping target configuration."
+    echo -e "${YELLOW}Maintenance key:${NC} ${PRIV_KEY}"
+    echo -e "${YELLOW}Git key:${NC}        ${GIT_PRIV_KEY}"
+    exit 0
+fi
 
 # --- Step 2: Configure SSH config + optional one-time bootstrap per target ----
 log_info "Step 2/3 — Configuring SSH access for targets..."

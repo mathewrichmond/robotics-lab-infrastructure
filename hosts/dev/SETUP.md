@@ -41,7 +41,17 @@ The script will:
 >   --limit <group> --tags ssh-keys provisioning/ansible/playbook.yml
 > ```
 
-### Option B: Manual Steps
+### Option B: Generate Only (Quick Start)
+
+If you just need SSH keys generated without any target configuration, run:
+
+```bash
+./setup.sh --generate-keys-only
+```
+
+This generates both `labadmin-maintenance` and `labadmin-git` keypairs in `~/.ssh/` (if they don't already exist), registers the git public key as a GitHub deploy key, then exits. No targets needed — useful for quickly getting keys set up before connecting to specific hosts.
+
+### Option C: Manual Steps
 
 If you prefer to do things manually instead of using the helper script:
 
@@ -65,11 +75,11 @@ chmod 644 ~/.ssh/labadmin-git.pub
 If `gh` CLI is available:
 ```bash
 gh auth login   # if not already authenticated
-gh repo deploy-key add "labadmin-git" \
-    -R mathewrichmond/robotics-lab-infrastructure < ~/.ssh/labadmin-git.pub
+gh repo deploy-key add ~/.ssh/labadmin-git.pub \
+    -R mathewrichmond/robotics-lab-infrastructure --title "labadmin-git"
 ```
 
-Or manually via the GitHub UI — go to `https://github.com/mathewrichmond/robotics-lab-infrastructure/settings/keys` and add a new **Deploy key** with this public key (leave "Allow write access" off):
+> **Note:** `gh repo deploy-key add` takes a file path as its first argument (not stdin redirect). The `--title` flag is optional but recommended for clarity. The automated script (`lib/git-key.sh`) uses the lower-level REST API directly, so it's unaffected by this syntax difference.
 ```bash
 cat ~/.ssh/labadmin-git.pub   # paste into the GitHub form
 ```
@@ -162,7 +172,7 @@ Each dev host maintains its own `~/.ssh/labadmin-maintenance` keypair and `~/.ss
 |---|---|
 | "Permission denied (publickey)" when SSHing as labadmin | Run `setup.sh` again to reinstall your key, or check `~/.ssh/config` for correct IdentityFile path |
 | "Permission denied (publickey)" when running `git clone git@github.com:...` on a target | Ensure the git private key is installed at `~/.ssh/id_git_ed25519` and that `~/.ssh/config` has a `Host github.com` block pointing to it. Run `./setup.sh <target>` again — it installs both idempotently during bootstrap. Also verify the public key is registered as a deploy key on GitHub (`gh repo deploy-key list -R mathewrichmond/robotics-lab-infrastructure`) |
-| "unknown command create" for gh repo deploy-key | Use `add` instead of `create`: `gh repo deploy-key add "labadmin-git" -R mathewrichmond/robotics-lab-infrastructure < ~/.ssh/labadmin-git.pub`. Different gh CLI versions use different subcommand names. The automated script uses the lower-level REST API (`gh api /repos/.../keys`) so it is unaffected |
+| "unknown command create" for gh repo deploy-key | Use `add` instead of `create`, and pass the key file as a path argument (not stdin redirect): `gh repo deploy-key add ~/.ssh/labadmin-git.pub -R mathewrichmond/robotics-lab-infrastructure --title "labadmin-git"`. Different gh CLI versions use different subcommand names. The automated script uses the lower-level REST API (`gh api /repos/.../keys`) so it is unaffected |
 | sshfs mount fails on macOS | Ensure you have the macFUSE framework installed (`brew install --cask macfuse`) and restarted after installation |
 | VSCode Remote-SSH doesn't list target hostname | Check that `~/.ssh/config` has a `Host <name>` entry matching what you expect; reload VSCode window (Cmd+Shift+P → "Developer: Reload Window") |
 | Target not in inventory.ini | Add it to the appropriate group (`[gateway]`, `[compute]`, or `[storage]`) in `provisioning/ansible/inventory.ini`, then re-run setup
