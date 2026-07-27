@@ -151,7 +151,7 @@ VAULT_PASS="${ANSIBLE_DIR}/.vault_pass.txt"
 
 if [[ "$ENCRYPTED" == false ]]; then
     if confirm "Encrypt vars/vault.yml with Ansible Vault now?"; then
-        ansible-vault encrypt vars/vault.yml --vault-password-file .vault_pass.txt
+        ansible-vault encrypt vars/vault.yml --vault-password-file "$VAULT_PASS"
         head -n1 vars/vault.yml | grep -q '\$ANSIBLE_VAULT;' && log_ok "Encryption verified." || { log_error "Encryption failed."; exit 1; }
     else
         log_error "vars/vault.yml must be encrypted before deployment. Aborting."
