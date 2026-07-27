@@ -49,7 +49,7 @@ confirm() {
 echo -e "${BOLD}${BLUE}"
 cat <<'BANNER'
 ╔═══════════════════════════════════════════════════════════╗
-║          Shannon Gateway — Setup Helper                  ║
+║          Shannon Gateway — Setup Helper                   ║
 ║  Authentik · NPM · Portainer · Vault · NFS Core Services  ║
 ╚═══════════════════════════════════════════════════════════╝
 BANNER
