@@ -16,6 +16,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 ANSIBLE_DIR="$REPO_ROOT/provisioning/ansible"
 
+# --- Parse flags ---------------------------------------------------------------
+GENERATE_SECRETS=false
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --generate-secrets) GENERATE_SECRETS=true; shift ;;
+        *) break ;;
+    esac
+done
+
 if [[ -t 1 ]]; then
     RED='\033[0;31m'   GREEN='\033[0;32m'   YELLOW='\033[1;33m'
     BLUE='\033[0;34m'  BOLD='\033[1m'       NC='\033[0m'
@@ -107,9 +116,25 @@ if head -n1 vars/vault.yml | grep -q '\$ANSIBLE_VAULT;'; then
     ENCRYPTED=true
     log_ok "vars/vault.yml is encrypted."
 else
-    echo ""
-    if confirm "Open vars/vault.yml in your editor to fill secrets?"; then
-        ${EDITOR:-nano} vars/vault.yml || { log_error "Editor failed. Edit manually: ${ANSIBLE_DIR}/vars/vault.yml"; exit 1; }
+    if [[ "$GENERATE_SECRETS" == true ]]; then
+        # Auto-generate strong random secrets for all placeholder values
+        gen_pass() { LC_ALL=C tr -dc 'A-Za-z0-9!@#$%^&*()-_=+' < /dev/urandom | head -c 48; echo; }
+
+        sed \
+            -e "s|changeme-authentik-postgres-password|$(gen_pass)|" \
+            -e "s|changeme-32-char-minimum-secret-key-for-authentik|$(gen_pass)|" \
+            -e "s|your-authentik-outpost-token-here|ak-$(LC_ALL=C tr -dc 'a-z0-9' < /dev/urandom | head -c 32)|" \
+            -e "s|changeme-npm-db-password|$(gen_pass)|" \
+            -e "s|your-portainer-edge-registration-key-here|$(cat ~/.ssh/labadmin-maintenance.pub 2>/dev/null || echo 'REPLACE_WITH_PORTAINER_EDGE_KEY')|" \
+            -e "s|changeme-root-aider-api-key-minimum-32-chars|$(gen_pass)|" \
+            vars/vault.yml > vars/vault.yml.tmp && mv vars/vault.yml.tmp vars/vault.yml
+
+        log_ok "Auto-generated strong secrets in vars/vault.yml."
+    else
+        echo ""
+        if confirm "Open vars/vault.yml in your editor to fill secrets?"; then
+            ${EDITOR:-nano} vars/vault.yml || { log_error "Editor failed. Edit manually: ${ANSIBLE_DIR}/vars/vault.yml"; exit 1; }
+        fi
     fi
 fi
 
