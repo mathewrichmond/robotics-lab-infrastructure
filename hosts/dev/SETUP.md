@@ -65,7 +65,7 @@ chmod 644 ~/.ssh/labadmin-git.pub
 If `gh` CLI is available:
 ```bash
 gh auth login   # if not already authenticated
-gh repo deploy-key create "labadmin-git" \
+gh repo deploy-key add "labadmin-git" \
     -R mathewrichmond/robotics-lab-infrastructure < ~/.ssh/labadmin-git.pub
 ```
 
@@ -162,6 +162,7 @@ Each dev host maintains its own `~/.ssh/labadmin-maintenance` keypair and `~/.ss
 |---|---|
 | "Permission denied (publickey)" when SSHing as labadmin | Run `setup.sh` again to reinstall your key, or check `~/.ssh/config` for correct IdentityFile path |
 | "Permission denied (publickey)" when running `git clone git@github.com:...` on a target | Ensure the git private key is installed at `~/.ssh/id_git_ed25519` and that `~/.ssh/config` has a `Host github.com` block pointing to it. Run `./setup.sh <target>` again — it installs both idempotently during bootstrap. Also verify the public key is registered as a deploy key on GitHub (`gh repo deploy-key list -R mathewrichmond/robotics-lab-infrastructure`) |
+| "unknown command create" for gh repo deploy-key | Use `add` instead of `create`: `gh repo deploy-key add "labadmin-git" -R mathewrichmond/robotics-lab-infrastructure < ~/.ssh/labadmin-git.pub`. Different gh CLI versions use different subcommand names. The automated script uses the lower-level REST API (`gh api /repos/.../keys`) so it is unaffected |
 | sshfs mount fails on macOS | Ensure you have the macFUSE framework installed (`brew install --cask macfuse`) and restarted after installation |
 | VSCode Remote-SSH doesn't list target hostname | Check that `~/.ssh/config` has a `Host <name>` entry matching what you expect; reload VSCode window (Cmd+Shift+P → "Developer: Reload Window") |
 | Target not in inventory.ini | Add it to the appropriate group (`[gateway]`, `[compute]`, or `[storage]`) in `provisioning/ansible/inventory.ini`, then re-run setup
