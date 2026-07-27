@@ -31,8 +31,8 @@ From this directory (`hosts/dev/`):
 ```
 
 The script will:
-1. **Generate SSH maintenance keypair** — creates `~/.ssh/labadmin-maintenance` (ed25519) if it doesn't already exist (idempotent)
-2. **Configure SSH config + optional one-time bootstrap** — for each target hostname argument, checks whether key-based access to `labadmin@<target>` is already working; if not, offers an optional password-SSH bootstrap so Ansible has an entry point on a fresh host. Also updates `~/.ssh/config` with per-target entries (idempotent)
+1. **Generate SSH maintenance + git keypairs** — creates `~/.ssh/labadmin-maintenance` (ed25519) for host access and `~/.ssh/labadmin-git` (ed25519) for cloning the infra repo over SSH, if they don't already exist (idempotent). If `gh` CLI is installed and authenticated, the git public key is automatically registered as a **read-only deploy key** on `mathewrichmond/robotics-lab-infrastructure`.
+2. **Configure SSH config + optional one-time bootstrap** — for each target hostname argument, checks whether key-based access to `labadmin@<target>` is already working; if not, offers an optional password-SSH bootstrap so Ansible has an entry point on a fresh host. Also installs the git private key (`~/.ssh/id_git_ed25519`) + a `github.com` ssh_config block onto each target so `git clone` works without prompting (idempotent). Updates `~/.ssh/config` with per-target entries (idempotent)
 3. **Generate mount helpers + VSCode instructions** — creates per-target `mount-<hostname>.sh` scripts in this directory and prints copy-paste VSCode Remote-SSH connection commands
 
 > **Note:** Target-side SSH key provisioning is owned by Ansible's `roles/ssh-keys/` role (see `provisioning/ansible/playbook.yml`). This script handles only dev-host configuration. For ongoing key management use:
@@ -45,31 +45,56 @@ The script will:
 
 If you prefer to do things manually instead of using the helper script:
 
-**1. Generate SSH keypair:**
+**1. Generate SSH keypairs:**
 ```bash
+# Maintenance key (for SSH access to target hosts as labadmin):
 ssh-keygen -t ed25519 -f ~/.ssh/labadmin-maintenance -N '' \
     -C "$(whoami)@$(hostname)"
 chmod 600 ~/.ssh/labadmin-maintenance
 chmod 644 ~/.ssh/labadmin-maintenance.pub
+
+# Git key (for cloning the infra repo over SSH as labadmin):
+ssh-keygen -t ed25519 -f ~/.ssh/labadmin-git -N '' \
+    -C "$(whoami)@$(hostname)-git"
+chmod 600 ~/.ssh/labadmin-git
+chmod 644 ~/.ssh/labadmin-git.pub
 ```
 
-**2. Install key on target (one-time bootstrap):**
-On a fresh target, you need to get your public key into `~labadmin/.ssh/authorized_keys`. After the one-time password-SSH install, ongoing provisioning is handled by Ansible — see below for details:
+**1b. Register the git public key as a GitHub deploy key (read-only):**
+
+If `gh` CLI is available:
+```bash
+gh auth login   # if not already authenticated
+gh repo deploy-key create "labadmin-git" \
+    -R mathewrichmond/robotics-lab-infrastructure < ~/.ssh/labadmin-git.pub
+```
+
+Or manually via the GitHub UI — go to `https://github.com/mathewrichmond/robotics-lab-infrastructure/settings/keys` and add a new **Deploy key** with this public key (leave "Allow write access" off):
+```bash
+cat ~/.ssh/labadmin-git.pub   # paste into the GitHub form
+```
+
+**2. Install maintenance + git keys on target (one-time bootstrap):**
+On a fresh target, you need to get your public key into `~labadmin/.ssh/authorized_keys` and install the git private key so `git clone` works. After the one-time password-SSH install, ongoing provisioning is handled by Ansible — see below for details:
 ```bash
 # From your dev host, run this single command — it will prompt for the labadmin password:
 ssh labadmin@<target-ip> "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys" <<< "$(cat ~/.ssh/labadmin-maintenance.pub)"
+
+# Copy the git private key to the target (so git clone over SSH works):
+scp ~/.ssh/labadmin-git labadmin@<target-ip>:~/.ssh/id_git_ed25519
+ssh labadmin@<target-ip> "chmod 600 ~/.ssh/id_git_ed25519"
+
+# Add a github.com ssh_config entry on the target:
+ssh labadmin@<target-ip> 'cat >> ~/.ssh/config' <<'EOF'
+Host github.com
+    IdentityFile ~/.ssh/id_git_ed25519
+    IdentitiesOnly yes
+EOF
+
 chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys   # fix perms if needed (rare)
 ```
 
 **3. Add SSH config entry:**
-```bash
-# Append to ~/.ssh/config:
-Host <short-name>
-    HostName <target-ip-or-hostname>
-    User labadmin
-    IdentityFile ~/.ssh/labadmin-maintenance
-    IdentitiesOnly yes
-```
 ```bash
 # Append to ~/.ssh/config:
 Host <short-name>
@@ -136,6 +161,7 @@ Each dev host maintains its own `~/.ssh/labadmin-maintenance` keypair and `~/.ss
 | Problem | Solution |
 |---|---|
 | "Permission denied (publickey)" when SSHing as labadmin | Run `setup.sh` again to reinstall your key, or check `~/.ssh/config` for correct IdentityFile path |
+| "Permission denied (publickey)" when running `git clone git@github.com:...` on a target | Ensure the git private key is installed at `~/.ssh/id_git_ed25519` and that `~/.ssh/config` has a `Host github.com` block pointing to it. Run `./setup.sh <target>` again — it installs both idempotently during bootstrap. Also verify the public key is registered as a deploy key on GitHub (`gh repo deploy-key list -R mathewrichmond/robotics-lab-infrastructure`) |
 | sshfs mount fails on macOS | Ensure you have the macFUSE framework installed (`brew install --cask macfuse`) and restarted after installation |
 | VSCode Remote-SSH doesn't list target hostname | Check that `~/.ssh/config` has a `Host <name>` entry matching what you expect; reload VSCode window (Cmd+Shift+P → "Developer: Reload Window") |
 | Target not in inventory.ini | Add it to the appropriate group (`[gateway]`, `[compute]`, or `[storage]`) in `provisioning/ansible/inventory.ini`, then re-run setup

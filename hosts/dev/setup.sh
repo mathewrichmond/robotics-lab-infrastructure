@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Dev Host — Target Provisioning Setup Helper
+# Dev Host — Target Provisioning Setup Helper (slim orchestrator)
 # -----------------------------------------------------------------------------
 # Run this from your laptop/dev host to prepare a target node for labadmin SSH
 # access. The workflow is: password-SSH into the fresh target (optional, one-time),
@@ -23,33 +23,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 ANSIBLE_DIR="$REPO_ROOT/provisioning/ansible"
 
-if [[ -t 1 ]]; then
-    RED='\033[0;31m'   GREEN='\033[0;32m'   YELLOW='\033[1;33m'
-    BLUE='\033[0;34m'  BOLD='\033[1m'       NC='\033[0m'
-else
-    RED='' GREEN='' YELLOW='' BLUE='' BOLD='' NC=''
-fi
+# --- Source reusable libraries -------------------------------------------------
+source "$SCRIPT_DIR/lib/logging.sh"
+source "$SCRIPT_DIR/lib/ssh-config.sh"
+source "$SCRIPT_DIR/lib/git-key.sh"
+source "$SCRIPT_DIR/lib/mount-helpers.sh"
 
-log_info()  { echo -e "${BLUE}[INFO]${NC} $*"; }
-log_ok()    { echo -e "${GREEN}[OK]${NC} $*"; }
-log_warn()  { echo -e "${YELLOW}[WARN]${NC} $*"; }
-log_error() { echo -e "${RED}[ERROR]${NC} $*" >&2; }
-
-confirm() {
-    local prompt="${1:-Continue?}" response
-    read -rp "$(echo -e "${YELLOW}${prompt} [y/N]: ${NC}")" response
-    case "$response" in [yY]|[yE][eE][sS]) return 0 ;; *) return 1 ;; esac
-}
-
-# --- Banner ------------------------------------------------------------------
-echo -e "${BOLD}${BLUE}"
-cat <<'BANNER'
-╔═══════════════════════════════════════════════════════════╗
-║          Dev Host — Target Provisioning Helper            ║
-║   SSH Key Setup · Auto-Mounts · VSCode Remote-SSH        ║
-╚═══════════════════════════════════════════════════════════╝
-BANNER
-echo -e "${NC}"
+print_banner "Dev Host — Target Provisioning Helper" "SSH Key Setup · Auto-Mounts · VSCode Remote-SSH"
 
 # --- Validate arguments -------------------------------------------------------
 if [[ $# -lt 1 ]]; then
@@ -62,30 +42,41 @@ if [[ $# -lt 1 ]]; then
     exit 1
 fi
 
-# --- Step 1: Generate SSH maintenance keypair ---------------------------------
-log_info "Step 1/3 — Generating maintenance SSH key..."
+# --- Step 1: Generate SSH maintenance + git keypairs --------------------------
+log_info "Step 1/3 — Generating maintenance and git SSH keys..."
 
 SSH_DIR="$HOME/.ssh"
-KEY_NAME="labadmin-maintenance"
-PUB_KEY="${SSH_DIR}/${KEY_NAME}.pub"
-PRIV_KEY="${SSH_DIR}/${KEY_NAME}"
-
 if [[ ! -d "$SSH_DIR" ]]; then
     mkdir -p "$SSH_DIR" && chmod 700 "$SSH_DIR"
 fi
 
-if [[ -f "$PRIV_KEY" ]]; then
-    log_ok "Key already exists at $PRIV_KEY — skipping generation."
-else
-    echo ""
-    ssh-keygen -t ed25519 -f "$PRIV_KEY" -N '' \
-        -C "$(whoami)@$(hostname)-$(date +%Y%m%d)" || {
-        log_error "SSH key generation failed."
-        exit 1
-    }
-    chmod 600 "$PRIV_KEY" && chmod 644 "$PUB_KEY"
-    log_ok "Generated ed25519 keypair: $PRIV_KEY"
-fi
+# --- Maintenance keypair (for SSH access to target hosts as labadmin) ---------
+KEY_NAME="labadmin-maintenance"
+PUB_KEY="${SSH_DIR}/${KEY_NAME}.pub"
+PRIV_KEY="${SSH_DIR}/${KEY_NAME}"
+
+gitkey_generate_keypair "$PRIV_KEY" "$(whoami)@$(hostname)-$(date +%Y%m%d)" || {
+    log_error "Maintenance SSH key generation failed."
+    exit 1
+}
+
+# --- Git keypair (for cloning the infra repo over SSH as labadmin on targets) -
+GIT_KEY_NAME="labadmin-git"
+GIT_PRIV_KEY="${SSH_DIR}/${GIT_KEY_NAME}"
+GIT_PUB_KEY="${SSH_DIR}/${GIT_KEY_NAME}.pub"
+
+gitkey_generate_keypair "$GIT_PRIV_KEY" "$(whoami)@$(hostname)-git-$(date +%Y%m%d)" || {
+    log_error "Git SSH key generation failed."
+    exit 1
+}
+
+# --- Register the git public key as a GitHub repo deploy key (read-only) ------
+REPO_OWNER="mathewrichmond"
+REPO_NAME="robotics-lab-infrastructure"
+DEPLOY_LABEL="${GIT_KEY_NAME}-$(hostname)"
+
+gitkey_register_deploy_key "$REPO_OWNER" "$REPO_NAME" "$DEPLOY_LABEL" "$GIT_PUB_KEY" \
+    "repo,read:public_key,write:public_key" || true
 
 # --- Step 2: Configure SSH config + optional one-time bootstrap per target ----
 log_info "Step 2/3 — Configuring SSH access for targets..."
@@ -93,11 +84,16 @@ log_info "Step 2/3 — Configuring SSH access for targets..."
 for TARGET in "$@"; do
     echo ""
     echo -e "${BOLD}Target: $TARGET${NC}"
+    SHORT_NAME="${TARGET%%.*}"
 
     # Check if key-based SSH already works (Ansible ssh-keys role provisioned it)
     if ssh -o BatchMode=yes -o ConnectTimeout=5 \
         -i "$PRIV_KEY" "labadmin@${TARGET}" 'echo' &>/dev/null 2>&1; then
         log_ok "Key-based access to labadmin@${TARGET} already working."
+
+        # Even if SSH works, ensure the git private key + config are present so
+        # `git clone` over SSH succeeds without prompting for a passphrase.
+        install_git_key_on_target "$TARGET"
     else
         log_warn "No key-based SSH access to ${TARGET} yet."
 
@@ -107,22 +103,21 @@ for TARGET in "$@"; do
             read -rs -p "  Enter password for labadmin@${TARGET}: " SSH_PASS && echo ""
 
             if command -v sshpass &>/dev/null; then
+                # --- Bootstrap: install maintenance pubkey + git private key ----
                 if sshpass -p "$SSH_PASS" ssh -o StrictHostKeyChecking=no \
                     "labadmin@${TARGET}" "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys << 'KEYEOF'
 $(cat "$PUB_KEY")
 KEYEOF
 chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys" 2>/dev/null; then
                     log_ok "Key installed on ${TARGET} via password-SSH."
+
+                    # Install git private key + ssh config so `git clone` works
+                    install_git_key_on_target "$TARGET" "$SSH_PASS"
                 else
                     log_error "Could not install key on ${TARGET}. See manual instructions below."
                 fi
             else
-                log_warn "sshpass not installed — cannot automate. Manual bootstrap required:"
-                echo ""
-                echo "    ssh labadmin@${TARGET}"
-                echo "    mkdir -p ~/.ssh"
-                echo "    cat >> ~/.ssh/authorized_keys <<< '\$(cat $PUB_KEY)'"
-                echo "    chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys"
+                _bootstrap_manual_instructions "$TARGET" "$PUB_KEY" "$GIT_PRIV_KEY"
             fi
 
             # Verify key access now works
@@ -132,26 +127,22 @@ chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys" 2>/dev/null; then
             else
                 log_error "Could not verify key access to ${TARGET}. Check the target host."
             fi
-        fi
 
-        echo ""
-        echo -e "${YELLOW}NOTE:${NC} Ongoing key management is handled by Ansible. Run:"
-        echo "  ansible-playbook -i provisioning/ansible/inventory.ini \\"
-        echo "    --limit <group> --tags ssh-keys provisioning/ansible/playbook.yml"
+            echo ""
+            echo -e "${YELLOW}NOTE:${NC} Ongoing key management is handled by Ansible. Run:"
+            echo "  ansible-playbook -i provisioning/ansible/inventory.ini \\"
+            echo "    --limit <group> --tags ssh-keys provisioning/ansible/playbook.yml"
+        else
+            log_warn "Password bootstrap declined. Skipping automated key install for ${TARGET}."
+        fi
     fi
 
     # --- Update ~/.ssh/config (idempotent) -----------------------------------
     SSH_CONFIG="$HOME/.ssh/config"
     if [[ ! -f "$SSH_CONFIG" ]]; then touch "$SSH_CONFIG"; chmod 600 "$SSH_CONFIG"; fi
 
-    SHORT_NAME="${TARGET%%.*}"
-
-    # Remove existing block and re-add (idempotent update)
-    grep -v "^Host ${SHORT_NAME}$" "$SSH_CONFIG" | \
-        awk "/^Host /{p=0} /^# --- BEGIN ${SHORT_NAME} ---/{p=1;next} /^# --- END ${SHORT_NAME} ---/{p=0;next} !p" > "${SSH_CONFIG}.tmp" || true
-    mv "${SSH_CONFIG}.tmp" "$SSH_CONFIG" 2>/dev/null || true
-
-    cat >> "$SSH_CONFIG" <<EOF
+    sshconfig_remove_block "$SSH_CONFIG" "$SHORT_NAME"
+    cat <<EOF | sshconfig_upsert_block "$SSH_CONFIG" "$SHORT_NAME"
 
 # --- BEGIN ${SHORT_NAME} --- (managed by hosts/dev/setup.sh)
 Host ${SHORT_NAME}
@@ -174,49 +165,7 @@ mkdir -p "$MOUNT_DIR"
 echo ""
 for TARGET in "$@"; do
     SHORT_NAME="${TARGET%%.*}"
-    MOUNT_POINT="${MOUNT_DIR}/${SHORT_NAME}"
-    mkdir -p "$MOUNT_POINT"
-
-    # Generate per-target mount helper script
-    HELPER_SCRIPT="$SCRIPT_DIR/mount-${SHORT_NAME}.sh"
-    cat > "$HELPER_SCRIPT" <<EOF
-#!/usr/bin/env bash
-# Auto-generated by hosts/dev/setup.sh — mounts ${TARGET} via SSHFS.
-set -euo pipefail
-
-MOUNT_POINT="${MOUNT_POINT}"
-HOST="${SHORT_NAME}"
-KEY="$(echo ~)/.ssh/${KEY_NAME}"
-
-if mount | grep -q "\$MOUNT_POINT"; then
-    echo "Already mounted at \$MOUNT_POINT"
-    exit 0
-fi
-
-mkdir -p "\$MOUNT_POINT"
-EOF
-
-    # OS-specific mount command
-    if [[ "$(uname)" == "Darwin" ]]; then
-        cat >> "$HELPER_SCRIPT" <<EOF
-sshfs -o IdentityFile="\$KEY" -o IdentitiesOnly=yes \${HOST}:"/" "\$MOUNT_POINT" 2>/dev/null || {
-    echo "Install sshfs: brew install gromgit/fuse-sshfs/sshfs"
-    exit 1
-}
-echo "Mounted ${TARGET} at \$MOUNT_POINT"
-EOF
-    else
-        cat >> "$HELPER_SCRIPT" <<EOF
-sshfs -o IdentityFile="\$KEY" -o IdentitiesOnly=yes \${HOST}:"/" "\$MOUNT_POINT" || {
-    echo "Install sshfs: sudo apt install sshfs"
-    exit 1
-}
-echo "Mounted ${TARGET} at \$MOUNT_POINT"
-EOF
-    fi
-
-    chmod +x "$HELPER_SCRIPT"
-    log_ok "Mount helper generated: $HELPER_SCRIPT (run to mount)"
+    mount_generate_helper "$SCRIPT_DIR" "$SHORT_NAME" "$TARGET" "$PRIV_KEY"
 done
 
 # --- Final instructions -------------------------------------------------------
@@ -228,7 +177,7 @@ for TARGET in "$@"; do
     SHORT="${TARGET%%.*}"
     echo "  ${BOLD}$SHORT${NC}:"
     echo "    1. Connect via VSCode Remote-SSH: Cmd+Shift+P → 'Remote-SSH: Connect to Host' → select '${SHORT}'"
-    echo "    2. In the remote window, clone this repo as labadmin:"
+    echo "    2. In the remote window, clone this repo as labadmin (the git key is already installed):"
     echo "       git clone git@github.com:mathewrichmond/robotics-lab-infrastructure.git ~/robotics-lab-infrastructure"
     echo "    3. Run that target's setup script:"
     echo "       cd ~/robotics-lab-infrastructure/hosts/${SHORT}"
