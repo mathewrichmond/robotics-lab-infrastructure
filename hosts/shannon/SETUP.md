@@ -40,6 +40,7 @@ Edit `provisioning/ansible/vars/vault.yml` and replace every placeholder value:
 | `vault_npm_db_password` | NPM ↔ MariaDB (Fermi NAS) password | Use the real DB password configured on Fermi |
 | `vault_portainer_edge_key` | Portainer edge agent registration key | **Placeholder for now** — update after completing Portainer's first-run wizard (see Step 6 below) |
 | `vault_breakglass_public_key` | Emergency SSH access public key | Your maintenance key, e.g. from `~/.ssh/labadmin-maintenance.pub` |
+| `vault_homebridge_accessory_pin` | HomeKit pairing PIN for the Homebridge bridge service | 8-digit format: `XX-XX-XXX` (e.g. `123-45-678`) — required for iOS device pairing |
 
 ### Vault Password File
 
@@ -222,9 +223,8 @@ Expected containers in `docker compose ps`:
 | `authentik_worker` | ghcr.io/goauthentik/server:2026.5.3 | Background tasks worker | — |
 | `ldap_outpost` | ghcr.io/goauthentik/ldap:2026.5.3 | LDAP bridge for compute nodes | 389, 6636 |
 | `upsnap` | ghcr.io/seriousm4x/upsnap:5 | Wake-on-LAN manager (host network) | — |
+| `core_homebridge` | oznu/homebridge:1.3.0 | HomeKit bridge for local IoT devices | 8510 (configurable via HOMEBRIDGE_PORT env) |
 | `portainer_edge_agent` | portainer/agent:2.21.5 | Self-registration agent | — |
-
-## Step 6: Portainer Initial Setup & Edge Key Update
 
 The Portainer edge agent needs a registration key from the Portainer UI, which only exists after initial setup:
 

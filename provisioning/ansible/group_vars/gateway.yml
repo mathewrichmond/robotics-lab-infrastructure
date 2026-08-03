@@ -41,6 +41,8 @@ gateway_directories:
     mode: "0755"
   - path: "{{ gateway_data_dir }}/upsnap"
     mode: "0750"
+  - path: "{{ gateway_data_dir }}/homebridge"
+    mode: "0755"
   - path: "{{ gateway_data_dir }}/prometheus/config"
     mode: "0755"
   - path: "{{ gateway_data_dir }}/prometheus/data"

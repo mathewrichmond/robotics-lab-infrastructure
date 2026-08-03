@@ -188,6 +188,25 @@ services:
     environment:
       - TZ=America/Los_Angeles
 
+  # --- HOMEKIT BRIDGE (HAP) — LOCAL IoT INTEGRATION ---
+  homebridge:
+    image: oznu/homebridge:1.3.0
+    container_name: core_homebridge
+    restart: unless-stopped
+    ports:
+      - "${HOMEBRIDGE_PORT:-8510}:8510"
+    volumes:
+      - /var/gateway-data/homebridge:/homebridge
+    environment:
+      PUID: ${PUID:-504}
+      PGID: ${PGID:-20}
+      TZ: America/Los_Angeles
+      HOMEBRIDGE_CONFIG_UI_PORT: 8510
+      # Set via .env / Ansible Vault (see vars/vault.yml)
+      HOMEBRIDGE_ACCESSORY_PIN: "${HOMEBRIDGE_ACCESSORY_PIN}"
+    networks:
+      - lab_network
+
   portainer_edge_agent:
     image: portainer/agent:2.21.5
     container_name: portainer_edge_agent
