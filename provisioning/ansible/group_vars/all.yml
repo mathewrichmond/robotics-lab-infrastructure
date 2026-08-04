@@ -28,6 +28,18 @@ labadmin_gid: "{{ hostvars[inventory_hostname].labadmin_gid | default(1000) }}"
 # no separate break-glass user is needed; labadmin handles both LDAP and local keys.
 maintenance_pub_key: "{{ vault_breakglass_public_key }}"  # Pulled from encrypted vars/vault.yml
 
+# --- SSH Connection Key (templated so it resolves to the current user's HOME) --
+# ansible_ssh_private_key_file cannot use $HOME directly in INI inventory values, because
+# Ansible does NOT evaluate Jinja2 lookups in raw .ini entries — they'd be passed literally.
+# Instead we define it here as a variable (which IS evaluated at connection time) and remove
+# the per-host ansible_ssh_private_key_file from inventory.ini. This lets any user run setup.sh
+# without editing paths for their specific username.
+maintenance_ssh_key: "{{ lookup('env', 'HOME') + '/.ssh/labadmin-maintenance' }}"
+
+# Apply the templated key path to Ansible's SSH connection magic variable so that
+# ansible_ssh_private_key_file is set globally (evaluated at connection time from HOME).
+ansible_ssh_private_key_file: "{{ maintenance_ssh_key }}"
+
 # Legacy aliases retained for backward compatibility with existing templates/scripts.
 breakglass_user: "labadmin_local"      # Deprecated — kept for reference only; no separate user is created.
 breakglass_pub_key: "{{ maintenance_pub_key }}"

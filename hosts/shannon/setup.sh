@@ -150,9 +150,22 @@ unset ANSIBLE_VAULT_PASSWORD_FILE
 VAULT_PASS="${ANSIBLE_DIR}/.vault_pass.txt"
 INVENTORY="${ANSIBLE_DIR}/inventory.ini"
 
+# Shannon (macOS) requires a sudo password for privilege escalation — the playbook uses
+# `become: true` but macOS doesn't grant passwordless sudo by default. We prompt once and
+# pass --ask-become-pass so Ansible can escalate without interactive prompts mid-playbook.
+BECOME_ARGS=""
+if [[ -t 0 ]]; then
+    echo ""
+    read -rs -p "  Enter sudo password for labadmin@shannon.local (for Ansible become): " SUDO_PASS && echo ""
+    BECOME_ARGS="--ask-become-pass"
+else
+    log_warn "Non-interactive mode — if the playbook fails with 'Missing sudo password',"
+    log_warn "re-run from a terminal and enter your sudo password when prompted."
+fi
+
 if [[ "$ENCRYPTED" == false ]]; then
     if confirm "Encrypt vars/vault.yml with Ansible Vault now?"; then
-        ansible-vault encrypt "${ANSIBLE_DIR}/vars/vault.yml" --vault-password-file "$VAULT_PASS"
+        ansible-vault encrypt "${ANSIBLE_DIR}/vars/vault.yml" --vault-password-file "$VAULT_PASS" --encrypt-vault-id default
         head -n1 vars/vault.yml | grep -q '\$ANSIBLE_VAULT;' && log_ok "Encryption verified." || { log_error "Encryption failed."; exit 1; }
     else
         log_error "vars/vault.yml must be encrypted before deployment. Aborting."
@@ -164,14 +177,14 @@ echo ""
 if confirm "Run onboarding playbook now (dry-run first)?"; then
     log_info "Running --check..."
     if ! ansible-playbook -i "$INVENTORY" "${ANSIBLE_DIR}/onboard-gateway-node.yml" \
-        --vault-password-file "$VAULT_PASS" --check; then
+        --vault-password-file "$VAULT_PASS" $BECOME_ARGS --check; then
         confirm "Dry-run reported issues. Proceed anyway?" || exit 1
     fi
 
     echo ""
     log_info "Deploying Shannon gateway stack (idempotent — safe to re-run)..."
     ansible-playbook -i "$INVENTORY" "${ANSIBLE_DIR}/onboard-gateway-node.yml" \
-        --vault-password-file "$VAULT_PASS"
+        --vault-password-file "$VAULT_PASS" $BECOME_ARGS
 fi
 
 echo ""

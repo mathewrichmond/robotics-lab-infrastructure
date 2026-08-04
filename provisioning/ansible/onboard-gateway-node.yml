@@ -9,7 +9,7 @@
   vars:
     labadmin_user: labadmin
     labadmin_uid: 504
-    labadmin_gid: 20
+    labadmin_gid: 504
     gateway_data_dir: /var/gateway-data
     gateway_stack_dir: /Users/labadmin/gateway-stack
     colima_cpus: 2
@@ -24,20 +24,15 @@
 
   tasks:
     # Phase 1: User and Directory Setup
-    - name: Create labadmin group if not exists
-      ansible.builtin.group:
-        name: "{{ labadmin_user }}"
-        gid: "{{ labadmin_gid }}"
-        state: present
-
-    - name: Create labadmin user with UID/GID sync
+    - name: Create labadmin user with UID/GID sync (group auto-created by macOS dscl)
       ansible.builtin.user:
         name: "{{ labadmin_user }}"
         uid: "{{ labadmin_uid }}"
-        group: "{{ labadmin_gid }}"
+        group: staff
         groups: staff
         shell: /bin/bash
-        home: /Users/labadmin
+        home: "/Users/{{ labadmin_user }}"
+        create_home: true
         state: present
 
     - name: Ensure gateway data directories exist with correct permissions
