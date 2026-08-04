@@ -1,8 +1,6 @@
 ---
 # Main orchestration playbook — provisions all host groups in the lab.
-# The root-aider agent role is included for every group so that Shannon, Fermi,
-# and Spark nodes all get a consistent management daemon installed.
-- name: Provision Gateway Node (ssh-keys + root-aider + gateway stack)
+- name: Provision Gateway Node (ssh-keys + gateway stack)
   hosts: gateway
   become: true
   vars_files:
@@ -10,12 +8,10 @@
   roles:
     - role: ssh-keys
       tags: [ssh-keys]
-    - role: root-aider
-      tags: [root-aider]
     - role: gateway
       tags: [gateway]
 
-- name: Provision Compute Nodes (ssh-keys + root-aider + compute stack)
+- name: Provision Compute Nodes (ssh-keys + compute stack)
   hosts: compute
   become: true
   vars_files:
@@ -23,12 +19,10 @@
   roles:
     - role: ssh-keys
       tags: [ssh-keys]
-    - role: root-aider
-      tags: [root-aider]
     - role: compute
       tags: [compute]
 
-- name: Provision Storage Node (ssh-keys + root-aider + storage stack)
+- name: Provision Storage Node (ssh-keys + storage stack)
   hosts: storage
   become: true
   vars_files:
@@ -36,7 +30,5 @@
   roles:
     - role: ssh-keys
       tags: [ssh-keys]
-    - role: root-aider
-      tags: [root-aider]
     - role: storage
       tags: [storage]

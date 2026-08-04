@@ -6,10 +6,6 @@
     - vars/vault.yml
 
   tasks:
-    - name: Include root-aider agent role (host management daemon)
-      ansible.builtin.include_role:
-        name: root-aider
-
     - name: Install dependencies
       ansible.builtin.apt:
         name:

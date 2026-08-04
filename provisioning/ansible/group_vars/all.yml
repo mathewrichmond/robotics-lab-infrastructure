@@ -57,18 +57,5 @@ model_registry_export_path: "/volume1/model-registry"      # HDD pool — model 
 spark_hosts:
   - spark-902f.local
 
-# --- Root-Aider Agent Configuration -------------------------------------------
-# The root-aider agent runs as a host management daemon on every node, exposing
-# a local API for diagnostics and remediation initiated from the Shannon gateway.
-root_aider_api_port: "8765"          # Local-only port; access via SSH tunnel
-
-# Container operations capability — enabled only on hosts that manage Docker stacks
-# (gateway runs Colima/Docker; compute nodes run Ollama/OpenWebUI/etc.)
-root_aider_allow_container_ops: "{{ true if 'container_ops' in group_names else false }}"
-
-# Root-Aider acts as labadmin for user-level operations (docker compose, git, file edits).
-# The agent itself runs as root but performs these actions via `sudo -u {{ admin_user }}`.
-admin_user: "labadmin"               # User that root-aider impersonates for repo/docker/git ops
-
 # Per-host labadmin home directory — /home on Linux, /Users on macOS (Shannon gateway)
 labadmin_home_dir: "{{ '/Users/' + admin_user if ansible_system == 'Darwin' else '/home/' + admin_user }}"
