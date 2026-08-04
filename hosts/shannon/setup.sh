@@ -26,7 +26,12 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 # Restore positional args as just the targets (no flags mixed in)
-set -- "${TARGETS[@]}"
+# Guard against empty array under `set -u` so --generate-secrets can run standalone.
+if [[ ${#TARGETS[@]} -gt 0 ]]; then
+    set -- "${TARGETS[@]}"
+else
+    set --
+fi
 
 if [[ -t 1 ]]; then
     RED='\033[0;31m'   GREEN='\033[0;32m'   YELLOW='\033[1;33m'
@@ -120,17 +125,46 @@ if head -n1 vars/vault.yml | grep -q '\$ANSIBLE_VAULT;'; then
     log_ok "vars/vault.yml is encrypted."
 else
     if [[ "$GENERATE_SECRETS" == true ]]; then
-        # Auto-generate strong random secrets for all placeholder values
+        # Auto-generate strong random secrets for all placeholder values.
+        # We use Python (not sed) because generated passwords may contain '|' or other
+        # characters that collide with sed's delimiter, producing corrupted output.
         gen_pass() { LC_ALL=C tr -dc 'A-Za-z0-9!@#$%^&*()-_=+' < /dev/urandom | head -c 48; echo; }
 
-        sed \
-            -e "s|changeme-authentik-postgres-password|$(gen_pass)|" \
-            -e "s|changeme-32-char-minimum-secret-key-for-authentik|$(gen_pass)|" \
-            -e "s|your-authentik-outpost-token-here|ak-$(LC_ALL=C tr -dc 'a-z0-9' < /dev/urandom | head -c 32)|" \
-            -e "s|changeme-npm-db-password|$(gen_pass)|" \
-            -e "s|your-portainer-edge-registration-key-here|$(cat ~/.ssh/labadmin-maintenance.pub 2>/dev/null || echo 'REPLACE_WITH_PORTAINER_EDGE_KEY')|" \
-            -e "s|changeme-root-aider-api-key-minimum-32-chars|$(gen_pass)|" \
-            vars/vault.yml > vars/vault.yml.tmp && mv vars/vault.yml.tmp vars/vault.yml
+        python3 - "$ANSIBLE_DIR/vars/vault.yml" <<PYEOF || { log_error "Failed to generate secrets."; exit 1; }
+import sys, os, random, string
+
+path = sys.argv[1]
+with open(path) as f:
+    content = f.read()
+
+def gen_pass(n=48):
+    chars = 'A-Za-z0-9!@#\$%^&*()-_=+'
+    return ''.join(random.choice(chars) for _ in range(n))
+
+def gen_token(n=32):
+    return 'ak-' + ''.join(random.choice(string.ascii_lowercase + string.digits) for _ in range(n))
+
+def gen_pin():
+    # Homebridge pin: 8 digits formatted as XX-XX-XXX (no letter X — those are format placeholders)
+    d = [str(random.randint(0,9)) for _ in range(8)]
+    return f'{d[0]}{d[1]}-{d[2]}{d[3]}-{d[4]}{d[5]}{d[6]}{d[7]}'
+
+replacements = {
+    'changeme-authentik-postgres-password': gen_pass(),
+    'changeme-32-char-minimum-secret-key-for-authentik': gen_pass(),
+    'your-authentik-outpost-token-here': gen_token(),
+    'changeme-npm-db-password': gen_pass(),
+    'your-portainer-edge-registration-key-here': open(os.path.expanduser('~/.ssh/labadmin-maintenance.pub')).read().strip() if os.path.exists(os.path.expanduser('~/.ssh/labadmin-maintenance.pub')) else 'REPLACE_WITH_PORTAINER_EDGE_KEY',
+    'changeme-root-aider-api-key-minimum-32-chars': gen_pass(),
+    'changeme-homebridge-pin-XX-XX-XXX': gen_pin(),
+}
+
+for placeholder, value in replacements.items():
+    content = content.replace(placeholder, value)
+
+with open(path, 'w') as f:
+    f.write(content)
+PYEOF
 
         log_ok "Auto-generated strong secrets in vars/vault.yml."
     else
