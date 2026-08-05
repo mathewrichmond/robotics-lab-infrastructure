@@ -51,8 +51,8 @@ services:
     ports:
       - "9090:9090"
     volumes:
-      - /var/gateway-data/prometheus/config:/etc/prometheus/prometheus.yml:ro
-      - /var/gateway-data/prometheus/data:/prometheus
+      - ./prometheus-config/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
@@ -223,6 +223,9 @@ services:
       - /var/gateway-data/portainer/edge-agent:/data
     networks:
       - lab_network
+
+volumes:
+  prometheus_data:
 
 networks:
   lab_network:

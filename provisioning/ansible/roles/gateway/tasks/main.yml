@@ -115,24 +115,12 @@
     mode: '0644'
 
 - name: Deploy Prometheus config to gateway stack
-  ansible.builtin.copy:
-    content: |
-      global:
-        scrape_interval: 15s
-      scrape_configs:
-        - job_name: "gateway"
-          static_configs:
-            - targets: ["localhost:9090"]
-        - job_name: "fermi"
-          static_configs:
-            - targets: ["192.168.0.148:19999"]
-        - job_name: "spark"
-          static_configs:
-            - targets: ["192.168.0.163:19999"]
-    dest: "{{ gateway_data_dir }}/prometheus/config/prometheus.yml"
+  ansible.builtin.template:
+    src: prometheus.yml.j2
+    dest: "{{ gateway_stack_dir }}/prometheus-config/prometheus.yml"
     owner: labadmin
     group: staff
-    mode: '0644'
+    mode: '0666'
 
 - name: Deploy .env file with real secrets to gateway stack
   ansible.builtin.template:

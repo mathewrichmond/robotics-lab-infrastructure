@@ -40,6 +40,7 @@
       changed_when: false
 
     - name: Ensure gateway data directories exist with correct permissions
+      tags: [dirs]
       ansible.builtin.file:
         path: "{{ item.path }}"
         state: directory
@@ -59,6 +60,7 @@
         - { path: "{{ gateway_data_dir }}/portainer/edge-agent", mode: "0755" }
 
     - name: Ensure gateway stack directory exists
+      tags: [dirs]
       ansible.builtin.file:
         path: "{{ gateway_stack_dir }}"
         state: directory
@@ -127,6 +129,7 @@
 
     # Phase 3: Configuration Deployment
     - name: Create config directory in gateway stack
+      tags: [config]
       ansible.builtin.file:
         path: "{{ gateway_stack_dir }}/config"
         state: directory
@@ -166,8 +169,31 @@
         group: "staff"
         mode: '0644'
 
+    - name: Create Prometheus config directory in gateway stack (for relative bind mount)
+      ansible.builtin.file:
+        path: "{{ gateway_stack_dir }}/prometheus-config"
+        state: directory
+        owner: "{{ labadmin_uid }}"
+        group: "staff"
+        mode: '0777'
+
+    - name: Remove any stale prometheus.yml directory left from previous broken runs
+      ansible.builtin.shell: |
+        if [ -e "{{ gateway_stack_dir }}/prometheus-config/prometheus.yml" ]; then
+          rm -rf "{{ gateway_stack_dir }}/prometheus-config/prometheus.yml"
+        fi
+
+    - name: Deploy Prometheus config to gateway stack (relative bind mount source)
+      ansible.builtin.template:
+        src: prometheus.yml.j2
+        dest: "{{ gateway_stack_dir }}/prometheus-config/prometheus.yml"
+        owner: "{{ labadmin_uid }}"
+        group: "staff"
+        mode: '0666'
+
     # Phase 4: Initial Stack Deployment
     - name: Ensure Colima daemon is running before deploying stack (restart if needed)
+      tags: [deploy]
       ansible.builtin.shell: |
         DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker info >/dev/null 2>&1 || {{ colima_bin }} start --cpu {{ colima_cpus }} --memory {{ colima_memory }} --network-mode bridged --network-interface en0
       register: ensure_colima_running_result
@@ -187,6 +213,7 @@
 
     # Phase 5: Verification
     - name: Show running containers
+      tags: [verify]
       ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker-compose ps"
       args:
         chdir: "{{ gateway_stack_dir }}"

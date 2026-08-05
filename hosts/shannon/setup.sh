@@ -18,10 +18,14 @@ ANSIBLE_DIR="$REPO_ROOT/provisioning/ansible"
 
 # --- Parse flags (scan all args so order doesn't matter) ----------------------
 GENERATE_SECRETS=false
+SKIP_ROOT=false
+ANSIBLE_TAGS=""
 TARGETS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --generate-secrets) GENERATE_SECRETS=true; shift ;;
+        --skip-root) SKIP_ROOT=true; shift ;;
+        --tags) ANSIBLE_TAGS="$2"; shift 2 ;;
         *) TARGETS+=("$1"); shift ;;
     esac
 done
@@ -187,14 +191,23 @@ INVENTORY="${ANSIBLE_DIR}/inventory.ini"
 # Shannon (macOS) requires a sudo password for privilege escalation — the playbook uses
 # `become: true` but macOS doesn't grant passwordless sudo by default. We prompt once and
 # pass --ask-become-pass so Ansible can escalate without interactive prompts mid-playbook.
+# With --skip-root, we bypass this entirely since all current tasks run as labadmin (become: false).
 BECOME_ARGS=""
-if [[ -t 0 ]]; then
+if [[ "$SKIP_ROOT" == true ]]; then
+    log_info "Skipping sudo password prompt (--skip-root)."
+elif [[ -t 0 ]]; then
     echo ""
     read -rs -p "  Enter sudo password for labadmin@shannon.local (for Ansible become): " SUDO_PASS && echo ""
     BECOME_ARGS="--ask-become-pass"
 else
     log_warn "Non-interactive mode — if the playbook fails with 'Missing sudo password',"
     log_warn "re-run from a terminal and enter your sudo password when prompted."
+fi
+
+# Build ansible-playbook flags for targeted execution (--tags) or full run.
+PLAYBOOK_FLAGS="--vault-password-file \"$VAULT_PASS\" $BECOME_ARGS"
+if [[ -n "$ANSIBLE_TAGS" ]]; then
+    PLAYBOOK_FLAGS="$PLAYBOOK_FLAGS --tags \"$ANSIBLE_TAGS\""
 fi
 
 if [[ "$ENCRYPTED" == false ]]; then
@@ -211,14 +224,14 @@ echo ""
 if confirm "Run onboarding playbook now (dry-run first)?"; then
     log_info "Running --check..."
     if ! ansible-playbook -i "$INVENTORY" "${ANSIBLE_DIR}/onboard-gateway-node.yml" \
-        --vault-password-file "$VAULT_PASS" $BECOME_ARGS --check; then
+        $PLAYBOOK_FLAGS --check; then
         confirm "Dry-run reported issues. Proceed anyway?" || exit 1
     fi
 
     echo ""
     log_info "Deploying Shannon gateway stack (idempotent — safe to re-run)..."
     ansible-playbook -i "$INVENTORY" "${ANSIBLE_DIR}/onboard-gateway-node.yml" \
-        --vault-password-file "$VAULT_PASS" $BECOME_ARGS
+        $PLAYBOOK_FLAGS
 fi
 
 echo ""

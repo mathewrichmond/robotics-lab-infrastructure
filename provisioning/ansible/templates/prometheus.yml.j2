@@ -1,0 +1,12 @@
+global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: "gateway"
+    static_configs:
+      - targets: ["localhost:9090"]
+  - job_name: "fermi"
+    static_configs:
+      - targets: ["192.168.0.148:19999"]
+  - job_name: "spark"
+    static_configs:
+      - targets: ["192.168.0.163:19999"]
