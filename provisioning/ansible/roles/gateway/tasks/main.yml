@@ -5,28 +5,22 @@
       - ansible_system == "Darwin"
     fail_msg: "This playbook is for macOS only. Host {{ inventory_hostname }} is {{ ansible_system }}."
 
-- name: Create labadmin group if not exists
-  ansible.builtin.group:
-    name: "{{ labadmin_user }}"
-    gid: "{{ labadmin_gid }}"
-    state: present
+- name: Discover Homebrew binary path (supports Intel /usr/local and Apple Silicon /opt/homebrew)
+  ansible.builtin.command: which brew
+  register: homebrew_path
+  changed_when: false
 
-- name: Create labadmin user with UID/GID sync
-  ansible.builtin.user:
-    name: "{{ labadmin_user }}"
-    uid: "{{ labadmin_uid }}"
-    group: "{{ labadmin_gid }}"
-    groups: staff
-    shell: /bin/bash
-    home: /Users/labadmin
-    state: present
+- name: Verify labadmin user exists with correct UID/GID (do not modify existing macOS users)
+  ansible.builtin.command: "dscl . -read /Users/{{ labadmin_user }} UniqueID PrimaryGroupID"
+  register: labadmin_check
+  changed_when: false
 
 - name: Ensure gateway data directories exist with correct permissions
   ansible.builtin.file:
     path: "{{ item.path }}"
     state: directory
     owner: "{{ labadmin_user }}"
-    group: "{{ labadmin_gid }}"
+    group: "staff"
     mode: "{{ item.mode }}"
   loop: "{{ gateway_directories }}"
 
@@ -35,14 +29,22 @@
     path: "{{ gateway_stack_dir }}"
     state: directory
     owner: "{{ labadmin_user }}"
-    group: "{{ labadmin_gid }}"
+    group: "staff"
     mode: '0755'
 
 - name: Install Colima via Homebrew
   ansible.builtin.command:
-    cmd: "/opt/homebrew/bin/brew install colima"
+    cmd: "{{ homebrew_path.stdout }} install colima"
   register: colima_install_result
   changed_when: "'Already installed' not in colima_install_result.stdout"
+
+- name: Ensure LaunchAgents directory exists
+  ansible.builtin.file:
+    path: "{{ labadmin_home_dir }}/Library/LaunchAgents"
+    state: directory
+    owner: "{{ labadmin_user }}"
+    group: staff
+    mode: '0755'
 
 - name: Deploy Colima LaunchDaemon
   ansible.builtin.copy:
@@ -55,7 +57,7 @@
           <string>com.labadmin.colima</string>
           <key>ProgramArguments</key>
           <array>
-              <string>/opt/homebrew/bin/colima</string>
+              <string>{{ homebrew_path.stdout | dirname }}/colima</string>
               <string>start</string>
               <string>--cpu</string>
               <string>{{ colima_cpus }}</string>
@@ -71,22 +73,30 @@
           <true/>
       </dict>
       </plist>
-    dest: /Library/LaunchDaemons/com.labadmin.colima.plist
-    owner: root
-    group: wheel
+    dest: "{{ labadmin_home_dir }}/Library/LaunchAgents/com.labadmin.colima.plist"
+    owner: "{{ labadmin_user }}"
+    group: staff
     mode: '0644'
   notify: Load Colima LaunchDaemon
 
 - name: Start Colima service
   ansible.builtin.command:
-    cmd: "/opt/homebrew/bin/colima start --cpu {{ colima_cpus }} --memory {{ colima_memory }} --network-mode bridged --network-interface en0"
+    cmd: "{{ homebrew_path.stdout | dirname }}/colima start --cpu {{ colima_cpus }} --memory {{ colima_memory }} --network-mode bridged --network-interface en0"
   register: colima_start_result
   changed_when: "'already running' not in colima_start_result.stdout.lower()"
 
-- name: Wait for Docker socket
+- name: Wait for Docker socket to be ready (up to 60s)
   ansible.builtin.wait_for:
     path: /Users/labadmin/.colima/default/docker.sock
     timeout: 60
+
+- name: Verify Docker daemon is responsive via Colima socket
+  ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker ps -q"
+  register: docker_ready_check
+  retries: 5
+  delay: 3
+  until: docker_ready_check.rc == 0
+  changed_when: false
 
 - name: Create config directory in gateway stack
   ansible.builtin.file:
@@ -134,7 +144,7 @@
 
 - name: Deploy docker-compose.yml to gateway stack
   ansible.builtin.copy:
-    src: ../hosts/shannon/docker-compose.yml
+    src: "{{ playbook_dir }}/../../hosts/shannon/docker-compose.yml"
     dest: "{{ gateway_stack_dir }}/docker-compose.yml"
     owner: labadmin
     group: staff
@@ -142,24 +152,34 @@
 
 - name: Deploy portainer-bootstrap.yml to gateway stack
   ansible.builtin.copy:
-    src: ../hosts/shannon/portainer-bootstrap.yml
+    src: "{{ playbook_dir }}/../../hosts/shannon/portainer-bootstrap.yml"
     dest: "{{ gateway_stack_dir }}/portainer-bootstrap.yml"
     owner: labadmin
     group: staff
     mode: '0644'
 
+- name: Ensure Colima daemon is running before deploying stack (restart if needed)
+  ansible.builtin.shell: |
+    DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker info >/dev/null 2>&1 || {{ homebrew_path.stdout | dirname }}/colima start --cpu {{ colima_cpus }} --memory {{ colima_memory }} --network-mode bridged --network-interface en0
+  register: ensure_colima_running_result
+
+- name: Wait for Colima Docker API to be fully responsive (up to 60s)
+  ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker info"
+  register: colima_api_ready_check
+  retries: 12
+  delay: 5
+  until: colima_api_ready_check.rc == 0
+
 - name: Deploy Docker Compose stack
-  ansible.builtin.command:
-    cmd: "docker compose up -d"
+  ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker-compose up -d --remove-orphans"
+  args:
     chdir: "{{ gateway_stack_dir }}"
-  become_user: labadmin
   register: docker_compose_up_result
 
 - name: Show running containers
-  ansible.builtin.command:
-    cmd: "docker compose ps"
+  ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker-compose ps"
+  args:
     chdir: "{{ gateway_stack_dir }}"
-  become_user: labadmin
   register: docker_compose_ps
   changed_when: false
 

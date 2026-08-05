@@ -12,6 +12,14 @@ This guide covers the complete first-time provisioning of **Spark** (`spark-902f
 | **UID/GID** | `labadmin` = 1001:1001 |
 | **GPU** | NVIDIA GPU with toolkit support (`install_nvidia_toolkit=true` in inventory.ini) |
 
+## Connection Model — Run Setup ON the Target Host
+
+> **Important:** Spark is provisioned by running `./setup.sh` **directly on this host**
+> (via physical/console access or VSCode Remote-SSH). The Ansible playbook uses
+> `ansible_connection=local`, so no SSH daemon is required for initial provisioning. After
+> setup completes, remote management happens via Docker APIs and Portainer Edge agents over the
+> network — you do not need to SSH in again unless troubleshooting at the OS level.
+
 ## Services Deployed via Docker Compose
 
 | Container | Image | Port(s) | Purpose | Data Volume |

@@ -12,6 +12,14 @@ This guide covers the complete first-time provisioning of **Fermi**, the robotic
 | **UID/GID** | `labadmin` = 1000:1000 |
 | **Disk Layout** | `/volume2/` = SSD (databases), `/volume1/` = HDD pool (datasets, models) |
 
+## Connection Model — Run Setup ON the Target Host
+
+> **Important:** Fermi is provisioned by running `./setup.sh` **directly on this host**
+> (via physical/console access or VSCode Remote-SSH). The Ansible playbook uses
+> `ansible_connection=local`, so no SSH daemon is required for initial provisioning. After
+> setup completes, remote management happens via Docker APIs and Portainer Edge agents over the
+> network — you do not need to SSH in again unless troubleshooting at the OS level.
+
 ## Services Deployed via Docker Compose
 
 | Container | Image | Port(s) | Purpose | Data Volume |

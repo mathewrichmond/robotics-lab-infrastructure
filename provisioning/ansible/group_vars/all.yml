@@ -58,4 +58,4 @@ spark_hosts:
   - spark-902f.local
 
 # Per-host labadmin home directory — /home on Linux, /Users on macOS (Shannon gateway)
-labadmin_home_dir: "{{ '/Users/' + admin_user if ansible_system == 'Darwin' else '/home/' + admin_user }}"
+labadmin_home_dir: "{{ '/Users/' + labadmin_user if ansible_system == 'Darwin' else '/home/' + labadmin_user }}"

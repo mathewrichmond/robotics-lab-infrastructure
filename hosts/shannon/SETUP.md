@@ -14,6 +14,15 @@ Shannon is a macOS Mac Mini that serves as the central gateway, hosting:
 - **LDAP Outpost** (bridges Authentik to compute node SSSD clients)
 - **Upsnap** (Wake-on-LAN manager on host network)
 
+## Connection Model — Run Setup ON the Target Host
+
+> **Important:** Shannon is provisioned by running `./setup.sh` **directly on this host**
+> (via physical/console access or VSCode Remote-SSH). The Ansible playbook uses
+> `ansible_connection=local`, so no SSH daemon is required for initial provisioning. After
+> setup completes, remote management of Shannon's services happens via Colima/Docker APIs and
+> Portainer Edge agents over the network — you do not need to SSH in again unless troubleshooting
+> at the OS level.
+
 ## Prerequisites
 
 | Requirement | Status Check | Notes |
