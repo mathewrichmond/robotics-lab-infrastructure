@@ -50,6 +50,6 @@ The lab operates a continuous training → serving → execution → feedback lo
 
 3. **Btrfs CoW policy on fermi**: SSD volumes (`/volume2/` — docker-stacks/ml-storage, postgres-data) have CoW disabled (`+C`) for database performance; HDD volumes (`/volume1/`) have CoW enabled for data integrity. See [storage-architecture.md](storage-architecture.md).
 
-4. **Webhook-driven model hot-reload**: MLflow emits `model_version_alias.created` webhooks to the Model Dispatcher (port 5050), which writes Triton layouts to `/volume1/model_mgr/weights:/models` and calls the Triton HTTP API `/v2/repository/models/{name}/load`. See [pipeline-diagram.md](pipeline-diagram.md).
+4. **Webhook-driven model hot-reload**: MLflow emits `model_version_alias.created` webhooks to the Model Dispatcher (port 5050), which writes Triton layouts to `/volume1/model-mgr/weights:/models` and calls the Triton HTTP API `/v2/repository/models/{name}/load`. See [pipeline-diagram.md](pipeline-diagram.md).
 
 5. **NFS all_squash policy**: All fermi NFS exports use `all_squash→labadmin(1000:1000)`, so client-side UIDs don't need to match — the export maps all requests to a single standardized user identifier for file permission consistency across nodes.

@@ -6,7 +6,7 @@ services:
   # Hot-reloaded by fermi's model-dispatcher via MLflow webhooks. Uses explicit
   # control mode so the dispatcher can call /v2/repository/models/{name}/load
   # atomically without restarting the container. NFS mount points to Fermi NAS
-  # (/volume1/model_mgr/weights) where the dispatcher writes Triton layouts.
+  # (/volume1/model-mgr/weights) where the dispatcher writes Triton layouts.
   # =========================================================================
   triton:
     image: ${TRITON_IMAGE:-nvcr.io/nvidia/tritonserver:24.01-py3}  # Pinned stable tag — override via .env
@@ -18,7 +18,7 @@ services:
       - "8001:8001" # gRPC API
       - "8002:8002" # Prometheus Metrics
     volumes:
-      # NFS mount pointing to NAS Fermi (/volume1/model_mgr/weights) — dispatcher writes here
+      # NFS mount pointing to NAS Fermi (/volume1/model-mgr/weights) — dispatcher writes here
       - /mnt/nas/model_weights:/models
     command: >
       tritonserver

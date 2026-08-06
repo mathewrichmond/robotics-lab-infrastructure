@@ -14,16 +14,16 @@ The default system folders (Admin, Public, Web) remain untouched to ensure firmw
 | mariadb-data | /volume1/mariadb-data | HD (/volume1/) | Enabled | LabAdmin | Read \+ Write |
 | dataset-library | /volume1/dataset-library | HD (/volume1/) | Enabled | LabAdmin | 0775 |
 | model-registry | /volume1/model-registry | HD (/volume1/) | Enabled |  | 0755 |
-| model_mgr/weights | /volume1/model_mgr/weights | HD (/volume1/) | Enabled |  | 0755 |
-| dataset_mgr/s3_data | /volume1/dataset_mgr/s3_data | HD (/volume1/) | Enabled |  | 0755 |
-| dataset_mgr/master | /volume1/dataset_mgr/master | HD (/volume1/) | Enabled | LabAdmin | 0775 |
+| model-mgr/weights | /volume1/model-mgr/weights | HD (/volume1/) | Enabled |  | 0755 |
+| dataset-mgr/s3_data | /volume1/dataset-mgr/s3_data | HD (/volume1/) | Enabled |  | 0755 |
+| dataset-mgr/master | /volume1/dataset-mgr/master | HD (/volume1/) | Enabled | LabAdmin | 0775 |
 
 > **Canonical source:** The authoritative directory ledger with Btrfs CoW settings (`cow_enabled: true/false`), modes, and paths matching docker-compose volume mounts is defined in [`provisioning/ansible/group_vars/storage.yml`](../provisioning/ansible/group_vars/storage.yml). This table provides a human-readable summary.
 
 ### SSD vs HDD Volume Paths
 
 - **SSD volumes** (`/volume2/`): `docker-stacks/ml-storage`, `postgres-data` — CoW disabled (`+C`) for database performance
-- **HDD volumes** (`/volume1/`): `dataset-library`, `model-registry`, `model_mgr/weights`, `dataset_mgr/s3_data`, `dataset_mgr/master` — CoW enabled for data integrity
+- **HDD volumes** (`/volume1/`): `dataset-library`, `model-registry`, `model-mgr/weights`, `dataset-mgr/s3_data`, `dataset-mgr/master` — CoW enabled for data integrity
 
 ### Btrfs Safety Settings
 

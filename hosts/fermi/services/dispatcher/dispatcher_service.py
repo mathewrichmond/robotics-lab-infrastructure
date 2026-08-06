@@ -15,7 +15,7 @@ Environment variables (see fermi/.env.template):
   MINIO_ENDPOINT        — e.g., http://192.168.0.148:9000
   MINIO_ROOT_USER       — S3 access key
   MINIO_ROOT_PASSWORD   — S3 secret key
-  TRITON_NFS_PATH       — NFS mount path for Triton models (e.g., /volume1/model_mgr/weights)
+  TRITON_NFS_PATH       — NFS mount path for Triton models (e.g., /volume1/model-mgr/weights)
   SPARK_OLLAMA_ENDPOINT — e.g., http://spark-902f.local:11434
 """
 
@@ -43,7 +43,7 @@ MLFLOW_TRACKING_URI = os.environ.get("MLFLOW_TRACKING_URI", "http://mlflow:5000"
 MINIO_ENDPOINT = os.environ.get("MINIO_ENDPOINT", "http://192.168.0.148:9000")
 MINIO_ROOT_USER = os.environ.get("MINIO_ROOT_USER", "labadmin")
 MINIO_ROOT_PASSWORD = os.environ.get("MINIO_ROOT_PASSWORD", "")
-TRITON_NFS_PATH = os.environ.get("TRITON_NFS_PATH", "/volume1/model_mgr/weights")
+TRITON_NFS_PATH = os.environ.get("TRITON_NFS_PATH", "/volume1/model-mgr/weights")
 SPARK_OLLAMA_ENDPOINT = os.environ.get(
     "SPARK_OLLAMA_ENDPOINT", "http://spark-902f.local:11434"
 )

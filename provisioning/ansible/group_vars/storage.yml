@@ -35,16 +35,16 @@ fermi_directories:
   - path: "/volume1/model-registry"    # Model weights/artifacts — HDD pool (CoW enabled)
     mode: "0755"
     cow_enabled: true
-  - path: "/volume1/model_mgr/weights" # Triton model layouts + dispatcher-written weights — HDD pool (CoW enabled)
+  - path: "/volume1/model-mgr/weights" # Triton model layouts + dispatcher-written weights — HDD pool (CoW enabled)
     mode: "0755"
     cow_enabled: true
   - path: "/volume2/docker-stacks/ml-storage" # Docker stack configs/volumes for ML services — SSD volume (CoW disabled)
     mode: "0750"
     cow_enabled: false
-  - path: "/volume1/dataset_mgr/s3_data"     # MinIO S3 object storage data — HDD pool (CoW enabled)
+  - path: "/volume1/dataset-mgr/s3_data"     # MinIO S3 object storage data — HDD pool (CoW enabled)
     mode: "0755"
     cow_enabled: true
-  - path: "/volume1/dataset_mgr/master"      # Master dataset library for fiftyone — HDD pool (CoW enabled)
+  - path: "/volume1/dataset-mgr/master"      # Master dataset library for fiftyone — HDD pool (CoW enabled)
     mode: "0775"
     cow_enabled: true
   - path: "/volume2/postgres-data"     # PostgreSQL data — SSD volume (CoW disabled for DB perf)

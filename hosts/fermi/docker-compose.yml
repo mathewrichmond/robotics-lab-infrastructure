@@ -148,7 +148,7 @@ services:
       FIFTYONE_DATABASE_NAME: fiftyone
     volumes:
       # HDD Pool Volume — dataset curation workspace (read/write)
-      - /volume1/dataset_mgr/master:/datasets
+      - /volume1/dataset-mgr/master:/datasets
     ports:
       - "5151:5151"
 
@@ -175,7 +175,7 @@ services:
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-labadmin}
       AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
     volumes:
-      - /volume1/model_mgr/weights:/triton_models  # Direct mount — dispatcher writes Triton layouts here
+      - /volume1/model-mgr/weights:/triton_models  # Direct mount — dispatcher writes Triton layouts here
       - /var/log/telemetry:/var/log/telemetry       # Shared telemetry log dir for Vector to ship
     healthcheck:
       test: ["CMD", "python", "-c", "import requests,sys; sys.exit(0 if requests.get('http://localhost:5050/healthz', timeout=5).status_code==200 else 1)"]

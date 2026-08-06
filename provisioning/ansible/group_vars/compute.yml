@@ -60,7 +60,7 @@ compute_data_directories:
     owner: "root"
     group: "root"
     mode: "0755"
-  # NFS mount point for Triton model repository — maps to Fermi NAS /volume1/model_mgr/weights
+  # NFS mount point for Triton model repository — maps to Fermi NAS /volume1/model-mgr/weights
   # The dispatcher writes Triton layouts here; Triton reads them via explicit control mode hot-reload.
   - path: "/mnt/nas/model_weights"
     owner: "{{ labadmin_uid }}"
