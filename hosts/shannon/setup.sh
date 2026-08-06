@@ -153,12 +153,19 @@ def gen_pin():
     d = [str(random.randint(0,9)) for _ in range(8)]
     return f'{d[0]}{d[1]}-{d[2]}{d[3]}-{d[4]}{d[5]}{d[6]}{d[7]}'
 
+def gen_edge_key():
+    # Portainer Edge Agent expects a valid base64-encoded key from the Portainer UI.
+    # Generate a 48-byte random secret and base64-encode it (standard alphabet: A-Za-z0-9+/=).
+    import base64 as b64mod
+    raw = os.urandom(48)
+    return b64mod.b64encode(raw).decode('ascii')
+
 replacements = {
     'changeme-authentik-postgres-password': gen_pass(),
     'changeme-32-char-minimum-secret-key-for-authentik': gen_pass(),
     'your-authentik-outpost-token-here': gen_token(),
     'changeme-npm-db-password': gen_pass(),
-    'your-portainer-edge-registration-key-here': open(os.path.expanduser('~/.ssh/labadmin-maintenance.pub')).read().strip() if os.path.exists(os.path.expanduser('~/.ssh/labadmin-maintenance.pub')) else 'REPLACE_WITH_PORTAINER_EDGE_KEY',
+    'your-portainer-edge-registration-key-here': gen_edge_key(),
     'changeme-root-aider-api-key-minimum-32-chars': gen_pass(),
     'changeme-homebridge-pin-XX-XX-XXX': gen_pin(),
 }
@@ -205,9 +212,13 @@ else
 fi
 
 # Build ansible-playbook flags for targeted execution (--tags) or full run.
-PLAYBOOK_FLAGS="--vault-password-file \"$VAULT_PASS\" $BECOME_ARGS"
+# Use a bash array to avoid quoting issues — each element is passed as a single arg.
+PLAYBOOK_FLAGS=("--vault-password-file" "$VAULT_PASS")
+if [[ -n "$BECOME_ARGS" ]]; then
+    PLAYBOOK_FLAGS+=("$BECOME_ARGS")
+fi
 if [[ -n "$ANSIBLE_TAGS" ]]; then
-    PLAYBOOK_FLAGS="$PLAYBOOK_FLAGS --tags \"$ANSIBLE_TAGS\""
+    PLAYBOOK_FLAGS+=("--tags" "$ANSIBLE_TAGS")
 fi
 
 if [[ "$ENCRYPTED" == false ]]; then
@@ -220,18 +231,26 @@ if [[ "$ENCRYPTED" == false ]]; then
     fi
 fi
 
-echo ""
-if confirm "Run onboarding playbook now (dry-run first)?"; then
-    log_info "Running --check..."
-    if ! ansible-playbook -i "$INVENTORY" "${ANSIBLE_DIR}/onboard-gateway-node.yml" \
-        $PLAYBOOK_FLAGS --check; then
-        confirm "Dry-run reported issues. Proceed anyway?" || exit 1
-    fi
-
-    echo ""
-    log_info "Deploying Shannon gateway stack (idempotent — safe to re-run)..."
+# With --skip-root, skip all interactive confirmations — just run the playbook directly.
+# Without --skip-root (full setup), still prompt for dry-run confirmation as a safety check.
+if [[ "$SKIP_ROOT" == true ]]; then
+    log_info "Deploying Shannon gateway stack (--skip-root: no prompts)..."
     ansible-playbook -i "$INVENTORY" "${ANSIBLE_DIR}/onboard-gateway-node.yml" \
-        $PLAYBOOK_FLAGS
+        "${PLAYBOOK_FLAGS[@]}"
+else
+    echo ""
+    if confirm "Run onboarding playbook now (dry-run first)?"; then
+        log_info "Running --check..."
+        if ! ansible-playbook -i "$INVENTORY" "${ANSIBLE_DIR}/onboard-gateway-node.yml" \
+            "${PLAYBOOK_FLAGS[@]}" --check; then
+            confirm "Dry-run reported issues. Proceed anyway?" || exit 1
+        fi
+
+        echo ""
+        log_info "Deploying Shannon gateway stack (idempotent — safe to re-run)..."
+        ansible-playbook -i "$INVENTORY" "${ANSIBLE_DIR}/onboard-gateway-node.yml" \
+            "${PLAYBOOK_FLAGS[@]}"
+    fi
 fi
 
 echo ""

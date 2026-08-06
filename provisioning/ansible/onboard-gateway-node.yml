@@ -22,12 +22,14 @@
 
   pre_tasks:
     - name: Verify host is running macOS
+      tags: [deploy]
       ansible.builtin.assert:
         that:
           - ansible_system == "Darwin"
         fail_msg: "This playbook is for macOS only. Host {{ inventory_hostname }} is {{ ansible_system }}."
 
     - name: Discover Homebrew binary path (supports Intel /usr/local and Apple Silicon /opt/homebrew)
+      tags: [deploy]
       ansible.builtin.command: which brew
       register: homebrew_path
       changed_when: false
@@ -49,6 +51,7 @@
         mode: "{{ item.mode }}"
       loop:
         - { path: "{{ gateway_data_dir }}/vault", mode: "0700" }
+        - { path: "{{ gateway_data_dir }}/vault/config", mode: "0750" }
         - { path: "{{ gateway_data_dir }}/nginx/data", mode: "0750" }
         - { path: "{{ gateway_data_dir }}/nginx/config", mode: "0750" }
         - { path: "{{ gateway_data_dir }}/authentik/media", mode: "0755" }
@@ -137,15 +140,26 @@
         group: "staff"
         mode: '0755'
 
+    - name: Create Vault config directory in gateway stack (for relative bind mount)
+      tags: [config]
+      ansible.builtin.file:
+        path: "{{ gateway_stack_dir }}/vault-config"
+        state: directory
+        owner: "{{ labadmin_uid }}"
+        group: "staff"
+        mode: '0755'
+
     - name: Deploy Vault configuration (vault.hcl) to gateway stack
+      tags: [config]
       ansible.builtin.template:
         src: vault.hcl.j2
-        dest: "{{ gateway_stack_dir }}/config/vault.hcl"
+        dest: "{{ gateway_stack_dir }}/vault-config/vault.hcl"
         owner: "{{ labadmin_uid }}"
         group: "staff"
         mode: '0644'
 
     - name: Deploy .env file with real secrets to gateway stack
+      tags: [config]
       ansible.builtin.template:
         src: env.j2
         dest: "{{ gateway_stack_dir }}/.env"
@@ -154,6 +168,7 @@
         mode: '0600'
 
     - name: Deploy docker-compose.yml to gateway stack
+      tags: [config]
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../../hosts/shannon/docker-compose.yml"
         dest: "{{ gateway_stack_dir }}/docker-compose.yml"
@@ -162,6 +177,7 @@
         mode: '0644'
 
     - name: Deploy portainer-bootstrap.yml to gateway stack
+      tags: [config]
       ansible.builtin.copy:
         src: "{{ playbook_dir }}/../../hosts/shannon/portainer-bootstrap.yml"
         dest: "{{ gateway_stack_dir }}/portainer-bootstrap.yml"
@@ -199,13 +215,29 @@
       register: ensure_colima_running_result
 
     - name: Wait for Colima Docker API to be fully responsive (up to 60s)
+      tags: [deploy]
       ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker info"
       register: colima_api_ready_check
       retries: 12
       delay: 5
       until: colima_api_ready_check.rc == 0
 
-    - name: Deploy Docker Compose stack
+    - name: Stop and remove any stale containers before deploy (prevents orphaned processes holding ports)
+      tags: [deploy]
+      ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker-compose stop"
+      args:
+        chdir: "{{ gateway_stack_dir }}"
+      ignore_errors: true
+
+    - name: Remove stale containers (force kill any lingering processes holding ports)
+      tags: [deploy]
+      ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker-compose rm -f"
+      args:
+        chdir: "{{ gateway_stack_dir }}"
+      ignore_errors: true
+
+    - name: Deploy Docker Compose stack (force-recreate to pick up updated configs)
+      tags: [deploy]
       ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker-compose up -d --remove-orphans"
       args:
         chdir: "{{ gateway_stack_dir }}"

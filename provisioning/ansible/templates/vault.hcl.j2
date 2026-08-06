@@ -3,11 +3,11 @@
 
 storage "raft" {
   path    = "/vault/file"
-  node_id = "{{ inventory_hostname }}"
+  node_id = "shannon-gateway"
 }
 
 listener "tcp" {
-  address     = "[::]:8200"
+  address     = "0.0.0.0:8200"
   tls_disable = true
 }
 

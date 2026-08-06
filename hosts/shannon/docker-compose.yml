@@ -28,13 +28,13 @@ services:
   vault:
     image: hashicorp/vault:1.19.3
     container_name: core_vault
-    restart: unless-stopped
+    restart: on-failure:5s
     ports:
       - "8200:8200"
       - "8201:8201"
     volumes:
       - /var/gateway-data/vault/file:/vault/file
-      - /var/gateway-data/vault/config/vault.hcl:/vault/config/vault.hcl:ro
+      - ./vault-config/vault.hcl:/vault/config/vault.hcl:ro
     command: "server -config=/vault/config/vault.hcl"
     cap_add:
       - IPC_LOCK
@@ -74,7 +74,10 @@ services:
       - "9000:9000"
       - "9443:9443"
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      # Colima exposes its Docker socket at a non-standard path — mount it explicitly
+      # so Portainer can manage containers. Using the actual socket file (not /var/run/docker.sock)
+      # because in Colima's Linux VM, dockerd listens on this custom Unix socket path.
+      - ${DOCKER_HOST_SOCKET:-/run/docker.sock}:/var/run/docker.sock
       - /var/gateway-data/portainer/data:/data
     networks:
       - lab_network
@@ -218,7 +221,9 @@ services:
       EDGE_ID: ${PORTAINER_EDGE_AGENT_ID}
       EDGE_KEY: ${PORTAINER_EDGE_KEY}
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      # Colima exposes its Docker socket at a non-standard path — mount it explicitly
+      # so the Edge Agent can communicate with Portainer and manage containers.
+      - ${DOCKER_HOST_SOCKET:-/run/docker.sock}:/var/run/docker.sock
       - /var/lib/docker/volumes:/var/lib/docker/volumes
       - /var/gateway-data/portainer/edge-agent:/data
     networks:
