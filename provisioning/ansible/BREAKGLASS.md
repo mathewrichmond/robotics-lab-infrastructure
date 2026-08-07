@@ -62,7 +62,7 @@ cd hosts/dev/..
 ## Security Considerations
 
 1. **Key Storage**: Keep the private key in a secure, encrypted location (Vault, 1Password, etc.)
-2. **Access Logging**: All SSH access is logged via auditd on compute nodes; root-aider agent actions are logged to journalctl
+2. **Access Logging**: All SSH access is logged via auditd on compute nodes; service actions are logged to journalctl
 3. **Time-Limited Access**: Use separate keys for temporary maintenance windows
 4. **Regular Rotation**: Rotate maintenance keys quarterly or after personnel changes
 

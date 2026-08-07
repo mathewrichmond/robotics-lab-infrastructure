@@ -113,7 +113,7 @@ Spark uses two sources of configuration:
 1. Host-local .env file (image overrides, PGID, optional API keys)
 2. vars/vault.yml encrypted with Ansible Vault (compute role includes it)
 
-The root-aider agent and the Vector telemetry shipper will be deployed by
+Ansible handles all per-variable validation; the Vector telemetry shipper is also
 Ansible alongside your services — no manual per-variable validation needed
 here; the playbook handles idempotency.
 INSTRUCTIONS
@@ -141,7 +141,7 @@ if [[ ! -f ".vault_pass.txt" ]]; then
 else
     if confirm "Run Ansible compute provisioning now?"; then
         ansible-playbook -i inventory.ini playbook.yml --limit compute --tags compute
-        log_ok "Compute node provisioned (SSSD, Docker, root-aider agent)."
+        log_ok "Compute node provisioned (SSSD, Docker)."
     fi
 
     echo ""

@@ -25,12 +25,6 @@ vault_portainer_edge_key: "your-portainer-edge-registration-key-here"
 # compute/storage nodes when SSSD/LDAP is unavailable.
 vault_breakglass_public_key: "ssh-ed25519 AAAIC3NzaC1lbotgQ labadmin-maintenance-key"
 
-# --- Root-Aider Agent API Key --------------------------------------------------
-# Shared secret used by the root-aider agent to authenticate requests from the
-# Shannon gateway orchestration layer. Provisioned per-host via Ansible Vault so
-# each node has a unique key for isolation. Rotate periodically.
-vault_root_aider_api_key: "changeme-root-aider-api-key-minimum-32-chars"
-
 # --- Homebridge (HomeKit Accessory Protocol Bridge) --------------------------
 # 8-digit pin used by iOS devices to pair with the Homebridge bridge.
 # Format must be exactly XX-XX-XXX (e.g. 011-05-15X is invalid; use e.g. 123-45-678).

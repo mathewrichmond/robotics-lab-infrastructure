@@ -2,8 +2,8 @@
 # =============================================================================
 # Shannon Gateway — First-Time Setup Helper
 # -----------------------------------------------------------------------------
-# Delegates secrets management and provisioning to Ansible. The root-aider role
-# + vars/vault.yml template handle config deployment; this script only checks
+# Delegates secrets management and provisioning to Ansible. The vars/vault.yml
+# template handles config deployment; this script only checks
 # prerequisites, guides you through the vault password file, opens your editor
 # for secrets, then runs the onboarding playbook. Safe to re-run — all steps are
 # idempotent: existing files/secrets/services are preserved and Ansible handles
@@ -166,7 +166,7 @@ replacements = {
     'your-authentik-outpost-token-here': gen_token(),
     'changeme-npm-db-password': gen_pass(),
     'your-portainer-edge-registration-key-here': gen_edge_key(),
-    'changeme-root-aider-api-key-minimum-32-chars': gen_pass(),
+
     'changeme-homebridge-pin-XX-XX-XXX': gen_pin(),
 }
 

@@ -17,8 +17,7 @@
 5. [Dev Host Connection](#dev-host-connection)
 6. [Service Stack](#service-stack)
 7. [Operating Instructions](#operating-instructions)
-8. [Root-Aider Agent Workflows](#root-aider-agent-workflows)
-9. [Post-Setup Verification](#post-setup-verification)
+| 8. [Post-Setup Verification](#post-setup-verification)
 10. [Troubleshooting](#troubleshooting)
 
 ---
@@ -154,18 +153,21 @@ The onboarding playbook (`onboard-gateway-node.yml`) deploys the following conta
 ### What the Playbook Does
 
 1. **Verify macOS** — asserts `shannon.local` is running Darwin
-2. **Install Root-Aider Management Agent** (`roles/root-aider/`) — platform-aware host management daemon (launchd on macOS), listens on `127.0.0.1:8765`, with diagnostics + container ops capabilities
-3. **Create labadmin user/group** — UID 504, GID 20 (staff), `/bin/bash` shell
-4. **Create service directories** under `/var/gateway-data/` with correct permissions
-5. **Install Colima** via Homebrew at `/opt/homebrew/bin/brew`
-6. **Deploy Colima LaunchDaemon** — auto-starts on boot with bridged networking (`--network-mode bridged --network-interface en0`) for Wake-on-LAN broadcast support
-7. **Start Colima** and wait up to 60 seconds for the Docker socket at `~/.colima/default/docker.sock`
-8. **Deploy configuration files** to `/Users/labadmin/gateway-stack/`: `vault.hcl`, `.env`, `docker-compose.yml`, `portainer-bootstrap.yml`
-9. **Deploy Docker Compose stack** — runs `docker compose up -d` as labadmin user
+2. **Create labadmin user/group** — UID 504, GID 20 (staff), `/bin/bash` shell
+3. **Create service directories** under `/var/gateway-data/` with correct permissions:
+   - Vault (`vault/file`, `vault/config`) — mode 0700/0750
+   - NGINX Proxy Manager (`nginx/config`, `nginx/data`, `nginx/letsencrypt`)
+   - Authentik (`authentik/postgres` 0700, `authentik/redis`, `authentik/media`)
+   - Portainer (`portainer/data`, `portainer/edge-agent`)
+   - Prometheus (`prometheus/config`, `prometheus/data`)
+   - Upsnap (mode 0750)
+4. **Install Colima** via Homebrew at `/opt/homebrew/bin/brew`
+5. **Deploy Colima LaunchDaemon** — auto-starts on boot with bridged networking (`--network-mode bridged --network-interface en0`) for Wake-on-LAN broadcast support
+6. **Start Colima** and wait up to 60 seconds for the Docker socket at `~/.colima/default/docker.sock`
+7. **Deploy configuration files** to `/Users/labadmin/gateway-stack/`: `vault.hcl`, `.env`, `docker-compose.yml`, `portainer-bootstrap.yml`
+8. **Deploy Docker Compose stack** — runs `docker compose up -d` as labadmin user
 
 ## Operating Instructions
-
-### Daily Operations
 
 ```bash
 # SSH to Shannon and check everything is running
@@ -235,72 +237,7 @@ cd /Users/labadmin/gateway-stack
 docker compose pull <service> && docker compose up -d <service>
 ```
 
-## Root-Aider Agent Workflows
 
-Shannon includes a root-aider management agent deployed by the Ansible `roles/root-aider/` role during provisioning. The daemon runs as a launchd service and provides diagnostics, remediation, container operations, file ops, and labadmin impersonation capabilities.
-
-### Accessing Root-Aider from Shannon
-
-```bash
-# Create an SSH tunnel to access the agent API locally (from your dev host):
-ssh -L 8765:127.0.0.1:8765 labadmin@shannon.local -N &
-
-# Health check via curl:
-curl http://127.0.0.1:8765/health \
-  -H "Authorization: Bearer $(grep vault_root_aider_api_key vars/vault.yml | cut -d= -f2)"
-```
-
-### Root-Aider Configuration Variables
-
-| Variable | Source | Description |
-|---|---|---|
-| `root_aider_api_port` | `group_vars/all.yml` | API listen port (default: 8765) |
-| `vault_root_aider_api_key` | `vars/vault.yml` (encrypted) | Shared secret for orchestrator-to-agent auth (min 32 chars) |
-| `root_aider_allow_container_ops` | `group_vars/all.yml` | Enables container start/stop/restart via API (true if host is in `container_ops` group) |
-| `admin_user` | `group_vars/all.yml` | User root-aider impersonates for docker/git/file ops (default: labadmin) |
-
-### Root-Aider Service Management
-
-```bash
-# Check status:
-sudo launchctl list com.root-aider.agent  # macOS (Shannon)
-
-# View logs:
-sudo tail -f /var/log/root-aider.log
-
-# Restart if needed:
-sudo launchctl bootout system /Library/LaunchDaemons/com.root-aider.plist && \
-sudo launchctl bootstrap system /Library/LaunchDaemons/com.root-aider.plist
-```
-
-### Root-Aider Acting-as-Labadmin Workflows
-
-The root-aider agent runs as root but performs user-level operations (docker compose, git, file edits) as `labadmin` via sudoers-scoped impersonation. Common workflows:
-
-**Restart a Docker container as labadmin:**
-```bash
-# Via the API — root-aider runs this as labadmin internally:
-curl -X POST http://127.0.0.1:8765/api/v1/container/restart \
-  -H "Authorization: Bearer $API_KEY" \
-  -d '{"service": "core_vault"}'
-```
-
-**Fix a broken compose file (file ops):**
-```bash
-# Root-aider can edit files within the repo path as labadmin:
-curl -X POST http://127.0.0.1:8765/api/v1/file/edit \
-  -H "Authorization: Bearer $API_KEY" \
-  -d '{"path": "/Users/labadmin/gateway-stack/docker-compose.yml", "content": "..."}'
-```
-
-**Pull latest repo changes (git ops):**
-```bash
-curl -X POST http://127.0.0.1:8765/api/v1/git/pull \
-  -H "Authorization: Bearer $API_KEY" \
-  -d '{"repo_path": "/Users/labadmin/gateway-stack"}'
-```
-
-## Post-Setup Verification
 
 After the playbook completes:
 
@@ -310,7 +247,6 @@ After the playbook completes:
 | Colima status | `colima status` | Running with Docker socket available |
 | Vault health | `curl -s http://localhost:8200/v1/sys/health` | HTTP 200 (may be sealed — see unseal instructions) |
 | Prometheus healthy | `curl -s http://localhost:9090/-/healthy` | "OK" |
-| Root-Aider agent | `sudo launchctl list com.root-aider.agent` | Service loaded and running |
 
 ## Troubleshooting
 
@@ -334,16 +270,6 @@ After the playbook completes:
 - Most common cause: `vault_authentik_secret_key` is less than 32 characters long
 - Fix by updating the value in `vars/vault.yml`, re-encrypting, and re-running the playbook
 - Check logs: `docker compose logs authentik_server`
-
-### NGINX Proxy Manager can't connect to MariaDB on Fermi
-- Verify fermi's MariaDB is running and accessible at 192.168.0.148:3306
-- Confirm `vault_npm_db_password` matches the actual DB password on fermi
-- Check logs: `docker compose logs gateway_proxy`
-
-### Root-Aider agent not responding
-- Verify it's running: `sudo launchctl list com.root-aider.agent`
-- Check sudoers rule: `cat /private/etc/sudoers.d/90-root-aider-labadmin` (should allow labadmin impersonation)
-- Restart the service and check logs for errors
 
 ## Files in This Directory
 

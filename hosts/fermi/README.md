@@ -17,8 +17,7 @@
 5. [Dev Host Connection](#dev-host-connection)
 6. [Services Deployed](#services-deployed)
 7. [Operating Instructions](#operating-instructions)
-8. [Root-Aider Agent Workflows](#root-aider-agent-workflows)
-9. [Post-Setup Verification](#post-setup-verification)
+| 8. [Post-Setup Verification](#post-setup-verification)
 10. [Troubleshooting](#troubleshooting)
 
 ---
@@ -80,7 +79,7 @@ The `setup.sh` script will:
 1. Verify Ansible and Docker are installed on Fermi (prerequisites)
 2. Create `.env` from `.env.template` if missing (or offer to overwrite)
 3. Open your editor for secrets configuration
-4. Run the Ansible storage playbook (`--limit storage`) — handles Btrfs CoW, NFS exports, root-aider agent deployment
+4. Run the Ansible storage playbook (`--limit storage`) — handles Btrfs CoW and NFS export configuration
 5. Deploy the Docker Compose stack
 
 ## Manual Setup Steps
@@ -135,9 +134,8 @@ ansible-playbook -i inventory.ini playbook.yml --limit storage
 This will:
 1. Create `/volume1/dataset-library`, `/volume1/model-registry`, `/volume2/postgres-data` with correct permissions
 2. Apply `chattr +C` to SSD-backed database paths (CoW disabled for PostgreSQL/MariaDB performance) — only if directories are empty
-3. Deploy the root-aider management agent (`roles/root-aider/`) as a systemd service on Fermi, listening on `127.0.0.1:8765` with diagnostics + container ops capabilities
-4. Deploy `/etc/exports` from `templates/nfs-exports.j2` with dual-path NFS exports (control + data paths)
-5. Restart the NFS server via `exportfs -ra`
+3. Deploy `/etc/exports` from `templates/nfs-exports.j2` with dual-path NFS exports (control + data paths)
+4. Restart the NFS server via `exportfs -ra`
 
 **4. Deploy Docker Compose stack:**
 ```bash
@@ -240,80 +238,7 @@ Verify registration from Shannon:
 docker exec -it shannon_portainer portainer edge nodes ls  # if using CLI
 ```
 
-## Root-Aider Agent Workflows
 
-Fermi includes a root-aider management agent deployed by the Ansible `roles/root-aider/` role during storage provisioning. The daemon runs as a systemd service and provides diagnostics, remediation, container operations, file ops, and labadmin impersonation capabilities.
-
-### Accessing Root-Aider from Shannon
-
-```bash
-# Create an SSH tunnel to access Fermi's agent API locally (from Shannon):
-ssh -L 8765:127.0.0.1:8765 labadmin@fermi.local -N &
-
-# Health check via curl:
-curl http://127.0.0.1:8765/health \
-  -H "Authorization: Bearer $(grep vault_root_aider_api_key ../../provisioning/ansible/vars/vault.yml | cut -d= -f2)"
-```
-
-### Root-Aider Configuration Variables
-
-| Variable | Source | Description |
-|---|---|---|
-| `root_aider_api_port` | `group_vars/all.yml` | API listen port (default: 8765) |
-| `vault_root_aider_api_key` | `vars/vault.yml` (encrypted) | Shared secret for orchestrator-to-agent auth (min 32 chars) |
-| `root_aider_allow_container_ops` | `group_vars/all.yml` | Enables container start/stop/restart via API (true if host is in `container_ops` group) |
-| `admin_user` | `group_vars/all.yml` | User root-aider impersonates for docker/git/file ops (default: labadmin) |
-
-### Root-Aider Service Management (on Fermi)
-
-```bash
-# Check status:
-sudo systemctl status root-aider-agent
-
-# View logs:
-sudo journalctl -u root-aider-agent -f
-
-# Restart if needed:
-sudo systemctl restart root-aider-agent
-```
-
-### Root-Aider Acting-as-Labadmin Workflows
-
-The root-aider agent runs as root but performs user-level operations (docker compose, git, file edits) as `labadmin` via sudoers-scoped impersonation. Common workflows on Fermi:
-
-**Check Btrfs scrub status:**
-```bash
-# Via the API — root-aider can run diagnostics and report back:
-curl -X POST http://127.0.0.1:8765/api/v1/diagnostics/btrfs \
-  -H "Authorization: Bearer $API_KEY" \
-  -d '{"path": "/volume1/dataset-library"}'
-
-# Manual equivalent (root-aider runs this as labadmin):
-sudo btrfs scrub status /volume1/dataset-library
-```
-
-**Restart a Docker container as labadmin:**
-```bash
-curl -X POST http://127.0.0.1:8765/api/v1/container/restart \
-  -H "Authorization: Bearer $API_KEY" \
-  -d '{"service": "nas_postgres"}'
-```
-
-**Fix a broken compose file (file ops):**
-```bash
-curl -X POST http://127.0.0.1:8765/api/v1/file/edit \
-  -H "Authorization: Bearer $API_KEY" \
-  -d '{"path": "/volume2/docker-stacks/ml-storage/.env", "content": "..."}'
-```
-
-**Pull latest repo changes (git ops):**
-```bash
-curl -X POST http://127.0.0.1:8765/api/v1/git/pull \
-  -H "Authorization: Bearer $API_KEY" \
-  -d '{"repo_path": "/volume2/docker-stacks/ml-storage"}'
-```
-
-## Post-Setup Verification Checklist
 
 | Check | Command / Action | Expected Result |
 |---|---|---|
@@ -322,7 +247,7 @@ curl -X POST http://127.0.0.1:8765/api/v1/git/pull \
 | pgAdmin web UI | Open http://fermi.local:8080 in browser | Login with your email/password works |
 | NFS exports active | `showmount -e localhost` (on Fermi) | 3+ exports listed (dataset-library, model-registry, ml-storage) |
 | Spark can mount datasets | On Spark: `ls /mnt/datasets/` | Dataset files visible after NFS setup |
-| Root-Aider agent running | `sudo systemctl status root-aider-agent` | Service active and listening on :8765 |
+| Spark can mount datasets | On Spark: `ls /mnt/datasets/` | Dataset files visible after NFS setup |
 
 ## Troubleshooting
 
@@ -340,12 +265,6 @@ If the Ansible playbook reports "WARNING: Path is not empty. Skipping chattr +C"
 - Default port is 9001 for console (9000 is API). Open http://fermi.local:9001 in browser.
 - Ensure `MINIO_ROOT_PASSWORD` in `.env` meets minimum length requirements (8+ characters).
 
-### Root-Aider agent not responding
-- Verify it's running: `sudo systemctl status root-aider-agent`
-- Check sudoers rule: `cat /etc/sudoers.d/90-root-aider-labadmin` (should allow labadmin impersonation)
-- Restart the service and check logs for errors: `sudo journalctl -u root-aider-agent --no-pager | tail -50`
-
-## Dependencies on Other Hosts
 
 | Host | Dependency Direction | Notes |
 |---|---|---|

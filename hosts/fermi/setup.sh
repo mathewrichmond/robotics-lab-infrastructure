@@ -104,7 +104,7 @@ Fermi uses a .env file (not Ansible Vault) because the storage role in
 playbook.yml does NOT include vars_files: [vars/vault.yml].
 
 Replace all 'changeme-*' and 'your-*-here' placeholder values with real secrets.
-The root-aider agent will be deployed by Ansible alongside your services — no
+Ansible handles all per-variable validation and service deployment — no
 manual per-variable validation needed here; the playbook handles it idempotently.
 INSTRUCTIONS
 echo ""
@@ -119,7 +119,7 @@ log_info "Step 4/4 — Provisioning and deploying..."
 if confirm "Run Ansible storage playbook now?"; then
     cd "$ANSIBLE_DIR"
     ansible-playbook -i inventory.ini playbook.yml --limit storage
-    log_ok "Storage provisioning complete (Btrfs CoW, NFS exports, root-aider)."
+    log_ok "Storage provisioning complete (Btrfs CoW, NFS exports)."
 fi
 
 echo ""

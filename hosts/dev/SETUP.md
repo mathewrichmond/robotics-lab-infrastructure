@@ -9,7 +9,7 @@ The dev host is a management workstation used to:
 2. Configure auto-mounts so you can browse targets in VSCode
 3. Connect via **VSCode Remote-SSH** as `labadmin` and run each target's setup script
 
-Dev hosts do **not** run Ansible service roles or the root-aider management agent — they connect *to* targets, not the other way around.
+Dev hosts do **not** run Ansible service roles — they connect *to* targets, not the other way around.
 
 ## Prerequisites
 
