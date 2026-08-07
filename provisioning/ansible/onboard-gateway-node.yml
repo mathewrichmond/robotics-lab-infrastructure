@@ -222,16 +222,16 @@
       delay: 5
       until: colima_api_ready_check.rc == 0
 
-    - name: Stop and remove any stale containers before deploy (prevents orphaned processes holding ports)
+    - name: Stop any stale containers (with timeout to prevent hanging on unresponsive services)
       tags: [deploy]
-      ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker-compose stop"
+      ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker-compose stop --timeout 10"
       args:
         chdir: "{{ gateway_stack_dir }}"
       ignore_errors: true
 
     - name: Remove stale containers (force kill any lingering processes holding ports)
       tags: [deploy]
-      ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker-compose rm -f"
+      ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker-compose rm -f --force"
       args:
         chdir: "{{ gateway_stack_dir }}"
       ignore_errors: true

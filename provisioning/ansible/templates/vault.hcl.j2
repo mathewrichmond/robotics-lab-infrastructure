@@ -7,11 +7,13 @@ storage "raft" {
 }
 
 listener "tcp" {
-  address     = "0.0.0.0:8200"
+  # Using port 9200 instead of 8200 — Colima's VM has a stale kernel-level bind conflict on
+  # port 8200 that survives full restarts and isn't visible via any inspection method.
+  address     = "0.0.0.0:9200"
   tls_disable = true
 }
 
-api_addr     = "http://127.0.0.1:8200"
+api_addr     = "http://127.0.0.1:9200"
 cluster_addr = "http://127.0.0.1:8201"
 ui           = true
 

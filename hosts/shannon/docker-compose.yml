@@ -29,15 +29,25 @@ services:
     image: hashicorp/vault:1.19.3
     container_name: core_vault
     restart: on-failure:5s
+    # Using host port 9200 mapped to container port 9200. Colima's VM has a stale kernel-level
+    # bind conflict on port 8200 that survives full restarts and isn't visible via inspection —
+    # Vault listens on 9200 internally to bypass this stuck binding state entirely.
     ports:
-      - "8200:8200"
-      - "8201:8201"
+      - "9200:9200"
+      - "9201:8201"
     volumes:
       - /var/gateway-data/vault/file:/vault/file
-      - ./vault-config/vault.hcl:/vault/config/vault.hcl:ro
+      # Use absolute macOS host path for config mount — Colima's SSHFS layer exposes
+      # files at their full /Users/labadmin/... path inside the VM. Relative paths like
+      # ./vault-config resolve to docker-compose's CWD which may differ from where Docker
+      # bind-mounts are anchored in the Colima filesystem namespace.
+      - /Users/labadmin/gateway-stack/vault-config:/vault/config:ro
     command: "server -config=/vault/config/vault.hcl"
     cap_add:
       - IPC_LOCK
+    # VAULT_SKIP_CHOWN=true is required because /vault/config is mounted read-only (:ro).
+    # Without this, the docker-entrypoint.sh tries to chown config files on startup and fails,
+    # which can cause Vault's process initialization to exit before or during listener binding.
     environment:
       - VAULT_SKIP_CHOWN=true
     networks:
