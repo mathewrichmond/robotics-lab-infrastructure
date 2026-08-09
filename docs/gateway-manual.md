@@ -86,11 +86,11 @@ services:
     image: hashicorp/vault:1.19.3
     container_name: core_vault
     restart: unless-stopped
-    entrypoint: ["sh", "-c", "VAULT_SKIP_CHOWN=true vault server -config=/vault/config/vault.hcl"]
+    entrypoint: ["sh", "-c", "SKIP_CHOWN=true vault server -config=/vault/config/vault.hcl"]
     ports:
-      - "8200:8200"
+      - "8200:48500"
     environment:
-      - VAULT_API_ADDR=http://127.0.0.1:8200
+      - VAULT_API_ADDR=http://127.0.0.1:48500
       - VAULT_DISABLE_MLOCK=true
       - TZ=America/Los_Angeles
     volumes:

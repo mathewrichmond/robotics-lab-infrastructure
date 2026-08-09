@@ -106,10 +106,10 @@
     group: staff
     mode: '0755'
 
-- name: Deploy Vault configuration (vault.hcl) to gateway stack
+- name: Deploy Vault configuration (vault.hcl) to gateway stack vault-config dir
   ansible.builtin.template:
     src: vault.hcl.j2
-    dest: "{{ gateway_data_dir }}/vault/config/vault.hcl"
+    dest: "{{ gateway_stack_dir }}/vault-config/vault.hcl"
     owner: labadmin
     group: staff
     mode: '0644'
