@@ -28,6 +28,7 @@ services:
   vault:
     image: hashicorp/vault:1.19.3
     container_name: core_vault
+    user: "0"
     restart: "no"
     # Vault listens internally on port 48500, mapped from host port 8200 so that
     # http://shannon.local:8200/ works as expected. Port 48500 is used instead of 9200 because
@@ -89,7 +90,7 @@ services:
 
   # --- CENTRALIZED CLUSTER CONTROLLER ---
   portainer:
-    image: portainer/portainer-ce:2.21.5
+    image: portainer/portainer-ce:2.39.5
     container_name: portainer
     restart: always
     ports:
