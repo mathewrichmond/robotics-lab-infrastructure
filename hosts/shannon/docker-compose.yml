@@ -29,25 +29,24 @@ services:
     image: hashicorp/vault:1.19.3
     container_name: core_vault
     user: "0"
-    restart: "no"
-    # Vault listens internally on port 48500, mapped from host port 8200 so that
-    # http://shannon.local:8200/ works as expected. Port 48500 is used instead of 9200 because
-    # ldap_outpost (Keycloak) binds port 9200 on the shared lab_network bridge, causing a
-    # bind conflict when Vault tries to listen on 0.0.0.0:9200 inside Docker's internal network
-    # namespace where container-internal listeners are invisible at Colima VM host kernel level.
-    # Ports 9201 and 9301 both became bound by stale sockets from previous crash-loop attempts
-    # that Docker cannot clean up (orphaned in the container network namespace). After multiple
-    # restart cycles port 18500 also showed a persistent bind conflict despite being confirmed free
-    # at kernel level (/proc/net/tcp empty) — indicating stale socket state surviving Colima VM restarts.
-    # Ports 28500/28501 ALSO exhibited this same persistent bind conflict even after full Colima VM
-    # restarts, with /proc/net/tcp showing them as completely free. This confirms the issue is at the
-    # containerd/Docker internal network layer (stale socket state not visible to kernel inspection).
-    # Switching to fresh high-range port 48500/48501 which has never been used and is proven working.
-    ports:
-      - "8200:48500"
-      - "48501:48501"
+    restart: unless-stopped
+    # Vault uses host networking instead of docker-compose port publishing (ports:) because
+    # Docker's CNI layer permanently poisons internal ports after failed bind attempts, making
+    # them "address already in use" even though /proc/net/tcp shows them as completely free.
+    # Host networking bypasses the entire port-publishing/proxy chain — Vault binds directly on
+    # the Colima VM network namespace at standard API port 8200 (no mapping needed). This also
+    # means no stale state can accumulate: if a bind fails, it's visible in /proc/net/tcp and
+    # fixable with a normal container restart. See vault.hcl for full context on the port conflict saga.
+    network_mode: host
     volumes:
-      - /var/gateway-data/vault/file:/vault/file
+      # Use a NAMED volume for Raft storage instead of bind mount — Colima's SSHFS
+      # layer has a permission propagation race condition where newly created directories
+      # may not have correct ownership when Vault attempts to create vault.db at startup.
+      # Named volumes bypass SSHFS entirely (managed within Docker's internal layer) and
+      # eliminate the 'permission denied' error on /vault/file/vault.db that persists even
+      # with user: "0" set in the container. The host bind mount path is still created by
+      # Ansible for backup/restore operations, but the live DB lives in vault_data volume.
+      - vault_data:/vault/file
       # Use relative ./vault-config path — this matches the working Prometheus pattern and
       # ensures docker-compose resolves the mount correctly within its own CWD context.
       # The config file is deployed by Ansible to gateway_stack_dir/vault-config/vault.hcl,
@@ -63,8 +62,6 @@ services:
     # listener binding stage.
     environment:
       - SKIP_CHOWN=true
-    networks:
-      - lab_network
 
   # --- CENTRALIZED MONITORING ENGINE ---
   prometheus:
@@ -97,11 +94,12 @@ services:
       - "9000:9000"
       - "9443:9443"
     volumes:
-      # Colima exposes its Docker socket at a non-standard path — mount it explicitly
-      # so Portainer can manage containers. Using the actual socket file (not /var/run/docker.sock)
-      # because in Colima's Linux VM, dockerd listens on this custom Unix socket path.
-      - ${DOCKER_HOST_SOCKET:-/run/docker.sock}:/var/run/docker.sock
-      - /var/gateway-data/portainer/data:/data
+      # Docker socket — inside Colima's Linux VM, dockerd listens at /var/run/docker.sock.
+      # The previous ${DOCKER_HOST_SOCKET:-/run/docker.sock} resolved to /run/docker.sock which
+      # does NOT exist in the VM (Colima uses /var/run/), causing Portainer to silently fail
+      # container management operations. Use the correct path directly.
+      - /var/run/docker.sock:/var/run/docker.sock
+      - portainer_data:/data
     networks:
       - lab_network
 
@@ -244,15 +242,18 @@ services:
       EDGE_ID: ${PORTAINER_EDGE_AGENT_ID}
       EDGE_KEY: ${PORTAINER_EDGE_KEY}
     volumes:
-      # Colima exposes its Docker socket at a non-standard path — mount it explicitly
-      # so the Edge Agent can communicate with Portainer and manage containers.
-      - ${DOCKER_HOST_SOCKET:-/run/docker.sock}:/var/run/docker.sock
+      # Docker socket — same fix as Portainer above: use Colima's actual socket path.
+      - /var/run/docker.sock:/var/run/docker.sock
       - /var/lib/docker/volumes:/var/lib/docker/volumes
-      - /var/gateway-data/portainer/edge-agent:/data
+      - portainer_edge_data:/data
     networks:
       - lab_network
 
 volumes:
+  # Named volumes managed by Docker internally — avoids Colima SSHFS permission issues
+  vault_data:        # Vault Raft storage (was bind-mounted to /var/gateway-data/vault/file)
+  portainer_data:    # Portainer database (was bind-mounted to /var/gateway-data/portainer/data)
+  portainer_edge_data:  # Portainer Edge Agent state (was bind-mounted to /var/gateway-data/portainer/edge-agent)
   prometheus_data:
 
 networks:

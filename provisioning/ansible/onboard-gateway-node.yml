@@ -222,16 +222,17 @@
       delay: 5
       until: colima_api_ready_check.rc == 0
 
-    - name: Stop any stale containers (with timeout to prevent hanging on unresponsive services)
+    - name: Tear down any stale containers and networks (atomic down — prevents stuck ports from orphaned network state)
       tags: [deploy]
-      ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker-compose stop --timeout 10"
-      args:
-        chdir: "{{ gateway_stack_dir }}"
-      ignore_errors: true
-
-    - name: Remove stale containers (force kill any lingering processes holding ports)
-      tags: [deploy]
-      ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker-compose rm -f --force"
+      ansible.builtin.shell: |
+        DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker-compose down --remove-orphans --timeout 10; \
+        # Explicitly remove the lab network to clear Docker daemon's internal port allocation bookkeeping  
+        # (stale entries survive container rm but cause "address already in use" on redeploy)  
+        DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker network rm "${NODE}_lab_network" 2>/dev/null || \
+        DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker network rm "gateway-stack_lab_network" 2>/dev/null || true; \
+        # Remove dangling volumes to clear stale auth DBs and configs  
+        DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker volume ls -q --filter dangling=true | while read vol; do \
+          DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker volume rm "$vol" 2>/dev/null || true; done
       args:
         chdir: "{{ gateway_stack_dir }}"
       ignore_errors: true

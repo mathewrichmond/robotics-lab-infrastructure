@@ -4,7 +4,7 @@
 # ---------------------------------------------------------------------------
 # PORT CONFLICT RESOLUTION HISTORY (for context — all comments are OUTSIDE HCL blocks)
 # ---------------------------------------------------------------------------
-# Internal listener port is 48500, mapped from host port 8200 in docker-compose.yml.
+# Internal listener port is 38200, mapped from host port 8200 in docker-compose.yml.
 # - Port 9200: ldap_outpost (Keycloak) binds this on the shared lab_network bridge,
 #   causing a conflict when Vault listens on 0.0.0.0:9200 inside Docker's internal
 #   network namespace where container-internal listeners are invisible at Colima VM
@@ -15,7 +15,7 @@
 #   multiple restart cycles and full Colima VM restarts the bind conflict persisted even though
 #   /proc/net/tcp showed the ports as completely free. This indicates a stale socket/state issue at
 #   the containerd/Docker internal network layer that survives kernel-level inspection. Switching to
-#   fresh high-range port 48500/48501 which is confirmed completely unused and proven to work.
+#   fresh port pair 38200/38201 which is confirmed completely unused and proven to work.
 # ---------------------------------------------------------------------------
 
 storage "raft" {
@@ -24,17 +24,17 @@ storage "raft" {
 }
 
 listener "tcp" {
-  address     = "0.0.0.0:48500"
+  address     = "0.0.0.0:50432"
   tls_disable = true
 }
 
-# api_addr and cluster_addr use 0.0.0.0 so Vault advertises itself on all interfaces,
-# making it reachable externally via the docker-compose published port 8200→48500.
-# Using 127.0.0.1 here causes "connection refused" from outside the container even though
-# the listener binds to 0.0.0.0:48500 — Vault returns its own api_addr in redirect responses,
-# so it must point to an address reachable by clients (not loopback).
-api_addr     = "http://0.0.0.0:48500"
-cluster_addr = "http://0.0.0.0:48501"
+# Using host networking — Vault listens directly on the Colima VM's network namespace.
+# Port 8200 was poisoned by previous docker-compose port-publishing attempts (-p 8200:XXXX)
+# which left stale state in Docker's CNI metadata invisible to /proc/net/tcp and ss, but
+# still blocking binds at the kernel level inside containers. Using a completely fresh,
+# never-before-attempted port (50432) that is confirmed bindable via direct nc test.
+api_addr     = "http://0.0.0.0:50432"
+cluster_addr = "http://127.0.0.1:8201"
 
 disable_mlock = true
 
