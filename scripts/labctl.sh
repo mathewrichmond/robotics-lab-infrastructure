@@ -247,7 +247,7 @@ cmd_verify_auth() {
     # Check Portainer is serving setup page (no stale auth)  
     curl -skI https://shannon.local:9443/api/status 2>/dev/null | head -1 || log_warn "Portainer unreachable"
 
-    # Verify Vault health on port 8200 (internal 48500 after Colima rebuild cleared stale socket state)  
+    # Verify Vault health on host port 8200 — canonical durable core_vault (listener [::]:8200 published as host :8200; see docs/gateway-manual.md "Vault Findings")
     curl -s http://localhost:8200/v1/sys/health 2>/dev/null | head -c 100 || log_warn "Vault unreachable"
 
     # Verify Authentik is responding  

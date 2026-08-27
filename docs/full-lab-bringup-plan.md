@@ -47,7 +47,7 @@ flowchart LR
 ## Phase 0: Shannon Gateway Recovery (IN PROGRESS)
 
 > **Status:** See [Gateway Stack Recovery Plan](./gateway-stack-recovery-plan.md) for detailed task tracking.  
-> **Goal:** Get all 12 Shannon services healthy including Vault on port 48500, Portainer admin auth reset, and Edge Agent key regeneration.
+> **Goal:** Get all 12 Shannon services healthy including Vault (`core_vault`) on host port 8200, Portainer admin auth reset, and Edge Agent key regeneration.
 
 | Task | Component | Progress | Notes |
 |------|-----------|----------|-------|

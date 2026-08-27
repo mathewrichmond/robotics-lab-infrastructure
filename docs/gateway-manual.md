@@ -83,20 +83,25 @@ services:
       timeout: 10s
       retries: 3
   vault:
-    image: hashicorp/vault:1.19.3
+    # Durable single-node Vault on Colima — proven-working recipe (see "Vault Findings" below).
+    # Requirements discovered the hard way: image v2.0.3, run as root (-u 0) so it can write through
+    # colima's sshfs bind mount, and VAULT_SKIP_CHOWN inline in entrypoint. Raft storage lives on a Mac
+    # bind mount (/var/gateway-data/vault) = survives VM recreation; docker named volumes got wiped.
+    image: hashicorp/vault:2.0.3
     container_name: core_vault
+    user: "0"   # REQUIRED for FUSE/sshfs bind-mount writes (non-root uid gets EACCES creating files)
     restart: unless-stopped
-    entrypoint: ["sh", "-c", "SKIP_CHOWN=true vault server -config=/vault/config/vault.hcl"]
+    entrypoint: ["sh", "-c", "VAULT_SKIP_CHOWN=true vault server -config=/vault/config/vault.hcl"]
     ports:
-      - "8200:48500"
+      - "8200:8200"
     environment:
-      - VAULT_API_ADDR=http://127.0.0.1:48500
+      - VAULT_API_ADDR=http://127.0.0.1:8200
       - VAULT_DISABLE_MLOCK=true
       - TZ=America/Los_Angeles
     volumes:
-      - /var/gateway-data/vault:/vault/file
-      - ./vault/config:/vault/config
-      - /dev/null:/etc/vault.d/default.json:ro
+      - /var/gateway-data/vault:/vault/file          # durable raft storage (host disk, survives VM recreate)
+      - ./vault-config:/vault/config                 # api http://127.0.0.1:8200 + cluster http://127.0.0.1:8201
+      - /dev/null:/etc/vault.d/default.json:ro       # neutralize image default JSON config
     networks:
       - lab_network
   redis:
@@ -243,28 +248,43 @@ docker-compose down    # Stop
 # RESTART Vault
 docker-compose restart vault
 
-# Unseal Vault
-docker exec -it core_vault sh -c "VAULT_ADDR=http://127.0.0.1:8200 vault operator unseal <KEY>"
+# Unseal Vault — after ANY restart it comes up SEALED; re-unseal with 3 of the 5 saved shares.
+# Shares + root token are persisted at /var/gateway-data/vault-unseal-keys.json (chmod 600).
+KEY=$(python3 -c "import json;print(json.load(open('/var/gateway-data/vault-unseal-keys.json'))['unseal_keys_b64'][0])")
+docker exec core_vault sh -c "VAULT_ADDR=http://127.0.0.1:8200 vault operator unseal $KEY"   # repeat for two more distinct shares
 
-# Login to Vault
-docker exec -it core_vault sh -c "VAULT_ADDR=http://127.0.0.1:8200 vault login <ROOT_TOKEN>"
+# Login to Vault — root token is stored in the same JSON file under 'root_token'
+export VAULT_TOKEN=$(python3 -c "import json;print(json.load(open('/var/gateway-data/vault-unseal-keys.json'))['root_token'])")
+docker exec core_vault sh -c "VAULT_ADDR=http://127.0.0.1:8200 vault status"
 
-# Enable KV Secrets
-docker exec -it core_vault sh -c "VAULT_ADDR=http://127.0.0.1:8200 vault secrets enable -path=secret kv-v2"
+# KV-v2 is already enabled at path 'secret/' — read/write e.g.:
+docker exec core_vault sh -c "VAULT_ADDR=http://127.0.0.1:8200 vault kv get secret/lab-test"
 ```
 
 #### **Reset vault**
 
 ```shell
-# Clear keys
-docker-compose stop vault
-rm -rf ./services/vault/vault/*
-docker-compose start vault
+# WARNING: this DESTROYS all stored secrets and requires re-unseal with NEW shares. Only on purpose!
+# Durable data lives at /var/gateway-data/vault — back it up first if you might want the old keys.
+docker compose stop vault
+rm -rf /var/gateway-data/vault/*          # clears raft state (the durable store)
+docker compose start vault
 
-
-# Re-initialize (Reset Keys)
-docker exec -it core_vault sh -c "VAULT_ADDR=http://127.0.0.1:8200 vault operator init -key-shares=1 -key-threshold=1"
+# Re-initialize (generates NEW unseal shares + root token; save them somewhere safe!)
+docker exec core_vault sh -c "VAULT_ADDR=http://127.0.0.1:8200 vault operator init" | tee /tmp/new-vault-keys.json
 ```
+
+#### **Vault Findings (why it's configured this way)**
+
+- **Durable, not dev-mode:** real `raft` backend on the Mac bind mount `/var/gateway-data/vault`. Secrets survive container restarts *and* Colima VM recreation (verified by write → restart → read-back). Docker named volumes were wiped during an earlier reset — that is why we use a host-disk bind mount instead of a named volume.
+- **"Bind errors" had two distinct root causes here:**
+  - **Colima CNI/netns port poisoning** — repeated failed binds can leave ports stuck in dockerd/containerd bookkeeping (invisible to `ss`/`nc`). Resolved with a clean published-port mapping (`8200:8200`) on a fresh bridge netns. A native-in-VM-via-SSH workaround was explored and then removed; Docker is now the single canonical runtime.
+  - **FUSE/sshfs write permission on Mac bind mounts** — unprivileged UIDs cannot create files through colima's sshfs layer, so Vault must run as **root (`user: "0"`)** with `VAULT_SKIP_CHOWN=true`. Non-obvious; required for durable writes.
+- **Version matters:** working image is `hashicorp/vault:2.0.3`; other versions hit EADDRINUSE/config-bind failures in this environment.
+- **Re-unseal after every restart (by design):** data persists; only the seal resets on boot. Use saved shares at `/var/gateway-data/vault-unseal-keys.json` (threshold 3 of 5).
+✅ **Standardized & consistent (resolved):**
+  - Docker `core_vault` is THE single canonical Vault runtime; the native-in-VM approach (`scripts/vaultctl.sh`) has been removed, so there's no competing :8200 path to conflict with.
+  - Ansible now reproduces — not breaks — the working setup: both `hosts/shannon/docker-compose.yml` (vault service) and `provisioning/ansible/templates/vault.hcl.j2` render the durable raft config (`api http://127.0.0.1:8200`, `cluster http://127.0.0.1:8201`). An `ansible-playbook` run is idempotent-with-reality.
 
 ###
 

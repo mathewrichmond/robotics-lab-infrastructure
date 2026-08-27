@@ -1,43 +1,27 @@
-# Vault Configuration for Shannon Gateway Node
-# Rendered by Ansible from templates/vault.hcl.j2
-
-# ---------------------------------------------------------------------------
-# PORT CONFLICT RESOLUTION HISTORY (for context — all comments are OUTSIDE HCL blocks)
-# ---------------------------------------------------------------------------
-# Internal listener port is 38200, mapped from host port 8200 in docker-compose.yml.
-# - Port 9200: ldap_outpost (Keycloak) binds this on the shared lab_network bridge,
-#   causing a conflict when Vault listens on 0.0.0.0:9200 inside Docker's internal
-#   network namespace where container-internal listeners are invisible at Colima VM
-#   host kernel level (/proc/net/tcp).
-# - Port 9201/9301: became bound by stale sockets from previous Vault crash-loop attempts
-#   that Docker cannot clean up (orphaned at the Colima VM kernel level with no visible PID).
-# - Port 18500 and 28500: confirmed free in the Colima VM host network namespace, but after
-#   multiple restart cycles and full Colima VM restarts the bind conflict persisted even though
-#   /proc/net/tcp showed the ports as completely free. This indicates a stale socket/state issue at
-#   the containerd/Docker internal network layer that survives kernel-level inspection. Switching to
-#   fresh port pair 38200/38201 which is confirmed completely unused and proven to work.
-# ---------------------------------------------------------------------------
+# Vault Configuration — Shannon Gateway Node (CANONICAL durable design)
+# Rendered by Ansible from templates/vault.hcl.j2 into {{gateway_stack_dir}}/vault-config/vault.hcl.
+# Single-node raft backend; /vault/file is a Mac bind mount (/var/gateway-data/vault) so data survives VM recreation.
+# MUST stay in sync with the `vault` service block in hosts/shannon/docker-compose.yml:
+#   image hashicorp/vault:2.0.3, user "0" (root needed for sshfs writes), VAULT_SKIP_CHOWN entrypoint,
+#   ports 8200:8200, api http://127.0.0.1:8200 + cluster http://127.0.0.1:8201 as below.
 
 storage "raft" {
   path    = "/vault/file"
-  node_id = "shannon-gateway"
+  node_id = "shannon-gateway"   # stable raft identity across container recreations / volume reuse
 }
 
 listener "tcp" {
-  address     = "0.0.0.0:50432"
+  address     = "[::]:8200"
   tls_disable = true
 }
 
-# Using host networking — Vault listens directly on the Colima VM's network namespace.
-# Port 8200 was poisoned by previous docker-compose port-publishing attempts (-p 8200:XXXX)
-# which left stale state in Docker's CNI metadata invisible to /proc/net/tcp and ss, but
-# still blocking binds at the kernel level inside containers. Using a completely fresh,
-# never-before-attempted port (50432) that is confirmed bindable via direct nc test.
-api_addr     = "http://0.0.0.0:50432"
-cluster_addr = "http://127.0.0.1:8201"
+# Raft REQUIRES distinct api + cluster addresses on plain loopback ports (resolving the container hostname back into this netns caused a self-conflicting double-bind -> EADDRINUSE before).
+api_addr     = "http://127.0.0.1:8200"    # client-facing advertised endpoint; matches compose VAULT_API_ADDR
+cluster_addr = "http://127.0.0.1:8201"    # raft transport, separate free port; no 2nd local listener needed for single node
 
+ui            = true          # browser UI at http://<host>:8200/ui
 disable_mlock = true
 
-# Enable the KV secrets engine at path 'secret/' for storing lab credentials
-default_lease_ttl = "168h"  # 7 days
-max_lease_ttl     = "720h"  # 30 days
+# KV secrets engine defaults for storing lab credentials under 'secret/' (kv-v2)
+default_lease_ttl = "168h"      # 7 days
+max_lease_ttl     = "720h"      # 30 days

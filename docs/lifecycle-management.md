@@ -47,7 +47,7 @@
 ### Integration with Ansible Playbooks
 
 The tool wraps existing Ansible provisioning (`provisioning/ansible/playbook.yml`) for each node group:
-- `--limit gateway`: Shannon (shannon.local) — Colima VM, Vault on port 48500, Portainer CE
+- `--limit gateway`: Shannon (shannon.local) — Colima VM, Vault on host port 8200 (`core_vault`), Portainer CE
 - `--limit storage`: Fermi NAS (fermi.local) — PostgreSQL/pgAdmin/MariaDB on SSD volume2; MinIO/MLflow/FiftyOne/dispatcher on HDD volume1 with Btrfs CoW settings
 - `--limit compute --tags compute`: Spark DGX (spark-902f.local) — Triton with NVIDIA GPU runtime, Ollama, Open WebUI/OpenHands, Vector Shipper reading from Fermi NFS over 10GbE SFP+ data path
 
@@ -64,7 +64,7 @@ docker volume ls -q --filter dangling=true | xargs -r docker volume rm 2>/dev/nu
 docker-compose -f hosts/shannon/docker-compose.yml up -d --force-recreate portainer
 ```
 
-#### Vault "bind: address already in use" on Port 48500
+#### Vault "bind: address already in use" (stale containerd socket state)
 ```bash
 # Stale containerd socket state at Docker's internal networking layer (invisible to /proc/net/tcp) —  
 # requires Colima VM restart with corrected memory config in lima.yaml, then full bringup:  

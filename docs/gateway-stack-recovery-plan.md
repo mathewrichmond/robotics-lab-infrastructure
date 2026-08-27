@@ -1,5 +1,7 @@
 # Gateway Stack Recovery Plan & Progress Tracker
 
+> ⚠️ **Superseded — historical snapshot.** This plan predates Vault's final working state. Canonical design now: a single durable Docker `core_vault` (`hashicorp/vault:2.0.3`, root, raft backend on `/var/gateway-data/vault`) with listener `[::]:8200` published as host port **8200** and advertised at `api http://127.0.0.1:8200`. See [gateway-manual.md](./gateway-manual.md) → "Vault Findings" for current truth + unseal/reset steps. Internal-port references below (e.g., 48500/9200) are from an earlier era and no longer in use; Vault is up & healthy on :8200.
+
 ## Status: IN PROGRESS
 **Last Updated:** 2026-08-10  
 **Environment:** Shannon Node (macOS Colima VM) — `shannon.local` / `192.168.0.15`  

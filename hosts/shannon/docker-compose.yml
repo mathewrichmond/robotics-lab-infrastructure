@@ -26,42 +26,28 @@ services:
 
   # --- SECRET MANAGEMENT PLANE ---
   vault:
-    image: hashicorp/vault:1.19.3
+    # Durable single-node Vault — CANONICAL design: Docker core_vault with a real raft backend on a host-disk bind mount.
+    # Proven-working recipe for this Colima env (verified persistent across container restarts AND VM recreation):
+    #   image v2.0.3 + run as root (-u 0) so it can write through colima's sshfs bind mount
+    #   + VAULT_SKIP_CHOWN set via the service `command`. Raft storage lives at /var/gateway-data/vault (host disk).
+    # DO NOT use dev-mode/-dev or docker named volumes here: those are ephemeral and were wiped before.
+    image: hashicorp/vault:2.0.3
     container_name: core_vault
-    user: "0"
+    user: "0"   # REQUIRED for FUSE/sshfs bind-mount writes (non-root uid gets EACCES creating files)
     restart: unless-stopped
-    # Vault uses host networking instead of docker-compose port publishing (ports:) because
-    # Docker's CNI layer permanently poisons internal ports after failed bind attempts, making
-    # them "address already in use" even though /proc/net/tcp shows them as completely free.
-    # Host networking bypasses the entire port-publishing/proxy chain — Vault binds directly on
-    # the Colima VM network namespace at standard API port 8200 (no mapping needed). This also
-    # means no stale state can accumulate: if a bind fails, it's visible in /proc/net/tcp and
-    # fixable with a normal container restart. See vault.hcl for full context on the port conflict saga.
-    network_mode: host
-    volumes:
-      # Use a NAMED volume for Raft storage instead of bind mount — Colima's SSHFS
-      # layer has a permission propagation race condition where newly created directories
-      # may not have correct ownership when Vault attempts to create vault.db at startup.
-      # Named volumes bypass SSHFS entirely (managed within Docker's internal layer) and
-      # eliminate the 'permission denied' error on /vault/file/vault.db that persists even
-      # with user: "0" set in the container. The host bind mount path is still created by
-      # Ansible for backup/restore operations, but the live DB lives in vault_data volume.
-      - vault_data:/vault/file
-      # Use relative ./vault-config path — this matches the working Prometheus pattern and
-      # ensures docker-compose resolves the mount correctly within its own CWD context.
-      # The config file is deployed by Ansible to gateway_stack_dir/vault-config/vault.hcl,
-      # so when docker-compose runs from that directory, ./vault-config resolves correctly.
-      - ./vault-config:/vault/config
-    command: "server -config=/vault/config/vault.hcl"
-    cap_add:
-      - IPC_LOCK
-      - CHOWN
-    # SKIP_CHOWN=true skips the chown /vault/config on startup — required because
-    # /vault/config is mounted writable (not :ro). Without this, entrypoint fails with
-    # "chown: Read-only file system" which can cause process initialization to exit before
-    # listener binding stage.
+    command: ["sh", "-c", "VAULT_SKIP_CHOWN=true vault server -config=/vault/config/vault.hcl"]  # CMD form keeps image ENTRYPOINT (docker-entrypoint.sh), matching the live working container exactly
+    ports:
+      - "8200:8200"
     environment:
-      - SKIP_CHOWN=true
+      - VAULT_API_ADDR=http://127.0.0.1:8200
+      - VAULT_DISABLE_MLOCK=true
+      - TZ=America/Los_Angeles
+    volumes:
+      - /var/gateway-data/vault:/vault/file          # durable raft storage (host disk, survives VM recreate)
+      - ./vault-config:/vault/config                 # rendered by Ansible from templates/vault.hcl.j2
+      - /dev/null:/etc/vault.d/default.json:ro       # neutralize image default JSON config
+    networks:
+      - lab_network
 
   # --- CENTRALIZED MONITORING ENGINE ---
   prometheus:
@@ -251,7 +237,6 @@ services:
 
 volumes:
   # Named volumes managed by Docker internally — avoids Colima SSHFS permission issues
-  vault_data:        # Vault Raft storage (was bind-mounted to /var/gateway-data/vault/file)
   portainer_data:    # Portainer database (was bind-mounted to /var/gateway-data/portainer/data)
   portainer_edge_data:  # Portainer Edge Agent state (was bind-mounted to /var/gateway-data/portainer/edge-agent)
   prometheus_data:
