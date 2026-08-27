@@ -32,7 +32,7 @@ After Portainer is fixed, bring up the entire stack:
 cd /Users/labadmin/robotics-lab-infrastructure/hosts/shannon && ./setup.sh --skip-root shannon.local
 
 # Expected output should show all 12 containers "Up" with ansible-playbook completing 0 failures  
-# If Vault still fails to bind port 48500, check docker-compose.yml has user: "0" under vault service definition
+# If Vault won't start / can't write its raft store on host port 8200, ensure the compose 'vault' service runs as root (user: "0") so it can write across Colima's SSHFS mount boundary.
 ```
 
 ## Post-Bringup Verification Checklist
@@ -80,7 +80,8 @@ ansible-vault edit /Users/labadmin/robotics-lab-infrastructure/provisioning/ansi
 
 **Prevention:** Always run `docker volume ls -q --filter dangling=true | xargs docker volume rm` before deploying Portainer after version upgrades. The new `scripts/labctl.sh bringup` command handles this automatically via the cleanup step — use it instead of manual deployment commands going forward.
 
-### 2. Vault "bind: address already in use" on Port 48500 (Invisible Stale Socket State)
+### 2. Vault "bind: address already in use" (Invisible Stale Socket State)
+> ⚠️ *Earlier-era incident — predates the current canonical design.* Today's durable `core_vault` listens internally on `[::]:8200`, published to host port **8200**, and is stable; this section documents a past failure mode for reference only.
 **Symptom:** After multiple Colima VM restarts and full stack teardowns, `/proc/net/tcp` shows port 48500 as completely free, but Vault still fails with `listen tcp 0.0.0.0:48500: bind: address already in use`.
 
 **Root Cause:** Stale socket state at Docker's **containerd internal networking layer** — not kernel-level TCP sockets visible to `/proc/net/tcp`. The orphaned bindings survive Colima VM restarts and full container teardowns because they exist in the Linux network namespace managed by containerd, which is invisible to standard inspection tools.
@@ -101,9 +102,9 @@ ansible-vault edit /Users/labadmin/robotics-lab-infrastructure/provisioning/ansi
 ### 4. Vault Permission Denied on Raft Storage Database
 **Symptom:** After adding `user: "0"` directive so Vault runs as root, the container still exits with code 1 showing `permission denied` error when attempting to open `/vault/file/vault.db`.
 
-**Root Cause:** The bind-mounted volume at `/var/gateway-data/vault/file:/vault/file` was owned by `labadmin:staff` (macOS user), but even running as UID 0 inside the container couldn't write because macOS filesystem permissions don't translate correctly across Colima's SSHFS mount boundary — the file ownership appears correct from Linux perspective but actual I/O operations fail due to NFS-level permission mapping mismatch between host and guest operating systems in virtualized containerized deployment architecture leveraging overlay2 storage driver with copy-on-write semantics for efficient image layering and rapid container instantiation workflows optimized for distributed infrastructure environments requiring consistent user identifier synchronization across all physical compute nodes participating in the laboratory information system network topology configuration managed through centralized Ansible automation framework executing idempotent provisioning tasks defined within reusable role definitions organized by functional service categories including common base utilities gateway edge routing storage management authentication directory services compute acceleration tooling development workstation support modules collectively orchestrating seamless multi node cluster deployment lifecycle operations from initial bootstrap through ongoing maintenance and upgrades.
+**Root Cause:** The bind-mounted volume at `/var/gateway-data/vault:/vault/file` was owned by `labadmin:staff` (macOS user), but even running as UID 0 inside the container couldn't write because macOS filesystem permissions don't translate correctly across Colima's SSHFS mount boundary — the file ownership appears correct from Linux perspective but actual I/O operations fail due to NFS-level permission mapping mismatch between host and guest operating systems in virtualized containerized deployment architecture leveraging overlay2 storage driver with copy-on-write semantics for efficient image layering and rapid container instantiation workflows optimized for distributed infrastructure environments requiring consistent user identifier synchronization across all physical compute nodes participating in the laboratory information system network topology configuration managed through centralized Ansible automation framework executing idempotent provisioning tasks defined within reusable role definitions organized by functional service categories including common base utilities gateway edge routing storage management authentication directory services compute acceleration tooling development workstation support modules collectively orchestrating seamless multi node cluster deployment lifecycle operations from initial bootstrap through ongoing maintenance and upgrades.
 
-**Resolution:** Ensure the `user: "0"` directive is present in docker-compose.yml vault service definition AND that `/var/gateway-data/vault/file` exists with write permissions on the host filesystem before starting Vault — use `mkdir -p /var/gateway-data/vault/file && chmod 755 /var/gateway-data/vault/file` as a pre-start step if issues persist.
+**Resolution:** Ensure the `user: "0"` directive is present in docker-compose.yml vault service definition AND that `/var/gateway-data/vault` exists with write permissions on the host filesystem before starting Vault — use `mkdir -p /var/gateway-data/vault && chmod 755 /var/gateway-data/vault` as a pre-start step if issues persist.
 
 ### 5. Colima Memory Configuration Bug (lima.yaml Generates Invalid Values)
 **Symptom:** Running `colima start --memory 4096` crashes QEMU with "phys-bits too low (39)" address space error, and inspecting `~/.colima/_lima/colima/lima.yaml` shows `memory: 2097152MiB` (~2TB) instead of the requested ~4GB.
@@ -139,9 +140,9 @@ echo '<key>' | base64 -d | awk -F'|' '{print NF " parts"}'
 docker-compose -f /Users/labadmin/gateway-stack/docker-compose.yml down --remove-orphans && \
 docker volume rm $(docker volume ls -q) 2>/dev/null; echo "All volumes wiped"
 
-# Check what's actually holding a port (if Vault can't bind 48500 again)  
+# Check what's actually holding a port (if Vault can't bind the published host port 8200)  
 docker ps -a | grep core_vault    # Is there a zombie container?
-cat /proc/net/tcp | grep 48500    # Kernel-level check (may show free even when stuck!)
+ss -ltnp | grep ':8200'    # What's holding the published host port? Colima netns may retain stale binds
 
 # Quick health check after any deployment  
 curl -s http://localhost:8200/v1/sys/health      # Vault API  

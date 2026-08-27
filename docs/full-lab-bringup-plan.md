@@ -398,7 +398,7 @@ ssh labadmin@spark-902f.local "cd /path/to/robotics-lab-infrastructure/hosts/spa
 
 | File | Purpose | Secrets Source? | Notes |
 |------|---------|-----------------|-------|
-| `hosts/shannon/docker-compose.yml` | Gateway service definitions | Uses vars/vault.yml via Ansible deploy | Vault uses port 48500, has `user: "0"` fix applied |
+| `hosts/shannon/docker-compose.yml` | Gateway service definitions | Uses vars/vault.yml via Ansible deploy | Durable core_vault on host port **8200** ([::]:8200 listener); runs as root (`user: "0"`) for SSHFS writes; raft storage bind-mounted at /var/gateway-data/vault |
 | `hosts/fermi/docker-compose.yml` | Storage/training services | Host-local `.env` file (NOT vault) | PostgreSQL/pgAdmin/MariaDB on SSD volume2; MinIO/MLflow/FiftyOne/dispatcher on HDD volume1 |
 | `hosts/spark-902f/docker-compose.yml` | Inference/compute services | vars/vault.yml + host `.env` overrides | Triton uses NVIDIA runtime, Vector Shipper reads from fermi NFS over 10GbE (.165) |
 | `provisioning/ansible/vars/vault.yml` | Encrypted secrets for gateway+compute roles | ✅ Yes — Ansible Vault encrypted | Contains: Authentik postgres password, secret key, LDAP token, NPM DB password, Portainer edge key (must decode to 4 pipe-separated parts!), homebridge PIN |
