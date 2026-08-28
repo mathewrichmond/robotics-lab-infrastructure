@@ -54,6 +54,7 @@ handle sensitive operations that should never traverse the public TLS boundary.
 | **Vector Telemetry Shipper** | 192.168.0.163 | 514 | Reads local log files from `/var/log/telemetry/` and pushes to MinIO S3 over the control plane. No inbound traffic needed — it's a unidirectional shipper, not a server. |
 | **Triton gRPC API** | 192.168.0.163 | 8001 | Binary protocol for low-latency robot inference calls. Use Nginx TCP stream proxy (not HTTP layer 7) if remote access is needed: `stream { upstream triton_grpc { server 192.168.0.163:8001; } }` with a separate listener on port 8001 or an alternate external port. |
 | **Homebridge (HAP)** | 192.168.0.15 | 8510 | HomeKit Accessory Protocol bridge for local IoT devices. iOS pairing requires direct LAN access — the HAP discovery and pairing protocol doesn't work through Nginx HTTP proxying. Port is configurable via `HOMEBRIDGE_PORT` env var (default: 8510). |
+| **AirConnect (AirPlay)** | 192.168.0.15 | UDP 5353 + dynamic RTSP/RTP ports | AirPlay → UPnP/Sonos/Chromecast audio bridge for lab speakers. Discovery relies on mDNS broadcasts and audio streams over raw RTP on ephemeral ports — neither works through an HTTP proxy, so iOS/Mac clients must reach it directly on the LAN. Runs with host networking; no fixed published port exists to route. |
 
 ## Nginx Configuration Notes
 

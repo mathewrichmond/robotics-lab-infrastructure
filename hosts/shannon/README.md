@@ -33,6 +33,7 @@ Shannon is the central gateway node, hosting:
 - **Authentik** (identity provider — LDAP, PostgreSQL, Redis)
 - **LDAP Outpost** (bridges Authentik to compute node SSSD clients)
 - **Upsnap** (Wake-on-LAN manager on host network)
+- **AirConnect** (AirPlay → Sonos/UPnP & Chromecast audio bridge for lab speakers — host networking)
 
 ### Architecture Notes
 
@@ -150,6 +151,8 @@ The onboarding playbook (`onboard-gateway-node.yml`) deploys the following conta
 | `core_homebridge` | oznu/homebridge:1.3.0 | HomeKit bridge for local IoT devices | 8510 (configurable via HOMEBRIDGE_PORT env) |
 | `portainer_edge_agent` | portainer/agent:2.21.5 | Self-registration agent | — |
 
+The AirPlay → Sonos/UPnP & Chromecast audio bridge (**AirConnect**) runs **natively on macOS** rather than in Docker (Colima's VM network can't receive SSDP/mDNS discovery from LAN speakers); it is managed outside this stack — see `SETUP.md`, "AirConnect".
+
 ### What the Playbook Does
 
 1. **Verify macOS** — asserts `shannon.local` is running Darwin
@@ -161,6 +164,7 @@ The onboarding playbook (`onboard-gateway-node.yml`) deploys the following conta
    - Portainer (`portainer/data`, `portainer/edge-agent`)
    - Prometheus (`prometheus/config`, `prometheus/data`)
    - Upsnap (mode 0750)
+  - AirConnect (`airconnect`, mode 0750)
 4. **Install Colima** via Homebrew at `/opt/homebrew/bin/brew`
 5. **Deploy Colima LaunchDaemon** — auto-starts on boot with bridged networking (`--network-mode bridged --network-interface en0`) for Wake-on-LAN broadcast support
 6. **Start Colima** and wait up to 60 seconds for the Docker socket at `~/.colima/default/docker.sock`

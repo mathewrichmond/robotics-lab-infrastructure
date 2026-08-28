@@ -58,6 +58,7 @@
         - { path: "{{ gateway_data_dir }}/authentik/postgres", mode: "0700" }
         - { path: "{{ gateway_data_dir }}/authentik/redis", mode: "0755" }
         - { path: "{{ gateway_data_dir }}/upsnap", mode: "0750" }
+        - { path: "{{ gateway_data_dir }}/airconnect", mode: "0750" }
         - { path: "{{ gateway_data_dir }}/prometheus", mode: "0755" }
         - { path: "{{ gateway_data_dir }}/portainer/data", mode: "0755" }
         - { path: "{{ gateway_data_dir }}/portainer/edge-agent", mode: "0755" }

@@ -193,6 +193,8 @@ Expected containers in `docker compose ps`:
 | `core_homebridge` | oznu/homebridge:1.3.0 | HomeKit bridge for local IoT devices | 8510 (configurable via HOMEBRIDGE_PORT env) |
 | `portainer_edge_agent` | portainer/agent:2.21.5 | Self-registration agent | — |
 
+The AirPlay → Sonos/UPnP & Chromecast audio bridge (**AirConnect**) runs **natively on macOS**, not in this Docker stack — see "AirConnect" under Troubleshooting below.
+
 The Portainer edge agent needs a registration key from the Portainer UI, which only exists after initial setup:
 
 1. Open https://shannon.local:9000 in a browser
@@ -228,6 +230,19 @@ The Portainer edge agent needs a registration key from the Portainer UI, which o
 - You need a valid `vault_portainer_edge_key` from the Portainer UI (see Step 6 above)
 - A placeholder value causes registration to fail silently until updated
 - Check logs: `docker compose logs portainer_edge_agent` in `/Users/labadmin/gateway-stack/`
+
+### AirConnect (native macOS service — NOT a container)
+- Bridges AirPlay clients to UPnP/Sonos (`airupnp`) and Chromecast (`aircast`) speakers; installed at `/Users/labadmin/lab-services/airconnect/bin/` (static x86_64 binaries from philippe44/AirConnect releases), logs in `/var/gateway-data/airconnect/logs/*.err.log`. It binds `en0` directly, so mDNS discovery + inbound RTP work without Colima NAT interference. The Docker variant was tried first but **cannot discover LAN players inside the Colima VM** (SSDP/mDNS multicast doesn't cross its network boundary — verified 2026-08-27).
+- Check status: `pgrep -fl 'macos.*-static'`; check discovery: `tail /var/gateway-data/airconnect/logs/upnp.err.log` and `cast.err.log` — each discovered player is logged along with the virtual AirPlay device created for it. No entries = no UPnP/Sonos/Chromecast currently powered on in the lab (normal when speakers are off; clients may also show stale mDNS cache entries for a few minutes after power-off).
+- Restart any time (idempotent): `/Users/labadmin/lab-services/airconnect/restart.sh`
+- **First start requires a macOS privacy grant**: while `airupnp` is running, approve the one-time "Local Networks" popup (or System Settings → Privacy & Security → Local Networks: allow both binaries). Without this, discovery silently fails — see troubleshooting below. Re-grant after replacing/upgrading the binaries (the grant tracks code identity).
+- After reboot, if not running: run that same script from any labadmin shell. For supervised auto-restart (`KeepAlive`), load the staged LaunchAgents from a real interactive session: `launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.labadmin.airconnect.upnp.plist` and likewise `.cast` — note this requires a GUI login as labadmin (the console user is often another account); otherwise restart.sh + manual start after reboots suffices.
+
+### AirConnect runs but discovers zero speakers (silent SSDP failure)
+- Symptom: both daemons up, `upnp.err.log` shows only bind/start lines then repeated search timeouts; no player entries ever appear — even though the same M-SEARCH works fine with Apple-signed tools (`curl`, `dns-sd`, ruby probes all get replies from every Sonos unit).
+- Root cause (diagnosed 2026-08-27): macOS TCC **"Local Networks"** privacy enforcement silently drops *every* UDP flow of these unsigned static binaries at kernel level. Unified log evidence: `kernel ... cfil_hash_entry_log <CFIL: RECEIVED CFM_OP_DROP> [pid airupnp-macos-x86_64-static]` on both outbound SSDP and inbound speaker responses — issued **only** against the AirConnect binaries, never against system tools; persists across binary renames and ad-hoc re-signing (grant tracks code identity); `socketfilterfw --add/--unblockapp` has no effect here despite reporting success.
+- Fix: with `airupnp` running, approve its one-time "Local Networks" permission popup (or System Settings → Privacy & Security → Local Networks). Discovery then succeeds within ~30s (`adding renderer ...`, `subscribe success` in upnp.err.log) and bridged speakers appear via `dns-sd -B _airplay._tcp .`.
+- Ruled out during diagnosis: speaker/firmware issues, Colima NAT (separate real limitation — see above), Application Firewall allowlist, MDM profiles, system extensions, third-party kexts/EDR daemons.
 
 ### Authentik containers crash-looping
 - Most common cause: `vault_authentik_secret_key` is less than 32 characters long

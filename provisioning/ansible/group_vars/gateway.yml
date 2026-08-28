@@ -43,6 +43,8 @@ gateway_directories:
     mode: "0750"
   - path: "{{ gateway_data_dir }}/homebridge"
     mode: "0755"
+  - path: "{{ gateway_data_dir }}/airconnect"
+    mode: "0750"
   - path: "{{ gateway_stack_dir }}/prometheus-config"
     mode: "0777"
   - path: "{{ gateway_data_dir }}/prometheus/data"
