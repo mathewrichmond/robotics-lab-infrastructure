@@ -190,7 +190,7 @@ Expected containers in `docker compose ps`:
 | `authentik_worker` | ghcr.io/goauthentik/server:2026.5.3 | Background tasks worker | — |
 | `ldap_outpost` | ghcr.io/goauthentik/ldap:2026.5.3 | LDAP bridge for compute nodes | 389, 6636 |
 | `upsnap` | ghcr.io/seriousm4x/upsnap:5 | Wake-on-LAN manager (host network) | — |
-| `core_homebridge` | oznu/homebridge:1.3.0 | HomeKit bridge for local IoT devices | 8510 (configurable via HOMEBRIDGE_PORT env) |
+| `core_homebridge` | ghcr.io/homebridge/homebridge:latest | HomeKit bridge + Config UI X Web UI for local IoT devices | 8510 (configurable via HOMEBRIDGE_PORT env) |
 | `portainer_edge_agent` | portainer/agent:2.21.5 | Self-registration agent | — |
 
 The AirPlay → Sonos/UPnP & Chromecast audio bridge (**AirConnect**) runs **natively on macOS**, not in this Docker stack — see "AirConnect" under Troubleshooting below.
