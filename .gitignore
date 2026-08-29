@@ -20,6 +20,9 @@ secrets/
 certs/*.pem
 certs/*.key
 
+# Auto-generated Portainer Edge agent credentials — regenerate via gateway role or scripts/portainer-edge-setup.sh (idempotent, same node name → same key)
+provisioning/ansible/host_vars/
+
 # Fail-Safe Container Storage Anchor: Block Data Plane Leakage
 **/data/*
 **/db/*

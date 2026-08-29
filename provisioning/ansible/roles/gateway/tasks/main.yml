@@ -182,3 +182,10 @@
       Services:
       {{ docker_compose_ps.stdout | regex_replace('\n', '\n          ') }}
       ========================================================
+
+# --- Phase 6: Portainer bootstrap + Edge endpoint provisioning ---------------
+# Idempotent; ensures admin login works, EnforceEdgeID=false, and one trusted
+# self-registering edge endpoint per lab node. Keys are written back to the
+# .env files consumed by every agent deployment path (see tasks/portainer.yml).
+- name: Bootstrap Portainer & provision Edge endpoints for all lab nodes
+  ansible.builtin.include_tasks: portainer.yml
