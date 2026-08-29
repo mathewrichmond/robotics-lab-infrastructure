@@ -41,6 +41,32 @@ if [ -f "$ENV_TEMPLATE" ] && [ ! -f "$ENV_FILE" ]; then
     fi
 fi
 
+# --- Portainer Edge key auto-provisioning -------------------------------------
+# If this host's compose stack registers a Portainer edge agent but .env still has
+# the placeholder key, provision the endpoint on the gateway API now and write the
+# real key into .env before deploying (agents self-trust on first poll).
+if grep -q '^PORTAINER_EDGE_AGENT_ID=' "$ENV_FILE" 2>/dev/null; then
+    EDGE_NODE=$(grep '^PORTAINER_EDGE_AGENT_ID=' "$ENV_FILE" | cut -d= -f2)
+    CURRENT_KEY=$(grep '^PORTAINER_EDGE_KEY=' "$ENV_FILE" | head -1 | cut -d= -f2-)
+    if [[ -z "${CURRENT_KEY:-}" || "$CURRENT_KEY" == "your-portainer-edge-registration-key-here" ]]; then
+        echo ""
+        echo "🔑 PORTAINER_EDGE_KEY is a placeholder — provisioning endpoint '$EDGE_NODE' on Portainer..."
+        KEY_LINE=$("$SCRIPT_DIR/portainer-edge-setup.sh" \
+            --admin-pass "${PORTAINER_ADMIN_PASSWORD:-PortainerAdmin2026!}" \
+            "$EDGE_NODE" 2>/dev/null | awk -F'\t' -v n="$EDGE_NODE" '$1==n{print $2; exit}')
+        NEW_KEY="$KEY_LINE"
+        if [[ -n "$NEW_KEY" ]]; then
+            TMP_ENV="$(mktemp)"
+            awk -v k="$NEW_KEY" '/^PORTAINER_EDGE_KEY=/{print "PORTAINER_EDGE_KEY="k; next}{print}' "$ENV_FILE" > "$TMP_ENV" && mv "$TMP_ENV" "$ENV_FILE"
+            echo "✅ Wrote fresh EDGE_KEY for '$EDGE_NODE' into $ENV_FILE"
+        else
+            echo "" >&2
+            echo "⚠️  Could not provision the edge key (Portainer reachable at ${PORTAINER_URL:-http://localhost:9000}?)." >&2
+            echo "   The agent will stay offline until PORTAINER_EDGE_KEY is set in $ENV_FILE." >&2
+        fi
+    fi
+fi
+
 cd "$HOSTS_DIR"
 docker-compose -f "$COMPOSE_FILE" up -d
 
