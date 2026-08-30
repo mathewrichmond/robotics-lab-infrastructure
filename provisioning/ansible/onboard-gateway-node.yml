@@ -79,38 +79,57 @@
       register: colima_install_result
       changed_when: "'Already installed' not in colima_install_result.stdout"
 
-    - name: Deploy Colima LaunchDaemon
+    # --- Boot-time autostart ---------------------------------------------------
+    # System-level LaunchDaemons (/Library/LaunchDaemons) start at EVERY boot with
+    # NO GUI login required — user LaunchAgents do not load headless, which is why
+    # the stack went down after a power loss and never came back on its own. The
+    # daemons run as labadmin (so ~/.colima state stays intact); 'colima start' is
+    # idempotent. The second daemon runs ~/gateway-stack/boot-bringup.sh: waits for
+    # Docker, brings up the compose stack, auto-unseals Vault from the locally
+    # stored Shamir shares. See hosts/shannon/launchd/*.plist + docs/gateway-manual.md
+
+    - name: Deploy gateway boot bring-up scripts into stack directory
+      tags: [autostart]
       ansible.builtin.copy:
-        content: |
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"\>
-          <plist version="1.0">
-          <dict>
-              <key>Label</key>
-              <string>com.labadmin.colima</string>
-              <key>ProgramArguments</key>
-              <array>
-                  <string>{{ colima_bin }}</string>
-                  <string>start</string>
-                  <string>--cpu</string>
-                  <string>{{ colima_cpus }}</string>
-                  <string>--memory</string>
-                  <string>{{ colima_memory }}</string>
-                  <!-- Bridged networking for Wake-on-LAN broadcast support -->
-                  <string>--network-mode</string>
-                  <string>bridged</string>
-                  <string>--network-interface</string>
-                  <string>en0</string>
-              </array>
-              <key>RunAtLoad</key>
-              <true/>
-          </dict>
-          </plist>
-        dest: "{{ labadmin_home_dir }}/Library/LaunchAgents/com.labadmin.colima.plist"
-        owner: "{{ labadmin_user }}"
+        src: "{{ playbook_dir }}/../../hosts/shannon/{{ item.name }}"
+        dest: "{{ gateway_stack_dir }}/{{ item.name }}"
+        owner: "labadmin"
         group: staff
+        mode: "{{ item.mode }}"
+      loop:
+        - { name: "boot-bringup.sh", mode: '0755' }
+        - { name: "auto_unseal.py",  mode: '0644' }
+
+    - name: Remove stale per-user Colima LaunchAgents (superseded by system daemons)
+      tags: [autostart]
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ labadmin_home_dir }}/Library/LaunchAgents/com.labadmin.colima.plist"
+        - "{{ labadmin_home_dir }}/Library/LaunchAgents/homebrew.mxcl.colima.plist"
+
+    - name: Deploy Colima boot LaunchDaemon (system-level, runs as {{ labadmin_user }})
+      tags: [autostart]
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../hosts/shannon/launchd/com.shannon.gateway-colima.plist"
+        dest: /Library/LaunchDaemons/com.shannon.gateway-colima.plist
+        owner: root
+        group: wheel
         mode: '0644'
-      notify: Load Colima LaunchDaemon
+      become: true
+      notify: Load gateway autostart daemons
+
+    - name: Deploy stack bring-up LaunchDaemon (system-level, runs as {{ labadmin_user }})
+      tags: [autostart]
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../hosts/shannon/launchd/com.shannon.gateway-stack.plist"
+        dest: /Library/LaunchDaemons/com.shannon.gateway-stack.plist
+        owner: root
+        group: wheel
+        mode: '0644'
+      become: true
+      notify: Load gateway autostart daemons
 
     - name: Start Colima service (with retry for socket readiness)
       ansible.builtin.command:
@@ -227,8 +246,8 @@
       tags: [deploy]
       ansible.builtin.shell: |
         DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker-compose down --remove-orphans --timeout 10; \
-        # Explicitly remove the lab network to clear Docker daemon's internal port allocation bookkeeping  
-        # (stale entries survive container rm but cause "address already in use" on redeploy)  
+        # Explicitly remove the lab network to clear stale Docker-internal port allocations  
+        # stale entries can otherwise cause address-already-in-use errors on redeploy  
         DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker network rm "${NODE}_lab_network" 2>/dev/null || \
         DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker network rm "gateway-stack_lab_network" 2>/dev/null || true; \
         # Remove dangling volumes to clear stale auth DBs and configs  
@@ -267,6 +286,10 @@
           ========================================================
 
   handlers:
-    - name: Load Colima LaunchDaemon
-      ansible.builtin.command:
-        cmd: "launchctl load {{ labadmin_home_dir }}/Library/LaunchAgents/com.labadmin.colima.plist"
+    - name: Load gateway autostart daemons
+      ansible.builtin.shell: |
+        for label in com.shannon.gateway-colima com.shannon.gateway-stack; do
+          launchctl bootout system "$label" 2>/dev/null || true
+          launchctl bootstrap system "/Library/LaunchDaemons/$label.plist"
+        done
+      become: true

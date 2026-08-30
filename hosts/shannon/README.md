@@ -191,7 +191,7 @@ curl -s http://localhost:9090/-/healthy        # Prometheus (expect "OK")
 
 ### Vault Unsealing After Reboot
 
-Vault requires manual unseal after any reboot. You need at least 3 of the stored unseal keys:
+Since 2026-08-29 this is automated: the system daemon `com.shannon.gateway-stack` runs `~/gateway-stack/boot-bringup.sh` at every boot, which auto-unseals Vault using the locally stored shares (see "Key Configurations" in docs/gateway-manual.md). If that fails and you need to do it manually, you need at least 3 of the stored unseal keys:
 
 ```bash
 # On Shannon, check if sealed:

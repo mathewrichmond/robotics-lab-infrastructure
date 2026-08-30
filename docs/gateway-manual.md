@@ -38,8 +38,9 @@ The entire stack is hosted in a system-standard directory to ensure path stabili
 
 ### **Key Configurations**
 
-* **Colima:** Configured for 2 CPUs / 4GB RAM. Starts via `/Library/LaunchDaemons/com.labadmin.colima.plist` with **bridged networking** (`--network-mode bridged --network-interface en0`) so all gateway services are directly reachable at `shannon.local` (192.168.0.15) without port forwarding, and to support Wake-on-LAN broadcast traffic.
-* **Vault Config:** Uses vault.hcl and requires manual **Unsealing** after any reboot.
+* **Colima:** Configured for 2 CPUs / 4GB RAM. Auto-starts at EVERY boot via the system LaunchDaemon `/Library/LaunchDaemons/com.shannon.gateway-colima.plist` (runs as labadmin, works headless — user LaunchAgents do NOT load without GUI login, which is why autostart failed after the 2026-08-29 power loss) with **bridged networking** (`--network-mode bridged --network-interface en0`) so all gateway services are directly reachable at `shannon.local` (192.168.0.15) without port forwarding, and to support Wake-on-LAN broadcast traffic.
+* **Stack bring-up:** After Colima starts, daemon `/Library/LaunchDaemons/com.shannon.gateway-stack.plist` runs `~/gateway-stack/boot-bringup.sh`: waits for Docker → `docker-compose up -d --remove-orphans` in `~/gateway-stack` → auto-unseals Vault if sealed. Log: `~/gateway-stack/logs/boot.log`. Re-run manually any time with `bash ~/gateway-stack/boot-bringup.sh`.
+* **Vault Config:** Uses vault.hcl; comes up SEALED after reboot but is now **auto-unsealed** at boot by `boot-bringup.sh` using 3 of the 5 shares stored at `/var/gateway-data/vault-unseal-keys.json`. Manual unsealing below remains as fallback.
 
 ### **Current Services**
 
