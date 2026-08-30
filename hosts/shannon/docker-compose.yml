@@ -180,7 +180,9 @@ services:
       - "389:3389"
       - "6636:6636"
     environment:
-      AUTHENTIK_HOST: http://authentik_server:9000
+      # goauthentik 2026.x ak-router REJECTS requests whose Host header matches a sibling service name on this docker network (empty-body 404 before reaching Django), so AUTHENTIK_HOST must NOT be http://authentik_server:9000 — that was the cause of permanent unhealthy state. host.docker.internal is injected by Colima into every container's /etc/hosts and reaches authentik via its VM-published port; verified working 2026-08-29.
+      AUTHENTIK_HOST: http://host.docker.internal:${AUTHENTIK_PORT_HTTP:-9002}
+      # Must match the CURRENT token of the "LDAP Outpost" instance in authentik (Outposts UI); a stale value yields 403 "Token invalid/expired". After rotating there, update .env then recreate this service.
       AUTHENTIK_TOKEN: ${AUTHENTIK_LDAP_TOKEN}
     depends_on:
       - authentik_server
