@@ -13,7 +13,7 @@
 | **shannon.local** | 192.168.0.15 | Gateway / Identity / Secrets | macOS / Colima Runtime | ✅ Portainer, NPM Proxy, Prometheus (Vault recovering) | [Recovery Plan](./gateway-stack-recovery-plan.md) |
 | **fermi.local** | 192.168.0.148 | Storage / Training NAS | Asustor ADM Linux | ⬜ Not yet deployed — needs setup.sh | PostgreSQL, pgAdmin, MariaDB, MinIO S3, MLflow, FiftyOne, Model Dispatcher |
 | **spark-902f.local** | 192.168.0.163/.165 | Inference / Compute (DGX Spark) | Ubuntu Server Linux | ⬜ Not yet deployed — needs setup.sh | Triton, Ollama, Open WebUI, OpenHands, Vector Shipper, Netdata |
-| **oppy.local** | 192.168.0.186 | Simulation & Physics Workstation | Windows 11 Pro | ⬜ Not part of automated bringup — connects to lab services | N/A (client machine) |
+| **oppy.local** | 192.168.0.108 / .156 data | Simulation & Physics Workstation | Windows 11 Pro / Docker Desktop | ⬜ Scaffolded — first boot via `hosts/oppy/setup.ps1` (OpenSSH Server + break-glass parity), then Portainer Edge agent; sim stack TBD | OpenSSH :22, Portainer Edge (`oppy-edge-node-01`) |
 
 ### Pipeline Flow
 ```mermaid
@@ -172,7 +172,7 @@ ansible-playbook -i inventory.ini playbook.yml --limit compute --tags compute
 |---------|------|-----|---------------------|----------|
 | Triton Inference Server (spark_triton) | 8000/8001/8002 | https://triton.robotics-lab.org | `curl http://localhost:8000/v2/health/ready` → `{"status":"READY"}` | [ ] TODO |
 | Ollama (spark_ollama) | 11434 | Internal only | `curl http://localhost:11434/api/tags` → JSON with model list | [ ] TODO |
-| Open WebUI (spark_webui) | 3000/8080 | https://spark-admin.gateway.lab/ | Open browser — should show LLM dashboard login | [ ] TODO |
+| Open WebUI (spark_webui) | 3000/8080 | https://spark-admin.robotics-lab.org/ | Open browser — should show LLM dashboard login | [ ] TODO |
 | OpenHands Agent (spark_openhands) | 3001 | Internal only | `curl http://localhost:3001/health` → HTTP 200 "healthy" | [ ] TODO |
 | Vector Shipper (spark_vector_shipper) | 514 | Internal only (syslog/telemetry) | Check logs for successful S3 sink connection to fermi MinIO | [ ] TODO |
 | Netdata (spark_netdata) | 19999 | http://spark-902f.local:19999/ | Open browser — should show GPU metrics dashboard | [ ] TODO |
@@ -214,7 +214,7 @@ docker logs spark_webui | grep "OLLAMA_BASE_URL"    # Should point to http://oll
 # | minio.robotics-lab.org | 192.168.0.148:9000 | ✅ Create new proxy rule | [ ] TODO |
 # | mlflow.robotics-lab.org | 192.168.0.148:5000 | ✅ Create new proxy rule | [ ] TODO |
 # | fiftyone.robotics-lab.org | 192.168.0.148:5151 | ✅ Create new proxy rule | [ ] TODO |
-# | spark-admin.gateway.lab | 192.168.0.163:8080 | ⚠️ Update upstream (was :3000) | [ ] TODO |
+# | spark-admin.robotics-lab.org | 192.168.0.163:3000 | ✅ Host-published port is :3000 (container internal :8080) — upstream must be .163:3000, not :8080 | [ ] TODO |
 # | triton.robotics-lab.org | 192.168.0.163:8000 | ✅ Create new proxy rule + enable subfilter rewrite for HTTP refs | [ ] TODO |
 # | triton-metrics.robotics-lab.org | 192.168.0.163:8002 | ✅ Create new proxy rule for Prometheus scraping | [ ] TODO |
 

@@ -3,13 +3,13 @@
 # labctl — Unified Lab Infrastructure Lifecycle Manager
 # -----------------------------------------------------------------------------
 # Provides consistent bringup, teardown, update, and cleanup operations across
-# all nodes (shannon gateway, fermi storage NAS, spark DGX compute) to prevent
+# all nodes (shannon gateway, fermi storage NAS, spark DGX compute, oppy Windows workstation) to prevent
 # stale container/volume issues that cause authentication failures and port bind
 # conflicts after version upgrades or crashes.
 #
 # Usage: ./labctl.sh <command> [options]
 #   Commands: bringup | teardown | update | cleanup | status | verify-auth
-# Options: --node shannon|fermi|spark-902f|all  (default: all)
+# Options: --node shannon|fermi|spark-902f|oppy|all  (default: all)
 #          --yes    Skip interactive confirmation prompts
 # =============================================================================
 
@@ -62,6 +62,7 @@ get_node_config() {
         shannon|shannon.local)   echo "compose=$HOSTS_DIR/shannon/docker-compose.yml;data_dir=/var/gateway-data/portainer/data;ssh_target=labadmin@192.168.0.15" ;;
         fermi|fermi.local)      echo "compose=$HOSTS_DIR/fermi/docker-compose.yml;data_dir=/volume2/postgres-data;ssh_target=labadmin@192.168.0.148" ;;
         spark-902f|spark)       echo "compose=$HOSTS_DIR/spark-902f/docker-compose.yml;data_dir=/var/infra-data/ollama;ssh_target=labadmin@192.168.0.163" ;;
+        oppy|oppy.local)        echo "compose=$HOSTS_DIR/oppy/docker-compose.yml;data_dir=/var/lib/docker/volumes;ssh_target=labadmin@192.168.0.108" ;;  # Windows workstation — Docker Desktop provides the same docker/compose CLI surface
         all)                    echo "all" ;;
         *)                      log_error "Unknown node: $NODE"; exit 1 ;;
     esac
@@ -75,7 +76,7 @@ cmd_bringup() {
     log_info "${BOLD}Bringing up${NC} stack on node(s): $NODE"
 
     if [[ "$NODE" == "all" ]]; then
-        for n in shannon fermi spark-902f; do
+        for n in shannon fermi spark-902f oppy; do
             echo "" && log_info "=== Bringing up $n ==="
             ./labctl.sh bringup --node "$n"$([[ "$ASSUME_YES" == "true" ]] && echo ' --yes')
         done
@@ -122,9 +123,11 @@ cmd_bringup() {
     log_info "Step 2/4 — Provisioning via Ansible..."
     cd "$ANSIBLE_DIR"
     case "$NODE" in
-        shannon|shannon.local) ansible-playbook -i inventory.ini playbook.yml --limit gateway ${ASSUME_YES:+--check} ;;
+        # NOTE: --yes must NOT enable check mode (was a latent bug: ${ASSUME_YES:+--check})
+        shannon|shannon.local) ansible-playbook -i inventory.ini playbook.yml --limit gateway ;;
         fermi|fermi.local)     ansible-playbook -i inventory.ini playbook.yml --limit storage ;;
         spark-902f|spark)      ansible-playbook -i inventory.ini playbook.yml --limit compute --tags compute ;;
+        oppy|oppy.local)       log_info "  Windows node — Ansible Linux roles do not apply; platform setup is hosts/oppy/setup.ps1" ;;
     esac
 
     # 3. Start Docker Compose stack (use docker-compose v1 — Colima doesn't have the v2 plugin)  
@@ -144,7 +147,7 @@ cmd_teardown() {
     log_info "${BOLD}Tearing down${NC} stack on node(s): $NODE"
 
     if [[ "$NODE" == "all" ]]; then
-        for n in spark-902f fermi shannon; do  # Reverse order: compute → storage → gateway
+        for n in oppy spark-902f fermi shannon; do  # Reverse order: workstation → compute → storage → gateway
             echo "" && log_info "=== Tearing down $n ==="
             ./labctl.sh teardown --node "$n"$([[ "$ASSUME_YES" == "true" ]] && echo ' --yes')
         done
@@ -174,7 +177,7 @@ cmd_update() {
     log_info "${BOLD}Updating${NC} stack on node(s): $NODE (tag: $IMAGE_TAG)"
 
     if [[ "$NODE" == "all" ]]; then
-        for n in shannon fermi spark-902f; do
+        for n in shannon fermi spark-902f oppy; do
             echo "" && log_info "=== Updating $n ==="
             ./labctl.sh update --node "$n"$([[ "$ASSUME_YES" == "true" ]] && echo ' --yes')
         done
@@ -222,7 +225,7 @@ cmd_cleanup() {
 
 cmd_status() {
     if [[ "$NODE" == "all" ]]; then
-        for n in shannon fermi spark-902f; do
+        for n in shannon fermi spark-902f oppy; do
             echo "" && echo -e "${BOLD}=== $n ===${NC}"
             ./labctl.sh status --node "$n" ${ASSUME_YES:+--yes} || true
         done
@@ -259,6 +262,10 @@ cmd_verify_auth() {
     echo "" && echo -e "${BOLD}[spark-902f.local]${NC}"
     # Check Triton inference readiness  
     curl -s http://localhost:8000/v2/health/ready 2>/dev/null | head -c 100 || log_warn "Triton unreachable on spark"
+
+    echo "" && echo -e "${BOLD}[oppy.local]${NC}"
+    # Windows workstation — verify OpenSSH Server is listening (break-glass parity with Linux nodes)
+    if (exec 3<>"/dev/tcp/oppy.local/22") 2>/dev/null; then exec 3>&- 3<&-; log_ok "OpenSSH Server reachable on oppy.local:22"; else log_warn "OpenSSH not reachable on oppy.local:22 — run hosts/oppy/setup.ps1 first"; fi
 
     echo "" && log_ok "Auth verification complete."
 }

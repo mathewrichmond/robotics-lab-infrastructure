@@ -37,7 +37,7 @@ flowchart TB
 | MinIO API | 192.168.0.148 | 9000 | `minio.robotics-lab.org` | HTTP proxy | Use subfilter to rewrite internal URLs in Console UI |
 | MLflow Tracking | 192.168.0.148 | 5000 | `mlflow.robotics-lab.org` | HTTP proxy | Webhooks must reach dispatcher directly (not proxied) |
 | FiftyOne Viewer | 192.168.0.148 | 5151 | `fiftyone.robotics-lab.org` | HTTP proxy | Read-only NFS mount of dataset library |
-| Open WebUI | 192.168.0.163 | 3000 | `spark-admin.gateway.lab` | HTTP proxy | Routes Ollama API calls via internal Docker network |
+| Open WebUI | 192.168.0.163 | 3000 | `spark-admin.robotics-lab.org` | HTTP proxy | Routes Ollama API calls via internal Docker network |
 | Triton HTTP/Metrics | 192.168.0.163 | 8000/8002 | `triton.robotics-lab.org`<br>`triton-metrics.robotics-lab.org` | HTTP proxy | Port 8000 = inference API + model control; port 8002 = Prometheus metrics |
 | Authentik | 192.168.0.15 | 9000 | `authentik.robotics-lab.org` | HTTP proxy | SSO login portal, backed by local PostgreSQL |
 | Vault | 192.168.0.15 | 8200 | `vault.robotics-lab.org` | HTTP proxy | KV secret store, requires token auth after initial setup |

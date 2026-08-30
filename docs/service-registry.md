@@ -1,9 +1,9 @@
 # Service Registry & Port Mapping
 
-**Last verified against code on 2026-07-26**
-<!-- Sources checked: hosts/fermi/docker-compose.yml, hosts/spark-902f/docker-compose.yml -->
+**Last verified against code on 2026-08-30**
+<!-- Sources checked: hosts/*/docker-compose.yml, networks/lab-dns-mapping.json -->
 
-The table below consolidates all service ports with exposure classification for Nginx Proxy Manager routing decisions. All external services terminate TLS at the Nginx layer on shannon.local (192.168.0.15). Use subfilter to rewrite internal `http://` references in MinIO Console and Open WebUI responses.
+The table below consolidates all service ports with exposure classification for Nginx Proxy Manager routing decisions. All external services terminate TLS at the Nginx layer on shannon.local (192.168.0.15). Use subfilter to rewrite internal `http://` references in MinIO Console and Open WebUI responses. Every row here is also registered as a monitored port in Upsnap so it flips offline→online automatically when the host/service comes up — keep both in sync.
 
 | Host | Service | Internal Port | External/Subdomain | Exposure | Purpose | Pipeline Stage |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -12,7 +12,7 @@ The table below consolidates all service ports with exposure classification for 
 | fermi.local | MLflow Tracking | 5000 | `mlflow.robotics-lab.org` | Public (Nginx TLS) | Experiment tracking; emits webhook on model version changes | Training → Dispatch trigger |
 | fermi.local | FiftyOne Viewer | 5151 | `fiftyone.robotics-lab.org` | Public (Nginx TLS) | Dataset inspection & visualization over NFS | Training / Data curation |
 | fermi.local | Model Dispatcher | 5050 | — | Internal only | Webhook listener; hot-reloads Triton + Ollama models. No proxy rule needed — MLflow webhooks reach it via direct LAN IP or Docker network alias (`fermi:5050`). | Dispatch / Hot-reload |
-| spark-902f.local | Open WebUI | 3000 | `spark-admin.gateway.lab` | Public (Nginx TLS) | LLM management dashboard via Ollama | Inference UI |
+| spark-902f.local | Open WebUI | 3000 | `spark-admin.robotics-lab.org` | Public (Nginx TLS) | LLM management dashboard via Ollama | Inference UI |
 | spark-902f.local | OpenHands Agent | 3001 | — | Internal only | Autonomous coding agent runtime; routes LLM calls through local Ollama engine | Dev / Tooling |
 | spark-902f.local | Triton HTTP API | 8000 | `triton.robotics-lab.org` | Public (Nginx TLS) | Spatial/planner model inference + `/v2/repository/models/{name}/load` hot-reload endpoint | Inference (hot-reload) |
 | spark-902f.local | Triton gRPC API | 8001 | — | Internal only (TCP stream) | Binary protocol for low-latency inference; **not** proxied through Nginx. Route directly from robot clients via `triton.robotics-lab.org:8001` using a TCP stream proxy or direct IP with port mapping. | Inference / Runtime |
@@ -20,3 +20,31 @@ The table below consolidates all service ports with exposure classification for 
 | spark-902f.local | Vector Shipper | 514 | — | Internal only | Reads telemetry logs and ships to MinIO `telemetry-mcap` bucket. No proxy rule needed; reads local log files over control plane. | Feedback / Telemetry sink |
 | shannon.local | Homebridge | 8510 | — | Internal only | HomeKit Accessory Protocol (HAP) bridge for local IoT devices; iOS pairing requires direct LAN access, not proxied through Nginx TLS layer. Port configurable via `HOMEBRIDGE_PORT` env var. | Local IoT / HAP Bridge |
 | shannon.local | AirConnect | host networking (UDP 5353 mDNS + dynamic RTSP/RTP) | — | Internal only | AirPlay → UPnP/Sonos & Chromecast audio bridge for lab speakers; discovery is mDNS broadcast and streaming uses ephemeral LAN ports so it cannot traverse the Nginx TLS layer. Runs with host networking like Upsnap — no fixed published port to route. | Local Audio / AirPlay Bridge |
+
+## Platform & Core Services (no proxy rule required today)
+
+Internal-only or already-covered platform services, registered in Upsnap as monitored ports so they appear on the dashboard when each node comes online:
+
+| Host | Service | Port | Exposure | Purpose |
+| :--- | :--- | :--- | :--- | :---- |
+| shannon.local | Vault | 8200 | Public via `vault.robotics-lab.org` | Durable single-node secrets engine (raft backend on `/var/gateway-data/vault`) |
+| shannon.local | Portainer CE | 9000 / 9443 | Public via `portainer.robotics-lab.org` | Container cluster controller + Edge endpoint management |
+| shannon.local | Authentik Server | 9002 | Public via `authentik.robotics-lab.org` | Identity provider; LDAP Outpost publishes the directory on :389/:6636 for SSSD/ADM clients |
+| shannon.local | Nginx Proxy Manager UI | 81 | Direct LAN only (admin) | Proxy rule administration — intentionally not DNS-proxied to itself |
+| shannon.local | Prometheus | 9090 | Internal only | Scrapes Netdata exporters: fermi `.148:19999`, spark `.163:19999` (see `templates/prometheus.yml.j2`) |
+| shannon.local | Upsnap | host networking | Local dashboard | Power + service status monitor; WoL broadcast via host net, remote shutdown via mounted maintenance key |
+| fermi.local | PostgreSQL | 5432 | Internal only | MLflow tracking backend (`/volume2/postgres-data`) |
+| fermi.local | pgAdmin | 8080→80 | Public via `pgadmin.robotics-lab.org` | DB administration UI |
+| fermi.local | MariaDB (NPM DB) | 3306 | Internal only | Nginx Proxy Manager database — cross-node dependency: shannon's proxy container connects here directly |
+| fermi.local | Netdata | 19999 | Internal only | NAS telemetry exporter for Prometheus |
+| spark-902f.local | Ollama API | 11434 | Internal LAN | Local LLM inference engine consumed by Open WebUI / OpenHands / dispatcher hot-reload (`SPARK_OLLAMA_ENDPOINT`) |
+| spark-902f.local | Netdata | 19999 | Internal only | Compute node telemetry exporter for Prometheus |
+
+## Oppy (oppy.local — Windows workstation)
+
+Stack pending definition; platform baseline already registered in Upsnap:
+
+| Host | Service | Port | Exposure | Purpose |
+| :--- | :--- | :--- | :--- | :---- |
+| oppy.local | OpenSSH Server | 22 | Break-glass key auth only | `labadmin` admin parity with Linux nodes (`hosts/oppy/setup.ps1`) |
+| oppy.local | Portainer Edge agent | outbound-only | Registers to shannon's Portainer CE as `oppy-edge-node-01` | Remote container management of the Docker Desktop stack |
