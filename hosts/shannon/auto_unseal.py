@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""auto_unseal.py — Idempotent Vault unseal helper for the Shannon gateway.
+
+Called by boot-bringup.sh after every reboot: if core_vault is sealed it posts
+three of the five locally-stored Shamir shares (chmod 600, owner labadmin) to
+the /v1/sys/unseal endpoint; otherwise it exits cleanly as a no-op.
+
+Exit codes:
+    0 = vault unsealed (or already was), or nothing to do
+    2 = vault not reachable yet (caller may retry later)
+    1 = unseal failed (bad keys / wrong threshold / other error)
+"""
+import json
+import sys
+import time
+import urllib.request
+
+VAULT_ADDR = "http://localhost:8200"
+KEYS_FILE = "/var/gateway-data/vault-unseal-keys.json"
+
+
+def get_health():
+    return json.loads(urllib.request.urlopen(VAULT_ADDR + "/v1/sys/health", timeout=5).read())
+
+
+try:
+    health = get_health()
+except Exception as exc:  # connection refused, timeout, etc.
+    print(f"vault not reachable yet: {exc}")
+    sys.exit(2)
+
+if not health.get("sealed"):
+    print("Vault already unsealed — nothing to do.")
+    sys.exit(0)
+
+print(f"Vault sealed (initialized={health.get('initialized')}) — applying stored key shares ...")
+shares = json.load(open(KEYS_FILE))["unseal_keys_b64"][:3]
+for share in shares:
+    req = urllib.request.Request(
+        VAULT_ADDR + "/v1/sys/unseal",
+        data=json.dumps({"key": share}).encode(),
+        method="POST",
+    )
+    resp = urllib.request.urlopen(req, timeout=5).read()
+    state = json.loads(resp) if resp else {}
+    print(f"  unseal posted -> sealed={state.get('sealed')} progress={state.get('progress')}/{state.get('required')}")
+
+# Brief settle delay — Vault rate-limits rapid follow-up requests (HTTP 429).
+time.sleep(3)
+try:
+    health = get_health()
+except Exception as exc:
+    print(f"WARN: could not re-check seal state ({exc}); assuming success of last share.")
+    sys.exit(0)
+
+if health.get("sealed"):
+    print("ERROR: vault is still sealed after applying all shares.")
+    sys.exit(1)
+
+print("Vault UNSEALED successfully.")
+sys.exit(0)

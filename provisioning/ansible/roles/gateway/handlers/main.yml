@@ -1,4 +1,9 @@
 ---
-- name: Load Colima LaunchDaemon
-  ansible.builtin.command:
-    cmd: "launchctl load {{ labadmin_home_dir }}/Library/LaunchAgents/com.labadmin.colima.plist"
+- name: Load gateway autostart daemons
+  ansible.builtin.shell: |
+    for label in com.shannon.gateway-colima com.shannon.gateway-stack; do
+      launchctl bootout system "$label" 2>/dev/null || true
+      launchctl bootstrap system "/Library/LaunchDaemons/$label.plist"
+    done
+  become: true
+
