@@ -221,9 +221,8 @@ services:
     networks:
       - lab_network
 
-  # NOTE: AirConnect audio bridging runs NATIVELY on macOS, not as a container here — see hosts/shannon/SETUP.md.
-  # Verified 2026-08-27: Colima's VM network namespace cannot receive SSDP/mDNS discovery from LAN speakers,
-  # so the docker variant never finds players; native binaries bind en0 directly (192.168.0.15) and work.
+  # NOTE: AirConnect audio bridging runs NATIVELY on macOS via system LaunchDaemons (com.shannon.airconnect-{upnp,aircast}), NOT as a container here — see hosts/shannon/launchd/.
+  # Verified 2026-08-29 under BOTH Colima network modes: shared-NAT AND vz-bridge (--network-mode bridged) both fail to carry SSDP/mDNS discovery across the guest boundary, so an in-container airupnp never finds LAN speakers; native binaries bind en0 directly and work end-to-end. Full diagnosis + TCC grant instructions in hosts/shannon/SETUP.md.
 
   portainer_edge_agent:
     image: portainer/agent:2.21.5

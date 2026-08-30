@@ -1,7 +1,7 @@
 ---
 - name: Load gateway autostart daemons
   ansible.builtin.shell: |
-    for label in com.shannon.gateway-colima com.shannon.gateway-stack; do
+    for label in com.shannon.gateway-colima com.shannon.gateway-stack com.shannon.airconnect-upnp com.shannon.airconnect-aircast; do
       launchctl bootout system "$label" 2>/dev/null || true
       launchctl bootstrap system "/Library/LaunchDaemons/$label.plist"
     done

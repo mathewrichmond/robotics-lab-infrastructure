@@ -97,6 +97,42 @@
   become: true
   notify: Load gateway autostart daemons
 
+# --- AirConnect audio bridge (native macOS binaries) --------------------------
+# Deliberately NOT a docker-compose service: SSDP/mDNS discovery cannot cross the Colima VM
+# network boundary in ANY mode (verified failing under both shared-NAT and vz-bridge), so
+# airupnp/aircast must bind en0 natively. System daemons give boot-time start with no GUI
+# login plus KeepAlive crash recovery — same pattern as colima/gateway-stack above.
+- name: Remove stale per-user AirConnect LaunchAgents (superseded by system daemons)
+  tags: [autostart]
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ labadmin_home_dir }}/Library/LaunchAgents/com.labadmin.airconnect.upnp.plist"
+    - "{{ labadmin_home_dir }}/Library/LaunchAgents/com.labadmin.airconnect.cast.plist"
+
+- name: Deploy AirConnect airupnp LaunchDaemon (system-level, runs as {{ labadmin_user }})
+  tags: [autostart]
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../hosts/shannon/launchd/com.shannon.airconnect-upnp.plist"
+    dest: /Library/LaunchDaemons/com.shannon.airconnect-upnp.plist
+    owner: root
+    group: wheel
+    mode: '0644'
+  become: true
+  notify: Load gateway autostart daemons
+
+- name: Deploy AirConnect aircast LaunchDaemon (system-level, runs as {{ labadmin_user }})
+  tags: [autostart]
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../hosts/shannon/launchd/com.shannon.airconnect-aircast.plist"
+    dest: /Library/LaunchDaemons/com.shannon.airconnect-aircast.plist
+    owner: root
+    group: wheel
+    mode: '0644'
+  become: true
+  notify: Load gateway autostart daemons
+
 - name: Start Colima service
   ansible.builtin.command:
     cmd: "{{ homebrew_path.stdout | dirname }}/colima start --cpu {{ colima_cpus }} --memory {{ colima_memory }} --network-mode bridged --network-interface en0"
