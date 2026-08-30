@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- AirConnect aircast — advertises the bridged group as an AirPlay device on Shannon.
+     Companion to com.shannon.airconnect-upnp; same native-binary rationale applies
+     (Colima guest networking cannot carry SSDP/mDNS discovery traffic either way). -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.shannon.airconnect-aircast</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/labadmin/lab-services/airconnect/bin/aircast-macos-x86_64-static</string>
+    </array>
+    <key>RunAsUser</key>
+    <string>labadmin</string>
+    <key>WorkingDirectory</key>
+    <string>/var/gateway-data/airconnect</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>TZ</key>
+        <string>America/Los_Angeles</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>StandardOutPath</key>
+    <string>/var/gateway-data/airconnect/logs/cast.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/var/gateway-data/airconnect/logs/cast.err.log</string>
+</dict>
+</plist>
