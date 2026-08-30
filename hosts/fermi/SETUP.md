@@ -7,7 +7,7 @@ This guide covers the complete first-time provisioning of **Fermi**, the robotic
 | Property | Value |
 |---|---|
 | **Hostname** | `fermi.local` (`fermi`) |
-| **IP Address** | `192.168.0.148` (2.5GbE control) / `192.168.0.165` (SFP/10GbE data) |
+| **IP Address** | `192.168.0.148` (2.5GbE control) / `192.168.0.149` (Fermi-side SFP+/10GbE uplink; Spark's client address on that link is `.165`) |
 | **OS** | Asustor ADM (Ubuntu/Debian-based Linux) |
 | **UID/GID** | `labadmin` = 1000:1000 |
 | **Disk Layout** | `/volume2/` = SSD (databases), `/volume1/` = HDD pool (datasets, models) |

@@ -1,0 +1,46 @@
+# =============================================================================
+# OPPY — Simulation & Physics Workstation (Windows 11 Pro / Docker Desktop)
+# ----------------------------------------------------------------------------
+# Control plane:   192.168.0.108 (Intel iNIC, VLAN .0/24)
+# Data path:       192.168.0.156 (Mellanox ConnectX-6 SFP+/10GbE uplink)
+# Provisioning:    hosts/oppy/setup.ps1 (OpenSSH Server + break-glass parity),
+#                  then this compose file for the container stack via Docker Desktop.
+# =============================================================================
+
+services:
+  # ===========================================================================
+  # PORTAINER EDGE AGENT (Self-register with Shannon's Portainer — same pattern as fermi/spark)
+  # EDGE_ID must match "oppy-edge-node-01" in roles/gateway/tasks/portainer.yml;
+  # keys are written to .env by scripts/portainer-edge-setup.sh during gateway bringup.
+  # ===========================================================================
+  portainer_edge_agent:
+    image: portainer/agent:2.21.5
+    container_name: oppy_portainer_edge_agent
+    restart: always
+    environment:
+      EDGE: "1"
+      AGENT_CLUSTER_ADDR: "unix:///var/run/docker.sock"
+      EDGE_ID: ${PORTAINER_EDGE_AGENT_ID}
+      EDGE_KEY: ${PORTAINER_EDGE_KEY}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/lib/docker/volumes:/var/lib/docker/volumes
+      - oppy_edge_data:/data
+    networks:
+      - lab_network
+
+  # ===========================================================================
+  # SIMULATION & PHYSICS STACK — TO BE DEFINED (user decision pending)
+  # Planned candidates per docs/full-lab-bringup-plan.md role assignment:
+  #   Isaac Sim / Mujoco / PyBullet physics workloads, MuJoCo headless renders.
+  # Add services here once the stack is chosen; each new service should also be
+  # registered in docs/service-registry.md and Upsnap's ports table so it shows
+  # up on the monitoring dashboard as soon as it comes online.
+  # ===========================================================================
+
+volumes:
+  oppy_edge_data:
+
+networks:
+  lab_network:
+    driver: bridge

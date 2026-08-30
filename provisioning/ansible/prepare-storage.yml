@@ -82,7 +82,9 @@
     # AI COMPUTE COMPONENT TARGET SELECTION
     # ========================================================
     - name: Provision Fast Cache Directories on Compute Nodes
-      when: inventory_hostname in ['spark-902f.local', 'isaac.local']
+      # Note: oppy.local (formerly 'isaac.local' @ .186) is a Windows 11 simulation
+      # workstation — chattr +C / fast-cache dirs do not apply; excluded by design.
+      when: inventory_hostname == 'spark-902f.local'
       ansible.builtin.file:
         path: "{{ item.path }}"
         state: directory

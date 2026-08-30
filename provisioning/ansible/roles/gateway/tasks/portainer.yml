@@ -28,6 +28,8 @@ vars:
     - { name: shannon-edge-node-01,   host_dir: null }
     - { name: fermi-edge-node-01,     host_dir: fermi,      inventory_name: fermi }
     - { name: spark-902f-edge-node-01, host_dir: spark-902f, inventory_name: spark-902f.local }
+    # Windows workstation — Docker Desktop runs the same agent image; key is written to hosts/oppy/.env like other nodes.
+    - { name: oppy-edge-node-01,     host_dir: oppy,       inventory_name: oppy.local }
 
 tasks:
   - name: Provision Portainer admin + Edge endpoints for all lab nodes

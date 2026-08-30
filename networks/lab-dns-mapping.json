@@ -2,6 +2,7 @@
   "domain": "robotics-lab.org",
   "control_subnet": "192.168.0.0/24",
   "data_subnet": "192.168.10.0/24",
+  "_note_data_subnet": "PLANNED, not yet implemented — all live traffic (including Spark .165/.164 and Fermi .149 data uplinks) currently rides the control subnet 192.168.0.0/24 with role-separated NICs.",
   "nodes": {
     "shannon": {
       "ip": "192.168.0.15",
@@ -10,19 +11,22 @@
     },
     "fermi": {
       "ip": "192.168.0.148",
-      "role": "Storage Warehouse NAS",
+      "data_ip": "192.168.0.149",
+      "role": "Storage Warehouse NAS (Dual-NIC: 2.5GbE control + SFP/10GbE data uplink)",
       "os": "Asustor ADM"
     },
     "spark": {
       "ip": "192.168.0.163",
       "data_ip": "192.168.0.165",
-      "role": "Autonomous Compute Inference Engine (Dual-NIC: 2.5GbE control + SFP/10GbE data)",
+      "additional_uplinks": ["192.168.0.164"],
+      "role": "Autonomous Compute Inference Engine (Multi-uplink: 2.5GbE control + two SFP+/10GbE data NICs; .165 is the NFS dataset-library mount path)",
       "os": "Ubuntu Server Linux"
     },
     "oppy": {
-      "ip": "192.168.0.186",
-      "role": "Simulation & Physics Workstation",
-      "os": "Windows 11 Pro"
+      "ip": "192.168.0.108",
+      "data_ip": "192.168.0.156",
+      "role": "Simulation & Physics Workstation (Dual-NIC: iNIC control + SFP+/10GbE data uplink)",
+      "os": "Windows 11 Pro / Docker Desktop"
     }
   },
   "subdomains": {
@@ -33,6 +37,13 @@
     "spark-admin.robotics-lab.org": "192.168.0.163:3000",
     "openhands.spark.lab": "192.168.0.163:3001",
     "datasets.spark.lab": "192.168.0.165",
-    "spark-10g.robotics-lab.org": "192.168.0.165"
+    "spark-10g.robotics-lab.org": "192.168.0.165",
+    "_planned_proxy_rules": {
+      "minio.robotics-lab.org": "192.168.0.148:9000 (S3 API) / :9001 console — create NPM rule at bringup, see docs/service-registry.md",
+      "mlflow.robotics-lab.org": "192.168.0.148:5000",
+      "fiftyone.robotics-lab.org": "192.168.0.148:5151",
+      "triton.robotics-lab.org": "192.168.0.163:8000 (+ subfilter rewrite for internal http:// refs)",
+      "triton-metrics.robotics-lab.org": "192.168.0.163:8002 (Prometheus scrape target)"
+    }
   }
 }

@@ -196,6 +196,10 @@ services:
     restart: unless-stopped
     volumes:
       - /var/gateway-data/upsnap:/app/pb_data
+      # Break-glass private key (ro) — lets shutdown_cmd run `ssh -i /keys/maint ...` to power off nodes.
+      # Colima mounts $HOME, so this path is visible from inside the VM (verified). If the app user
+      # cannot read it (root-owned 0600), copy it into /var/gateway-data/upsnap-keys and point shutdown_cmd there instead.
+      - /Users/labadmin/.ssh/labadmin-maintenance:/keys/maint:ro
     environment:
       - TZ=America/Los_Angeles
 
