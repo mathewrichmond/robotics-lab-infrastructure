@@ -1,7 +1,8 @@
 ---
 - name: Load gateway autostart daemons
   ansible.builtin.shell: |
-    for label in com.shannon.gateway-colima com.shannon.gateway-stack com.shannon.airconnect-upnp com.shannon.airconnect-aircast; do
+    # NOTE: AirConnect labels (com.shannon.airconnect-*) removed from this list on 2026-08-31 — see tasks/main.yml removal block.
+    for label in com.shannon.gateway-colima com.shannon.gateway-stack; do
       launchctl bootout system "$label" 2>/dev/null || true
       launchctl bootstrap system "/Library/LaunchDaemons/$label.plist"
     done

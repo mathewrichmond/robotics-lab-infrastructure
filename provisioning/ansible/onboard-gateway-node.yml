@@ -58,8 +58,6 @@
         - { path: "{{ gateway_data_dir }}/authentik/postgres", mode: "0700" }
         - { path: "{{ gateway_data_dir }}/authentik/redis", mode: "0755" }
         - { path: "{{ gateway_data_dir }}/upsnap", mode: "0750" }
-        - { path: "{{ gateway_data_dir }}/airconnect", mode: "0750" }
-        - { path: "{{ gateway_data_dir }}/airconnect/logs", mode: "0750" }
         - { path: "{{ gateway_data_dir }}/prometheus", mode: "0755" }
         - { path: "{{ gateway_data_dir }}/portainer/data", mode: "0755" }
         - { path: "{{ gateway_data_dir }}/portainer/edge-agent", mode: "0755" }
@@ -132,41 +130,38 @@
       become: true
       notify: Load gateway autostart daemons
 
-    # --- AirConnect audio bridge (native macOS binaries) ----------------------
-    # Deliberately NOT a docker-compose service: SSDP/mDNS discovery cannot cross the Colima VM
-    # network boundary in ANY mode (verified failing under both shared-NAT and vz-bridge), so
-    # airupnp/aircast must bind en0 natively. System daemons give boot-time start with no GUI
-    # login plus KeepAlive crash recovery — same pattern as colima/gateway-stack above.
-    - name: Remove stale per-user AirConnect LaunchAgents (superseded by system daemons)
+    # --- AirConnect audio bridge — REMOVED 2026-08-31 -------------------------
+    # Decision record + full rationale (upstream philippe44/AirConnect issue #532, legacy-only
+    # AirPlay TXT vs iOS 18+/Sequoia clients; aircast is the Chromecast frontend only): see the
+    # matching removal block in roles/gateway/tasks/main.yml. These tasks actively remove any
+    # live installation so re-running this playbook cleans existing hosts idempotently.
+    - name: Bootout removed AirConnect daemons from launchd system domain
+      tags: [autostart]
+      ansible.builtin.shell: "launchctl bootout system/{{ item }} 2>/dev/null || true"
+      loop:
+        - com.shannon.airconnect-upnp
+        - com.shannon.airconnect-aircast
+      become: true
+
+    - name: Remove AirConnect LaunchDaemons and stale per-user LaunchAgents
       tags: [autostart]
       ansible.builtin.file:
         path: "{{ item }}"
         state: absent
       loop:
+        - /Library/LaunchDaemons/com.shannon.airconnect-upnp.plist
+        - /Library/LaunchDaemons/com.shannon.airconnect-aircast.plist
         - "/Users/labadmin/Library/LaunchAgents/com.labadmin.airconnect.upnp.plist"
         - "/Users/labadmin/Library/LaunchAgents/com.labadmin.airconnect.cast.plist"
-
-    - name: Deploy AirConnect airupnp LaunchDaemon (system-level, runs as labadmin)
-      tags: [autostart]
-      ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../../hosts/shannon/launchd/com.shannon.airconnect-upnp.plist"
-        dest: /Library/LaunchDaemons/com.shannon.airconnect-upnp.plist
-        owner: root
-        group: wheel
-        mode: '0644'
       become: true
-      notify: Load gateway autostart daemons
 
-    - name: Deploy AirConnect aircast LaunchDaemon (system-level, runs as labadmin)
+    - name: Remove AirConnect log rotation entries from newsyslog.conf
       tags: [autostart]
-      ansible.builtin.copy:
-        src: "{{ playbook_dir }}/../../hosts/shannon/launchd/com.shannon.airconnect-aircast.plist"
-        dest: /Library/LaunchDaemons/com.shannon.airconnect-aircast.plist
-        owner: root
-        group: wheel
-        mode: '0644'
+      ansible.builtin.lineinfile:
+        path: /etc/newsyslog.conf
+        regexp: '^/var/gateway-data/airconnect/'
+        state: absent
       become: true
-      notify: Load gateway autostart daemons
 
     - name: Start Colima service (with retry for socket readiness)
       ansible.builtin.command:
@@ -325,7 +320,8 @@
   handlers:
     - name: Load gateway autostart daemons
       ansible.builtin.shell: |
-        for label in com.shannon.gateway-colima com.shannon.gateway-stack com.shannon.airconnect-upnp com.shannon.airconnect-aircast; do
+        # NOTE: AirConnect labels removed 2026-08-31 — see removal tasks above.
+        for label in com.shannon.gateway-colima com.shannon.gateway-stack; do
           launchctl bootout system "$label" 2>/dev/null || true
           launchctl bootstrap system "/Library/LaunchDaemons/$label.plist"
         done
