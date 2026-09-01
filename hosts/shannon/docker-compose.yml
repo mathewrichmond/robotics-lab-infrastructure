@@ -225,8 +225,7 @@ services:
     networks:
       - lab_network
 
-  # NOTE: AirConnect audio bridging runs NATIVELY on macOS via system LaunchDaemons (com.shannon.airconnect-{upnp,aircast}), NOT as a container here — see hosts/shannon/launchd/.
-  # Verified 2026-08-29 under BOTH Colima network modes: shared-NAT AND vz-bridge (--network-mode bridged) both fail to carry SSDP/mDNS discovery across the guest boundary, so an in-container airupnp never finds LAN speakers; native binaries bind en0 directly and work end-to-end. Full diagnosis + TCC grant instructions in hosts/shannon/SETUP.md.
+  # NOTE: The former AirConnect audio bridge was REMOVED 2026-08-31 — legacy-only AirPlay presentation is incompatible with iOS 18+/macOS Sequoia clients (upstream philippe44/AirConnect#532) and aircast is the Chromecast frontend only, useless for our all-Sonos setup. It previously ran natively via system LaunchDaemons because SSDP/mDNS cannot cross the Colima VM boundary in any mode; full decision record + historical diagnosis in hosts/shannon/SETUP.md.
 
   portainer_edge_agent:
     image: portainer/agent:2.21.5
