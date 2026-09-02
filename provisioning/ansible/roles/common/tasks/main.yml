@@ -25,7 +25,16 @@
     cmd: "curl -fsSL https://get.docker.com | sh"
     creates: /usr/bin/docker
 
-- name: Install NVIDIA Container Toolkit
+# --- NVIDIA Container Toolkit (GPU passthrough for Ollama/Triton) --------------
+# DGX Spark (aarch64/GB10) ships the toolkit from vendor packages, so on those hosts we only
+# need to make sure Docker's runtime is registered. The legacy nvidia-docker apt repo below is
+# amd64-only and is kept strictly as a fallback install path for x86_64 nodes without it.
+- name: Check whether the NVIDIA container toolkit CLI is already installed
+  ansible.builtin.stat:
+    path: /usr/bin/nvidia-container-cli
+  register: nvidia_cli_present
+
+- name: Install NVIDIA Container Toolkit (x86_64 fallback — legacy nvidia-docker repo)
   ansible.builtin.shell:
     cmd: |
       distribution=$(. /etc/os-release && echo "$ID$VERSION_ID")
@@ -37,7 +46,39 @@
     warn: false
   register: nvidia_toolkit_install
   changed_when: nvidia_toolkit_install.rc == 0
-  when: install_nvidia_toolkit | bool
+  when:
+    - install_nvidia_toolkit | bool
+    - not nvidia_cli_present.stat.exists
+    - ansible_architecture == 'x86_64'
+
+- name: Fail with guidance on non-x86_64 hosts lacking the NVIDIA toolkit
+  ansible.builtin.fail:
+    msg: >-
+      nvidia-container-cli was not found and the legacy nvidia-docker apt repo is amd64-only.
+      On DGX Spark / Jetson (aarch64) install the vendor-provided packages instead, e.g.:
+      sudo apt-get update && sudo apt-get install -y nvidia-container-toolkit
+  when:
+    - install_nvidia_toolkit | bool
+    - not nvidia_cli_present.stat.exists
+    - ansible_architecture != 'x86_64'
+
+# Registering the runtime with dockerd is a SEPARATE step from installing the toolkit —
+# without it `docker run --gpus all` fails even though nvidia-smi works on the host.
+- name: Check whether Docker has the nvidia runtime registered
+  ansible.builtin.command: docker info --format '{{json .Runtimes}}'
+  register: docker_runtimes
+  changed_when: false
+  failed_when: false
+  when: install_nvidia_toolkit | bool and nvidia_cli_present.stat.exists
+
+- name: Configure Docker to use the NVIDIA container runtime (idempotent)
+  ansible.builtin.command: nvidia-ctk runtime configure --runtime=docker
+  changed_when: true
+  notify: Restart Docker
+  when:
+    - install_nvidia_toolkit | bool
+    - nvidia_cli_present.stat.exists
+    - "nvidia not in (docker_runtimes.stdout | default(''))"
 
 - name: Deploy SSSD Configuration
   ansible.builtin.template:
@@ -47,6 +88,8 @@
     group: root
     mode: '0600'
   notify: Restart SSSD
+  # Gated because sssd.conf.j2 renders vault_authentik_ldap_token — unavailable on no-vault runs.
+  when: ldap_identity_enabled | default(true)
 
 - name: Configure SSSD fallback (files first)
   ansible.builtin.template:
@@ -56,6 +99,8 @@
     group: root
     mode: '0644'
   notify: Restart SSH
+  # Kept in lockstep with the task above so we never reference an unconfigured `sss` backend.
+  when: ldap_identity_enabled | default(true)
 
 - name: Auto-create Home Directory on First Login
   ansible.builtin.lineinfile:
@@ -87,6 +132,8 @@
     resolved_portainer_edge_key: >-
       {{ (portainer_edge_key_hostvar | default('', true)) if ((portainer_edge_key_hostvar is defined) and (portainer_edge_key_hostvar | length > 0))
          else (vault_portainer_edge_key | default('')) }}
+  # Gated so no-vault bringup runs can proceed while Shannon's gateway is still recovering.
+  when: portainer_edge_enabled | default(true)
 
 - name: Fail early with guidance if no usable Edge key exists for this host
   ansible.builtin.assert:
@@ -97,6 +144,7 @@
       No Portainer EDGE_KEY found for {{ inventory_hostname }}. Run the gateway provisioning first —
       `ansible-playbook playbook.yml` (gateway phase auto-provisions it), or directly on Shannon:
       scripts/portainer-edge-setup.sh --admin-pass <pw> {{ inventory_hostname.split('.')[0] }}-edge-node-01
+  when: portainer_edge_enabled | default(true)
 
 - name: Ensure Portainer Edge Agent is deployed natively
   community.docker.docker_container:
@@ -110,41 +158,53 @@
     env:
       EDGE: "1"                          # Enable Edge Agent mode (outbound registration)
       AGENT_CLUSTER_ADDR: "unix:///var/run/docker.sock"  # Default cluster socket
-      EDGE_ID: "{{ inventory_hostname }}-edge-node-01"   # Unique per compute host
+      EDGE_ID: "{{ inventory_hostname.split('.')[0] }}-edge-node-01"   # Must match the gateway-provisioned endpoint (e.g. spark-902f-edge-node-01)
       EDGE_KEY: "{{ resolved_portainer_edge_key }}"    # Per-host key (host_vars) or shared vault fallback
     volumes: "{{ portainer_edge_volumes }}"
+  when: portainer_edge_enabled | default(true)
 
-# --- Vector telemetry shipper installation & config -------------------------
+# Host-level (systemd) Vector agent — distinct from the containerized `vector-shipper` service in
+# each node's compose stack. Spark sets vector_system_agent=false via inventory.ini because its
+# canonical shipper is already that container and this apt path targets amd64-oriented packages;
+# other nodes keep both paths available exactly as before.
 - name: Add Timber Vector APT GPG key
   ansible.builtin.apt_key:
     url: https://packages.timber.io/gpg.key
     state: present
+  when: vector_system_agent | default(true)
 
 - name: Add Timber Vector APT repository
   ansible.builtin.apt_repository:
-    repo: "deb [arch=amd64] https://packages.timber.io/vector/deb {{ ansible_lsb.codename | default('focal') }} main"
+    repo: "deb [arch={{ 'amd64' if ansible_architecture == 'x86_64' else 'arm64' }}] https://packages.timber.io/vector/deb {{ ansible_lsb.codename | default('noble') }} main"
     state: present
+  when: vector_system_agent | default(true)
 
 - name: Install Vector telemetry agent
   ansible.builtin.apt:
     name: vector
     state: present
     update_cache: true
-  when: vector_enabled | default(true)
+  when: (vector_enabled | default(true)) and (vector_system_agent | default(true))
+
+- name: Resolve repo host directory name for this node (first FQDN label; spark-902f.local -> spark-902f)
+  ansible.builtin.set_fact:
+    repo_host_dir_name: "{{ inventory_hostname.split('.')[0] }}"
+  when: vector_system_agent | default(true) and vector_enabled | default(true)
 
 - name: Check for repo-hosted Vector config
   ansible.builtin.stat:
-    path: "{{ playbook_dir }}/../hosts/{{ inventory_hostname }}/config/vector.toml"
+    path: "{{ playbook_dir }}/../hosts/{{ repo_host_dir_name }}/config/vector.toml"
   register: repo_vector_config
+  when: vector_system_agent | default(true) and vector_enabled | default(true)
 
 - name: Deploy host-specific Vector config (if present in repo)
   ansible.builtin.copy:
-    src: "{{ playbook_dir }}/../hosts/{{ inventory_hostname }}/config/vector.toml"
+    src: "{{ playbook_dir }}/../hosts/{{ repo_host_dir_name }}/config/vector.toml"
     dest: /etc/vector/vector.toml
     owner: root
     group: root
     mode: '0644'
-  when: repo_vector_config.stat.exists
+  when: (vector_system_agent | default(true)) and (repo_vector_config.stat.exists | default(false))
   notify: Restart Vector
 
 - name: Deploy Vector configuration file (default template)
@@ -155,7 +215,9 @@
     group: root
     mode: '0644'
   notify: Restart Vector
-  when: vector_enabled | default(true) and not (repo_vector_config.stat.exists | default(false))
+  when: >-
+    (vector_enabled | default(true)) and (vector_system_agent | default(true))
+    and not (repo_vector_config.stat.exists | default(false))
 
 # --- Break-Glass Local Administrative User Provisioning ----------------------
 # Ensures an emergency local user exists on bare-metal storage, bypassing SSSD/LDAP.
@@ -188,7 +250,8 @@
     validate: 'visudo -cf %s'
 
 - name: Deploy break-glass SSH public key
-  ansible.builtin.authorized_key:
+  # NOTE: as of ansible-core >= 2.19 this module lives in the ansible.posix collection, no longer builtin.
+  ansible.posix.authorized_key:
     user: "{{ breakglass_user }}"
     state: present
     key: "{{ breakglass_pub_key }}"
@@ -207,6 +270,10 @@
 
 # --- NFS Client Mount Configuration ---------------------------------------------
 # Mounts Fermi's dataset-library and model-registry exports for training data access.
+# NOTE: Spark hosts are excluded from the fstab/mount tasks below on purpose — see `spark_hosts`
+# in group_vars/all.yml. Their 10GbE-tuned /mnt/datasets mount is managed by scripts/setup-nfs-mount.sh
+# (rsize/wsize=1M,noatime over the SFP+ path) so generic fstab lines don't clobber it.
+
 - name: Create mount point directories for NFS shares
   ansible.builtin.file:
     path: "{{ item }}"
@@ -218,13 +285,36 @@
     - "/mnt/datasets"
     - "/mnt/models"
 
-- name: Deploy NFS client fstab entries for Fermi exports
-  ansible.builtin.template:
-    src: templates/nfs-fstab.j2
-    dest: /etc/fstab.d/nfs-lab-mounts.conf
-    owner: root
-    group: wheel
-    mode: '0644'
+- name: Check whether Fermi NAS NFS export is reachable
+  ansible.builtin.command: timeout 3 bash -c 'echo > /dev/tcp/{{ nfs_server_ip }}/2049'
+  register: fermi_nfs_reachable
+  changed_when: false
+  failed_when: false
+
+- name: Warn when Fermi exports are unreachable (NFS fstab entries + mounts deferred)
+  ansible.builtin.debug:
+    msg: "Fermi ({{ nfs_server_ip }}:2049) not reachable — skipping fstab entries and live mounts. Re-run provisioning once the NAS is up."
+  when: fermi_nfs_reachable.rc != 0
+
+# Written directly into /etc/fstab (idempotent, grep-guarded). The previous approach dropped a file
+# under /etc/fstab.d/ which Ubuntu never auto-includes, so those mounts silently did not survive reboots.
+- name: Add NFS client fstab entry for dataset-library export
+  ansible.builtin.lineinfile:
+    path: /etc/fstab
+    line: "{{ nfs_server_ip }}:{{ dataset_library_export_path }}    /mnt/datasets    nfs4    rw,sync,vers=4,_netdev,noexec,nosuid  0  0"
+    regexp: '^\s*{{ nfs_server_ip }}:{{ dataset_library_export_path }}\s+/mnt/datasets\s+'
+  when:
+    - fermi_nfs_reachable.rc == 0
+    - inventory_hostname not in (spark_hosts | default([]))
+
+- name: Add NFS client fstab entry for model-registry export
+  ansible.builtin.lineinfile:
+    path: /etc/fstab
+    line: "{{ nfs_server_ip }}:{{ model_registry_export_path }}     /mnt/models      nfs4    rw,sync,vers=4,_netdev,noexec,nosuid  0  0"
+    regexp: '^\s*{{ nfs_server_ip }}:{{ model_registry_export_path }}\s+/mnt/models\s+'
+  when:
+    - fermi_nfs_reachable.rc == 0
+    - inventory_hostname not in (spark_hosts | default([]))
 
 - name: Mount NFS shares from Fermi NAS
   ansible.builtin.mount:
@@ -234,5 +324,8 @@
     opts: "rw,sync,vers=4,_netdev,noexec,nosuid"
     state: mounted
   loop:
-    - { path: "/mnt/datasets", src: "192.168.0.148:/volume1/dataset-library" }
-    - { path: "/mnt/models", src: "192.168.0.148:/volume1/model-registry" }
+    - { path: "/mnt/datasets", src: "{{ nfs_server_ip }}:/volume1/dataset-library" }
+    - { path: "/mnt/models", src: "{{ nfs_server_ip }}:/volume1/model-registry" }
+  when:
+    - fermi_nfs_reachable.rc == 0
+    - inventory_hostname not in (spark_hosts | default([]))

@@ -26,7 +26,7 @@ labadmin_gid: "{{ hostvars[inventory_hostname].labadmin_gid | default(1000) }}"
 # ALL host groups by the roles/ssh-keys/ role (included in playbook.yml). This gives
 # every node a local fallback login path when SSSD/LDAP or Shannon are unreachable —
 # no separate break-glass user is needed; labadmin handles both LDAP and local keys.
-maintenance_pub_key: "{{ vault_breakglass_public_key }}"  # Pulled from encrypted vars/vault.yml
+maintenance_pub_key: "{{ vault_breakglass_public_key | default('', true) }}"  # Pulled from encrypted vars/vault.yml; empty (and key injection skipped) when secrets are not loaded this run
 
 # --- SSH Connection Key (templated so it resolves to the current user's HOME) --
 # ansible_ssh_private_key_file cannot use $HOME directly in INI inventory values, because

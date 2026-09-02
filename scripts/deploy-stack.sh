@@ -68,10 +68,22 @@ if grep -q '^PORTAINER_EDGE_AGENT_ID=' "$ENV_FILE" 2>/dev/null; then
 fi
 
 cd "$HOSTS_DIR"
-docker-compose -f "$COMPOSE_FILE" up -d
+
+# --- Compose CLI shim ---------------------------------------------------------
+# Prefer the modern `docker compose` v2 plugin; fall back to legacy docker-compose binary.
+if docker compose version >/dev/null 2>&1; then
+    COMPOSE="docker compose"
+elif command -v docker-compose >/dev/null 2>&1; then
+    COMPOSE="docker-compose"
+else
+    echo "Error: neither 'docker compose' (v2 plugin) nor 'docker-compose' is available." >&2
+    exit 1
+fi
+
+$COMPOSE -f "$COMPOSE_FILE" up -d --remove-orphans
 
 echo ""
 echo "✅ Stack deployed for $HOST"
 echo ""
 echo "To view running containers:"
-echo "  docker-compose ps"
+echo "  $COMPOSE ps"

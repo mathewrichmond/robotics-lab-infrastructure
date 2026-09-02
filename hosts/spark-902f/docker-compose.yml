@@ -7,9 +7,16 @@ services:
   # control mode so the dispatcher can call /v2/repository/models/{name}/load
   # atomically without restarting the container. NFS mount points to Fermi NAS
   # (/volume1/model-mgr/weights) where the dispatcher writes Triton layouts.
+  #
+  # DGX Spark (GB10/aarch64): behind compose profile "triton" and NOT started by
+  # default `docker compose up -d` — nvcr.io/nvidia/tritonserver:24.01-py3 has no
+  # linux/arm64 manifest on this host. Enable once an arm64-capable tag is pinned:
+  #   docker compose --profile triton up -d
   # =========================================================================
   triton:
     image: ${TRITON_IMAGE:-nvcr.io/nvidia/tritonserver:24.01-py3}  # Pinned stable tag — override via .env
+    profiles:
+      - "triton"   # opt-in only (see header note) — amd64-only upstream image today
     container_name: spark_triton
     restart: unless-stopped
     runtime: nvidia
@@ -20,10 +27,12 @@ services:
     volumes:
       # NFS mount pointing to NAS Fermi (/volume1/model-mgr/weights) — dispatcher writes here
       - /mnt/nas/model_weights:/models
+    # --model-control-mode=explicit lets fermi's model-dispatcher load models atomically via API calls
+    # (hot-reload through MLflow webhooks) without restarting the container.
     command: >
       tritonserver
       --model-repository=/models
-      --model-control-mode=explicit  # Uses API calls for atomic model loading (hot-reload via webhook)
+      --model-control-mode=explicit
       --allow-http=true
       --allow-grpc=true
       --repository-poll-interval-s=30
@@ -36,12 +45,18 @@ services:
               capabilities: [gpu]
 
   ollama:
+    # NOTE (DGX Spark / GB10): the bare-metal Ollama on this host is v0.32.14 with CUDA v12/v13
+    # libraries and full GPU offload (-ngl 99). Official arm64 Docker tags have historically been
+    # CPU-only — verify GPU parity of whatever tag you pin BEFORE cutting clients over (see SETUP.md
+    # "GPU Parity Check"). OLLAMA_DATA_DIR can point at the existing bare-metal store for a zero-copy
+    # migration instead of re-pulling ~122GB of models into /var/infra-data/ollama.
     image: ${OLLAMA_IMAGE:-ollama/ollama:0.6.7}  # Pinned stable tag — avoid :latest in production
     container_name: spark_ollama
     ports:
       - "11434:11434"
     volumes:
-      - /var/infra-data/ollama:/root/.ollama
+      - ${OLLAMA_DATA_DIR:-/var/infra-data/ollama}:/root/.ollama   # override to reuse the existing bare-metal model store
+    runtime: nvidia          # GPU passthrough (requires registered NVIDIA container runtime — setup.sh preflight ensures it)
     environment:
       - OLLAMA_HOST=0.0.0.0
       - OLLAMA_KEEP_ALIVE=-1

@@ -33,7 +33,8 @@
   failed_when: false
 
 - name: Inject maintenance public key into authorized_keys (if not already present)
-  ansible.builtin.authorized_key:
+  # NOTE: as of ansible-core >= 2.19 this module lives in the ansible.posix collection, no longer builtin.
+  ansible.posix.authorized_key:
     user: "{{ labadmin_user }}"
     state: present
     key: "{{ maintenance_pub_key }}"

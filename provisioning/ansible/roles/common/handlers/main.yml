@@ -15,3 +15,10 @@
     name: vector
     state: restarted
     enabled: true
+
+# Fired only when the NVIDIA container runtime is (re)registered with dockerd —
+# safe to restart here because compute nodes run no user containers at provision time.
+- name: Restart Docker
+  ansible.builtin.systemd:
+    name: docker
+    state: restarted
