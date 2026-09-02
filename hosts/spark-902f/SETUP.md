@@ -50,16 +50,13 @@ The system `ollama` service holds :11434 until stopped — compose cannot publis
 - **Fresh store:** leave default `/var/infra-data/ollama`, pull models again via WebUI/API after cutover.
 
 ### No-vault provisioning behavior (Shannon gateway still recovering)
-Without `.vault_pass.txt` in `provisioning/ansible/`, `setup.sh` points the vault source at an inert file and passes `-e portainer_edge_enabled=false -e ldap_identity_enabled=false`: Portainer Edge Agent deployment, SSSD/Authentik LDAP config are skipped for that run only, and break-glass key injection auto-skips because the key resolves empty without secrets loaded. Everything else (Docker packages, NVIDIA runtime registration, data dirs, WoL) proceeds — re-run once the password file exists to converge those pieces; all tasks are idempotent. Local auth keeps working meanwhile because nsswitch stays files-first.
+The repo ships an inert placeholder at `provisioning/ansible/.vault_pass.txt` (tracked in git — its sentinel line marks it as "no real passphrase yet"). While that sentinel is present, `setup.sh` passes `-e portainer_edge_enabled=false -e ldap_identity_enabled=false`: Portainer Edge Agent deployment and SSSD/Authentik LDAP config are skipped for that run only, and break-glass key injection auto-skips because the key resolves empty without secrets loaded. Everything else (Docker packages, NVIDIA runtime registration, data dirs, WoL) proceeds — set your passphrase locally and re-run to converge those pieces; all tasks are idempotent. Local auth keeps working meanwhile because nsswitch stays files-first.
 
-> **Direct ansible invocations** bypass setup.sh's placeholder logic: ansible-core hard-fails at startup when its configured `vault_password_file` is missing *and* rejects an empty one as "invalid password". For manual runs (e.g. a dry-run), create a non-empty inert source and pass it explicitly:
+> **Setting up / running ansible directly:** replace the sentinel line with a strong passphrase (>= 32 chars), `chmod 600 .vault_pass.txt`, then `git update-index --skip-worktree .vault_pass.txt` so local edits never show in git status or get committed/pull-clobbered. While the placeholder is still there, direct invocations just need the two feature flags:
 > ```bash
 > cd provisioning/ansible
-> NV=$(mktemp); printf 'placeholder\n' > "$NV"; chmod 600 "$NV"
 > ansible-playbook -i inventory.ini playbook.yml --limit spark-902f.local --tags compute \
->   --vault-password-file="$NV" \
 >   -e portainer_edge_enabled=false -e ldap_identity_enabled=false --check
-> rm -f "$NV"
 > ```
 
 ### Expected degraded state during bringup

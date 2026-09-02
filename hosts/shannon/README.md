@@ -70,18 +70,18 @@ cd ~/robotics-lab-infrastructure/hosts/shannon
 
 The `setup.sh` script will:
 1. Verify Ansible is installed and inventory exists (prerequisites)
-2. Prompt for a vault passphrase if `.vault_pass.txt` isn't set up yet
+2. Prompt for a vault passphrase if `.vault_pass.txt` still holds the inert placeholder (whole-file sentinel check)
 3. Open your editor to fill in secrets in `vars/vault.yml` (placeholder detection)
 4. Encrypt the file with Ansible Vault, verify encryption succeeded, then run dry-run + live provisioning
 
 ## Manual Setup Steps
 
-**1. Set vault password:**
+**1. Set vault password (`provisioning/ansible/.vault_pass.txt` ships as an inert tracked placeholder — replace its sentinel line):**
 ```bash
 cd provisioning/ansible
-echo "your-strong-vault-passphrase-here-min-32-chars" > .vault_pass.txt
+nano .vault_pass.txt    # replace REPLACE_WITH_STRONG_VAULT_PASSPHRASE_... with your passphrase (>= 32 chars)
 chmod 600 .vault_pass.txt
-# Excluded from git via root .gitignore (.vault_pass.txt entry)
+git update-index --skip-worktree .vault_pass.txt   # keep local edits out of git status/pulls
 ```
 
 **2. Fill in secrets (plaintext):**
