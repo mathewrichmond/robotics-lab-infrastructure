@@ -249,11 +249,12 @@ All secrets live in `provisioning/ansible/vars/vault.yml`. This file ships with 
    nano vars/vault.yml
    ```
 
-2. Set a vault password (the file `.vault_pass.txt` is referenced by `ansible.cfg`):
+2. Set a vault password — `.vault_pass.txt` ships as an inert placeholder (tracked in git); replace its sentinel line, then hide local edits from git:
    ```bash
-   echo "your-strong-vault-passphrase-here-min-32-chars" > .vault_pass.txt
+   cd provisioning/ansible
+   nano .vault_pass.txt    # replace REPLACE_WITH_STRONG_VAULT_PASSPHRASE_... with your passphrase (>= 32 chars)
    chmod 600 .vault_pass.txt
-   # Ensure it's gitignored — confirmed covered by the '*.env' and secrets/ patterns in root .gitignore
+   git update-index --skip-worktree .vault_pass.txt   # keep the real passphrase out of status/diff/pulls
    ```
 
 3. Encrypt:
@@ -275,7 +276,7 @@ ansible-playbook -i inventory.ini playbook.yml          # auto-decrypts via .vau
 ansible-playbook -i inventory.ini configure-breakglass.yml  # consumes vault_breakglass_public_key
 ```
 
-If you prefer to be prompted each time instead of using a password file, delete `.vault_pass.txt` and pass `--ask-vault-pass`. The `configure-breakglass.yml` playbook now loads `vars/vault.yml` via `vars_files`, so it works standalone.
+Note: while `.vault_pass.txt` still holds its committed placeholder sentinel, playbooks skip loading `vars/vault.yml` (secret-dependent tasks are guarded) — set your passphrase first if a run fails on missing vault variables. If you prefer interactive prompting instead of the password file, pass `--ask-vault-pass`. The `configure-breakglass.yml` playbook loads `vars/vault.yml` via `vars_files`, so it works standalone once a usable key is available.
 
 ### Critical Hardening Measures
 

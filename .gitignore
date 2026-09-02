@@ -16,7 +16,10 @@
 .env
 *.env
 secrets/
-.vault_pass.txt
+# NOTE: provisioning/ansible/.vault_pass.txt is intentionally TRACKED as an inert placeholder template.
+# Set your real passphrase locally (replace the sentinel line), chmod 600, then run:
+#   git update-index --skip-worktree .vault_pass.txt
+# ...so local edits stay out of `git status` and are never committed or clobbered by pulls.
 certs/*.pem
 certs/*.key
 

@@ -97,7 +97,8 @@ log_info "Step 2/4 — Vault password file..."
 
 VAULT_PASS_PLACEHOLDER='REPLACE_WITH_STRONG_VAULT_PASSPHRASE_AT_LEAST_32_CHARACTERS_LONG'
 
-if [[ -f .vault_pass.txt ]] && ! head -n1 .vault_pass.txt | grep -q "$VAULT_PASS_PLACEHOLDER"; then
+# Whole-file check (not just line 1) so multi-line templates with leading comments are detected correctly.
+if [[ -f .vault_pass.txt ]] && ! grep -qF "$VAULT_PASS_PLACEHOLDER" .vault_pass.txt; then
     log_ok ".vault_pass.txt already configured — skipping."
 else
     echo ""
@@ -118,6 +119,7 @@ else
     for i in "${!TEMP_FILES[@]}"; do [[ "${TEMP_FILES[$i]}" == "$tmp_pass" ]] && unset 'TEMP_FILES[i]' && break; done
 
     log_ok ".vault_pass.txt created (mode 600)."
+    log_info "Tip: run 'git update-index --skip-worktree ${ANSIBLE_DIR}/.vault_pass.txt' to keep this local secret out of git status/pulls."
 fi
 
 # --- Step 3: Edit secrets in vars/vault.yml -----------------------------------

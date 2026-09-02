@@ -206,27 +206,29 @@ log_info "Step 5/5 — Provisioning and deploying..."
 
 cd "$ANSIBLE_DIR"
 EXTRA_VARS=()
-VAULT_ARGS=(--vault-password-file=.vault_pass.txt)
-if [[ ! -f ".vault_pass.txt" ]]; then
-    log_warn "No .vault_pass.txt found in ${ANSIBLE_DIR} (Shannon gateway / vault access still being recovered)."
-    log_warn "Secret-dependent tasks will be SKIPPED this run and converge on a later re-run once the password file exists:"
+# The repo ships an inert placeholder at .vault_pass.txt (tracked in git; operators replace its sentinel line with a real
+# passphrase locally + `git update-index --skip-worktree`). A file still containing that sentinel means "no usable vault yet".
+VAULT_SENTINEL='REPLACE_WITH_STRONG_VAULT_PASSPHRASE_AT_LEAST_32_CHARACTERS_LONG'
+if [[ ! -s ".vault_pass.txt" ]]; then
+    log_warn ".vault_pass.txt missing/empty — recreating the committed placeholder so ansible startup validation passes."
+    printf '%s\n' "# Inert Ansible Vault password placeholder — replace with a strong passphrase (>= 32 chars), chmod 600, then:" \
+        "#   git update-index --skip-worktree .vault_pass.txt" "$VAULT_SENTINEL" > .vault_pass.txt
+    chmod 600 .vault_pass.txt
+fi
+if grep -qF "$VAULT_SENTINEL" .vault_pass.txt; then
+    log_warn "No real vault passphrase configured yet (.vault_pass.txt still holds the inert placeholder)."
+    log_warn "Secret-dependent tasks will be SKIPPED this run and converge on a later re-run once you set your passphrase:"
     echo "   • Portainer Edge Agent deployment        (-e portainer_edge_enabled=false)"
     echo "   • SSSD/Authentik LDAP identity config    (-e ldap_identity_enabled=false)"
     echo "   • break-glass maintenance key injection  (auto-skipped — key resolves empty without secrets loaded)"
     EXTRA_VARS=(-e portainer_edge_enabled=false -e ldap_identity_enabled=false)
-    # ansible-core hard-fails at startup when its configured vault_password_file is missing (and rejects an
-    # EMPTY file as "invalid password"), so give it a non-empty inert placeholder for this run; nothing above
-    # actually attempts decryption because every secret reference in the compute path is guarded/defaulted.
-    NOVAULT_PASSFILE="$(mktemp)" && printf 'placeholder — no vault secrets loaded for this bringup run\n' > "$NOVAULT_PASSFILE" \
-        && chmod 600 "$NOVAULT_PASSFILE" && TEMP_FILES+=("$NOVAULT_PASSFILE")
-    VAULT_ARGS=(--vault-password-file="$NOVAULT_PASSFILE")
 else
-    log_ok "Vault password file present — full provisioning enabled."
+    log_ok "Vault passphrase configured — full provisioning enabled."
 fi
 
 if [[ "$RUN_ANSIBLE" == true ]]; then
     if confirm "Run Ansible compute provisioning now?"; then
-        ansible-playbook -i inventory.ini playbook.yml --limit compute --tags compute "${VAULT_ARGS[@]}" "${EXTRA_VARS[@]}"
+        ansible-playbook -i inventory.ini playbook.yml --limit compute --tags compute "${EXTRA_VARS[@]}"
         log_ok "Compute node provisioned (Docker, NVIDIA runtime registration, data dirs)."
     fi
 else
