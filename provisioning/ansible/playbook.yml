@@ -1,10 +1,24 @@
 ---
 # Main orchestration playbook — provisions all host groups in the lab.
+#
+# Vault handling: vars/vault.yml is loaded CONDITIONALLY (not via play-level vars_files) so a run can
+# proceed even when .vault_pass.txt is unavailable — e.g. while Shannon's gateway/vault access is still
+# being recovered. Secret-dependent tasks are individually guarded (see roles/common/tasks/main.yml);
+# re-running once vault access exists converges them. All task sets are idempotent.
+
 - name: Provision Gateway Node (ssh-keys + gateway stack)
   hosts: gateway
   become: true
-  vars_files:
-    - vars/vault.yml
+  tasks:
+    - name: Check whether an Ansible Vault password file is available on this machine
+      ansible.builtin.stat:
+        path: "{{ playbook_dir }}/.vault_pass.txt"
+      register: vault_password_file_present
+
+    - name: Load encrypted lab secrets (vars/vault.yml) when a usable password exists
+      ansible.builtin.include_vars: "{{ playbook_dir }}/vars/vault.yml"
+      when: vault_password_file_present.stat.exists | default(false)
+
   roles:
     - role: ssh-keys
       tags: [ssh-keys]
@@ -14,8 +28,16 @@
 - name: Provision Compute Nodes (ssh-keys + compute stack)
   hosts: compute
   become: true
-  vars_files:
-    - vars/vault.yml
+  tasks:
+    - name: Check whether an Ansible Vault password file is available on this machine
+      ansible.builtin.stat:
+        path: "{{ playbook_dir }}/.vault_pass.txt"
+      register: vault_password_file_present
+
+    - name: Load encrypted lab secrets (vars/vault.yml) when a usable password exists
+      ansible.builtin.include_vars: "{{ playbook_dir }}/vars/vault.yml"
+      when: vault_password_file_present.stat.exists | default(false)
+
   roles:
     - role: ssh-keys
       tags: [ssh-keys]
@@ -25,8 +47,16 @@
 - name: Provision Storage Node (ssh-keys + storage stack)
   hosts: storage
   become: true
-  vars_files:
-    - vars/vault.yml
+  tasks:
+    - name: Check whether an Ansible Vault password file is available on this machine
+      ansible.builtin.stat:
+        path: "{{ playbook_dir }}/.vault_pass.txt"
+      register: vault_password_file_present
+
+    - name: Load encrypted lab secrets (vars/vault.yml) when a usable password exists
+      ansible.builtin.include_vars: "{{ playbook_dir }}/vars/vault.yml"
+      when: vault_password_file_present.stat.exists | default(false)
+
   roles:
     - role: ssh-keys
       tags: [ssh-keys]

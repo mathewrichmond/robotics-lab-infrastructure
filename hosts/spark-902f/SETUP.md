@@ -8,9 +8,9 @@ This guide covers the complete first-time provisioning of **Spark** (`spark-902f
 |---|---|
 | **Hostname** | `spark-902f.local` (`spark-902f`) |
 | **IP Address** | `192.168.0.163` (2.5GbE control) / `192.168.0.165` (SFP/10GbE data) |
-| **OS** | Ubuntu Server LTS |
+| **OS** | Ubuntu Server 24.04 LTS (noble), aarch64/ARM64 |
 | **UID/GID** | `labadmin` = 1001:1001 |
-| **GPU** | NVIDIA GPU with toolkit support (`install_nvidia_toolkit=true` in inventory.ini) |
+| **GPU** | NVIDIA GB10 (Blackwell unified memory) — DGX Spark; toolkit preinstalled (`install_nvidia_toolkit=true` in inventory.ini) |
 
 ## Connection Model — Run Setup ON the Target Host
 
@@ -19,6 +19,52 @@ This guide covers the complete first-time provisioning of **Spark** (`spark-902f
 > `ansible_connection=local`, so no SSH daemon is required for initial provisioning. After
 > setup completes, remote management happens via Docker APIs and Portainer Edge agents over the
 > network — you do not need to SSH in again unless troubleshooting at the OS level.
+
+## DGX Spark (GB10 / aarch64) Compatibility Notes
+
+This node is an ARM64 machine — several stack components need special handling that the repo already encodes, but which you should understand before bringup:
+
+### Triton is opt-in on this host (`profiles`)
+The upstream `nvcr.io/nvidia/tritonserver` image has **no linux/arm64 manifest**, so the `triton` service sits behind compose profile `"triton"` and is NOT started by default `docker compose up -d`. Enable it explicitly once an arm64-capable tag is pinned in `.env`:
+```bash
+docker compose --profile triton up -d
+```
+
+### GPU Parity Check (do this BEFORE cutting clients over to containerized Ollama)
+Bare-metal Ollama here runs v0.32.14 with CUDA v12/v13 libraries (`/usr/local/lib/ollama/cuda_v*`) and full GB10 offload. Official arm64 Docker tags have historically been CPU-only — verify whatever tag you pin:
+```bash
+# 1) Does the image bundle CUDA libs at all?
+docker run --rm <OLLAMA_IMAGE> ls /usr/lib/ollama | grep -i cuda || echo "CPU-ONLY RISK"
+
+# 2) End-to-end GPU passthrough (requires registered nvidia runtime):
+docker run --rm --gpus all <OLLAMA_IMAGE> ollama version
+
+# 3) After up: confirm models actually load on GPU, not just that the API answers:
+curl http://localhost:11434/api/ps        # processor_usage should show gpu for loaded models
+```
+`setup.sh` runs checks 1–2 automatically before it will stop the bare-metal service.
+
+### Bare-metal → container Ollama cutover (port 11434 conflict)
+The system `ollama` service holds :11434 until stopped — compose cannot publish over a live listener. Two migration options once parity is verified:
+- **Zero-copy:** set `OLLAMA_DATA_DIR=/usr/share/ollama/.ollama` in `.env` so the container serves the exact existing model store (~122GB, no re-pull), then `sudo systemctl stop ollama && sudo systemctl disable ollama`.
+- **Fresh store:** leave default `/var/infra-data/ollama`, pull models again via WebUI/API after cutover.
+
+### No-vault provisioning behavior (Shannon gateway still recovering)
+Without `.vault_pass.txt` in `provisioning/ansible/`, `setup.sh` points the vault source at an inert file and passes `-e portainer_edge_enabled=false -e ldap_identity_enabled=false`: Portainer Edge Agent deployment, SSSD/Authentik LDAP config are skipped for that run only, and break-glass key injection auto-skips because the key resolves empty without secrets loaded. Everything else (Docker packages, NVIDIA runtime registration, data dirs, WoL) proceeds — re-run once the password file exists to converge those pieces; all tasks are idempotent. Local auth keeps working meanwhile because nsswitch stays files-first.
+
+> **Direct ansible invocations** bypass setup.sh's placeholder logic: ansible-core hard-fails at startup when its configured `vault_password_file` is missing *and* rejects an empty one as "invalid password". For manual runs (e.g. a dry-run), create a non-empty inert source and pass it explicitly:
+> ```bash
+> cd provisioning/ansible
+> NV=$(mktemp); printf 'placeholder\n' > "$NV"; chmod 600 "$NV"
+> ansible-playbook -i inventory.ini playbook.yml --limit spark-902f.local --tags compute \
+>   --vault-password-file="$NV" \
+>   -e portainer_edge_enabled=false -e ldap_identity_enabled=false --check
+> rm -f "$NV"
+> ```
+
+### Expected degraded state during bringup
+- **Fermi (.148)** up → NFS/MinIO reachable: `/mnt/datasets` mount + vector shipper sink work (`scripts/setup-nfs-mount.sh`).
+- **Shannon (.15)** down until gateway recovery → SSSD LDAP lookups fail over to local accounts; Portainer edge agent cannot register (skipped per above). Both self-heal on re-provisioning — no manual cleanup needed.
 
 ## Services Deployed via Docker Compose
 
@@ -43,7 +89,8 @@ Spark uses two secret sources:
 | Variable | Description | Default / Placeholder |
 |---|---|---|
 | `PGID` | Group ID for container processes (Spark labadmin) | 1001 |
-| `OLLAMA_IMAGE` | Ollama image tag override | ollama/ollama:0.6.7 |
+| `OLLAMA_IMAGE` | Ollama image tag override ⚠ verify GPU parity on this GB10 host first (see Compatibility Notes) | ollama/ollama:0.6.7 |
+| `OLLAMA_DATA_DIR` | Container model-store path; set `/usr/share/ollama/.ollama` for zero-copy migration from bare-metal | *(empty = default /var/infra-data/ollama)* |
 | `OPEN_WEBUI_IMAGE` | Open Web UI image tag override | ghcr.io/open-webui/open-webui:v1.7.9 |
 | `NETDATA_IMAGE` | Netdata image tag override | netdata/netdata:v2.0.3 |
 | `OPENHANDS_IMAGE` | OpenHands image tag override | ghcr.io/all-hands-ai/openhands:v0.21.3 |
@@ -184,7 +231,7 @@ See [`hosts/dev/SETUP.md`](../../hosts/dev/SETUP.md) for full details including 
 
 | Check | Command / Action | Expected Result |
 |---|---|---|
-| Containers running | `docker ps \| grep spark_` | All 4 containers listed (ollama, webui, openhands, netdata) |
+| Containers running | `docker ps \| grep spark_` | Default set listed (ollama, webui, openhands, netdata, vector_shipper; triton only with `--profile triton`) |
 | Ollama API responding | `curl http://localhost:11434/api/ps` | JSON with model list returned |
 | Open Web UI accessible | Open http://spark-902f.local:3000 in browser | Login page or chat interface loads |
 | Netdata monitoring | Open http://spark-902f.local:19999 in browser | System metrics dashboard renders |
@@ -205,9 +252,13 @@ docker compose down && docker compose up -d
 ```
 
 ### Ollama not using GPU
-- Verify NVIDIA toolkit is installed on Spark host: `nvidia-smi` should show your GPU.
+- Verify NVIDIA toolkit is installed on Spark host: `nvidia-smi` should show your GB10.
+- **Check the runtime is registered with Docker** (separate from installing the toolkit!):
+  `docker info --format '{{json .Runtimes}}'` must contain `"nvidia"`. If missing:
+  `sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker`
 - Check that the Ansible inventory has `install_nvidia_toolkit=true` for spark-902f.local.
-- Ensure Docker Compose runs with `--gpus all`: add to compose service or run `docker compose --compatibility up -d`.
+- The compose service already sets `runtime: nvidia`; if you run ad-hoc, use `docker run --gpus all ...`.
+- **arm64 caveat:** confirm your pinned image actually bundles CUDA libs — see "GPU Parity Check" above; a CPU-only arm64 build will silently fall back to CPU even with passthrough configured.
 
 ### NFS mount fails from Fermi
 - Confirm Fermi's NFS server is running: `showmount -e fermi.local` (from Spark)
