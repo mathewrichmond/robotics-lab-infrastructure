@@ -217,9 +217,9 @@ The Portainer edge agent needs a registration key from the Portainer UI, which o
 
 ### Colima fails to start
 - Ensure Homebrew is installed at `/opt/homebrew/bin/brew` on Shannon
-- Check available RAM — the playbook allocates 4GB; ensure Shannon has enough headroom
-- Run `colima status` on the host for diagnostics
-- If stuck, delete and recreate: `colima delete && colima start --cpu 2 --memory 4`
+- Check available RAM — the VM now requests **20 GB** (~two-thirds of Shannon's 32 GiB); confirm macOS still keeps ~a third free
+- Run `colima list` to confirm CPUS/MEMORY match `group_vars/gateway.yml` (`colima_cpus=4`, `colima_memory=20`)
+- If stuck, delete and recreate: `colima delete && colima start --cpu 4 --memory 20`
 
 ### Docker socket not found after timeout
 - The playbook waits up to 60 seconds for `~/.colima/default/docker.sock`

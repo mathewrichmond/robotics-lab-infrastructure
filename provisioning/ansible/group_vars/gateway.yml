@@ -11,9 +11,13 @@ gateway_data_dir: "/var/gateway-data"
 gateway_stack_dir: "/Users/labadmin/gateway-stack"
 
 # --- Colima Resource Limits --------------------------------------------------
-# Prevents OOM kills on the gateway's 4GB memory footprint by capping CPU/Memory.
-colima_cpus: 2
-colima_memory: 4  # Gigabytes allocated to the Colima VM
+# Shannon is hardware-complete at 32 GiB host RAM (upgraded from 8 GiB). The
+# gateway stack (~13 containers incl. authentik server+worker, postgres, redis,
+# prometheus) was repeatedly OOM-killing services when capped low; now that the
+# box has real headroom we give the VM ALL its cores and ~two-thirds of system
+# RAM so nothing in the stack gets starved under peak load while macOS stays responsive.
+colima_cpus: 4   # all physical/logical cores of the i3-8100B Mac mini (hardware max — no more exists to allocate)
+colima_memory: 20  # Gigabytes allocated to the Colima VM (leaves ~12 GiB for headless macOS)
 
 # --- Docker Memory Constraints -----------------------------------------------
 prometheus_memory_limit: "512m"

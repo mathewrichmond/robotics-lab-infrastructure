@@ -25,10 +25,11 @@
     <array>
         <string>/usr/local/bin/colima</string>
         <string>start</string>
+        <!-- Shannon is hardware-complete at 32 GiB host RAM; give the VM ALL cores + ~two-thirds of system RAM for peak-load headroom (leaves ~12 GiB to macOS). Was an interim 8GB-era cap. -->
         <string>--cpu</string>
-        <string>2</string>
-        <string>--memory</string>
         <string>4</string>
+        <string>--memory</string>
+        <string>20</string>
         <!-- Bridged networking for direct LAN reachability at shannon.local (192.168.0.15) and Wake-on-LAN broadcast support -->
         <string>--network-mode</string>
         <string>bridged</string>

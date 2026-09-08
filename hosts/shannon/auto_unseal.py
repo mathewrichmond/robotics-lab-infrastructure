@@ -14,19 +14,40 @@ import json
 import sys
 import time
 import urllib.request
+from urllib.error import HTTPError
 
 VAULT_ADDR = "http://localhost:8200"
 KEYS_FILE = "/var/gateway-data/vault-unseal-keys.json"
 
 
+def _parse(body):
+    try:
+        return json.loads(body) if body else {}
+    except ValueError:
+        return {}
+
+
 def get_health():
-    return json.loads(urllib.request.urlopen(VAULT_ADDR + "/v1/sys/health", timeout=5).read())
+    """Return /v1/sys/health JSON. Vault answers with a NON-2xx status code
+    (e.g. HTTP 503) while SEALED but still includes the state in the response
+    body — so we must read that error body instead of raising. Raising here is
+    what previously made a freshly-sealed vault look 'unreachable' and caused
+    unsealing to be skipped entirely after every reboot."""
+    try:
+        with urllib.request.urlopen(VAULT_ADDR + "/v1/sys/health", timeout=5) as resp:
+            return _parse(resp.read())
+    except HTTPError as exc:  # server responded non-2xx -> parse its body
+        return _parse(exc.read())
 
 
 try:
     health = get_health()
-except Exception as exc:  # connection refused, timeout, etc.
+except Exception as exc:  # connection refused / DNS / timeout -> genuinely not up yet
     print(f"vault not reachable yet: {exc}")
+    sys.exit(2)
+
+if not health:
+    print("vault not reachable yet (empty health response)")
     sys.exit(2)
 
 if not health.get("sealed"):

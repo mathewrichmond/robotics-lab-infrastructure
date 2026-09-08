@@ -283,7 +283,7 @@ Note: while `.vault_pass.txt` still holds its committed placeholder sentinel, pl
 See the **Security Hardening** section above for:
 - Boot-loop deadlock prevention with SSSD fallback
 - Colima bridged network configuration for WoL broadcasts
-- Prometheus memory constraints for 4GB systems
+- Per-service memory limits to keep the gateway within its Colima VM RAM budget
 - Btrfs CoW disable validation procedures
 
 ---
@@ -336,13 +336,13 @@ colima status
 
 This bypasses the NAT layer, allowing containers to broadcast raw Layer 2 packets across your management VLAN.
 
-### Shannon Memory Resource Constraints (4GB Limit)
-Shannon has only 4GB RAM in Colima. To prevent OOM kills:
+### Shannon Memory Sizing (Colima VM allocation)
+Shannon is hardware-complete at **32 GiB** host RAM; the Colima VM running the gateway stack is allocated **4 CPUs / 20 GB** (~two-thirds; `colima_cpus`/`colima_memory` in `group_vars/gateway.yml`, mirrored by `/Library/LaunchDaemons/com.shannon.gateway-colima.plist`). This leaves ~a third of system RAM to macOS while giving all ~13 containers peak-load headroom so nothing OOM-kills — the previous low cap caused repeated exit-137 crashes.
 
-The `docker-compose.yml` includes explicit memory limits:
+The `docker-compose.yml` still carries explicit per-service limits where useful:
 - Prometheus: `512M` (prevents unbounded metrics growth)
 
-All other services are configured with minimal footprints to stay within the 4GB ceiling.
+All other services are sized to stay comfortably within the VM's allocation.
 
 ### Btrfs No-CoW Directory Requirement
 The `chattr +C` command only applies to **empty** directories. To ensure proper application:
