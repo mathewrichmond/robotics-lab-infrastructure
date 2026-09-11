@@ -73,7 +73,7 @@ services:
 
   # --- CENTRALIZED CLUSTER CONTROLLER ---
   portainer:
-    image: portainer/portainer-ce:2.39.5
+    image: portainer/portainer-ce:2.45.0
     container_name: portainer
     restart: always
     ports:
@@ -194,6 +194,15 @@ services:
     container_name: upsnap
     network_mode: host # Broadcasts WoL magic packets on the local VLAN
     restart: unless-stopped
+    # Durable guard against PID/thread exhaustion leaking into the shared Colima VM.
+    # Observed re-leak (up to ~159k PIDs) starved Postgres fork slots ("could not fork … Resource temporarily unavailable").
+    # Hard-cap this container's process+thread count so a leak can't take down other services.
+    ulimits:
+      nproc: 4096
+    deploy:
+      resources:
+        limits:
+          pids: 4096
     volumes:
       - /var/gateway-data/upsnap:/app/pb_data
       # Break-glass private key (ro) — lets shutdown_cmd run `ssh -i /keys/maint ...` to power off nodes.
