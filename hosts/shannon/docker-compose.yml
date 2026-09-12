@@ -1,5 +1,24 @@
 services:
   # --- REVERSE PROXY LAYER (NGINX PROXY MANAGER) ---
+  gateway_npm_db:
+    image: mariadb:10.11
+    container_name: gateway_npm_db
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${NPM_DB_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${NPM_DB_NAME:-npm}
+      MYSQL_USER: ${NPM_DB_USER:-npm_user}
+      MYSQL_PASSWORD: ${NPM_DB_PASSWORD}
+    volumes:
+      - npm_db_data:/var/lib/mysql   # Named volume — local to Shannon, no longer depends on Fermi NAS availability
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      start_period: 30s
+      interval: 15s
+      timeout: 5s
+    networks:
+      - lab_network
+
   gateway_proxy:
     image: jc21/nginx-proxy-manager:2.15.1
     container_name: gateway_proxy
@@ -12,15 +31,20 @@ services:
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
       - TZ=America/Los_Angeles
-      - DB_MYSQL_HOST=192.168.0.148
+      # NOTE: NPM's code (lib/config.js) reads DB_MYSQL_NAME, NOT DB_MYSQL_DATABASE — the old
+      # _DATABASE var was silently ignored and forced a fallback to local SQLite. Fixed 2026-09-12.
+      - DB_MYSQL_HOST=gateway_npm_db
       - DB_MYSQL_PORT=3306
-      - DB_MYSQL_DATABASE=${NPM_DB_NAME:-npm}
+      - DB_MYSQL_NAME=${NPM_DB_NAME:-npm}
       - DB_MYSQL_USER=${NPM_DB_USER:-npm_user}
       - DB_MYSQL_PASSWORD=${NPM_DB_PASSWORD}
     volumes:
       - /var/gateway-data/nginx/config:/etc/nginx/proxy_manager
       - /var/gateway-data/nginx/data:/data
       - /var/gateway-data/nginx/letsencrypt:/etc/letsencrypt
+    depends_on:
+      gateway_npm_db:
+        condition: service_healthy
     networks:
       - lab_network
 
@@ -259,6 +283,7 @@ volumes:
   # Named volumes managed by Docker internally — avoids Colima SSHFS permission issues
   portainer_data:    # Portainer database (was bind-mounted to /var/gateway-data/portainer/data)
   portainer_edge_data:  # Portainer Edge Agent state (was bind-mounted to /var/gateway-data/portainer/edge-agent)
+  npm_db_data:       # Nginx Proxy Manager MariaDB — local to Shannon, moved off Fermi NAS 2026-09-12 so gateway doesn't depend on storage node availability
   prometheus_data:
 
 networks:
