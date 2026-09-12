@@ -147,7 +147,7 @@ services:
       - lab_network
 
   authentik_server:
-    image: ghcr.io/goauthentik/server:2026.5.3
+    image: ghcr.io/goauthentik/server:2026.8.2   # upgraded from 2026.5.3 on 2026-09-12 (DB backup at ~/authentik-pg-pre-2026.8.2-*.sql; no downgrade path)
     container_name: authentik_server
     restart: unless-stopped
     command: server
@@ -173,7 +173,7 @@ services:
       - lab_network
 
   authentik_worker:
-    image: ghcr.io/goauthentik/server:2026.5.3
+    image: ghcr.io/goauthentik/server:2026.8.2   # must match authentik_server version (outposts + server stay in lockstep)
     container_name: authentik_worker
     restart: unless-stopped
     command: worker
@@ -197,7 +197,7 @@ services:
       - lab_network
 
   ldap_outpost:
-    image: ghcr.io/goauthentik/ldap:2026.5.3
+    image: ghcr.io/goauthentik/ldap:2026.8.2   # must match authentik server version exactly (docs requirement)
     container_name: ldap_outpost
     restart: unless-stopped
     ports:
