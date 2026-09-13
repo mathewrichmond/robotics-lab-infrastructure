@@ -12,7 +12,7 @@
       - { path: "/var/gateway-data/nginx/database", mode: "0700" }
       - { path: "/var/gateway-data/authentik/media", mode: "0755" }
       - { path: "/var/gateway-data/authentik/postgres", mode: "0700" }
-      - { path: "/var/gateway-data/upsnap", mode: "0750" }
+      # NOTE (2026-09-13): /var/gateway-data/upsnap is NO LONGER created here — upsnap's data now lives in the named Docker volume `gateway-stack_upsnap_data` (see hosts/shannon/docker-compose.yml). The old bind-path copy was a desynced orphan, renamed aside as a backup inside the Colima VM; do not re-add this line.
       - { path: "/var/gateway-data/prometheus", mode: "0755" }
 
     fermi_directories:

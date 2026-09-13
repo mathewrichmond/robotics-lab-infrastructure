@@ -68,7 +68,7 @@ Standard Permissions User: labadmin (UID 504 / GID 20 based on your operational 
 | `/var/gateway-data/nginx/database` | gateway_npm_db | Local MySQL Instance (Moved off Fermi) | 0700 | mysqldump hot-backup export tool |
 | `/var/gateway-data/authentik/media` | authentik_server | Profile Assets & Branding Data | 0755 | Standard block file backup |
 | `/var/gateway-data/authentik/postgres` | authentik_db | Local PostgreSQL Engine (Moved off Fermi) | 0700 | pg_dump automation routine |
-| `/var/gateway-data/upsnap` | upsnap | Power tracking databases & WoL maps | 0750 | Copy internal database flat file |
+| *(named Docker volume `gateway-stack_upsnap_data`, not a bind path)* | upsnap | Power tracking databases & WoL maps | n/a (Docker-managed) | Copy internal database flat file out of the named volume (`docker run --rm -v gateway-stack_upsnap_data:/d ...`) — see `docs/upssnap-power-monitoring.md` for details on why this is no longer a plain filesystem path |
 | `/var/gateway-data/prometheus` | core_prometheus | Time-series system monitoring logs | 0755 | Ephemeral data (Exclude from primary backups) |
 
 #### Fermi (Storage Hub — Asustor NAS)
