@@ -228,11 +228,7 @@ services:
         limits:
           pids: 4096
     volumes:
-      - /var/gateway-data/upsnap:/app/pb_data
-      # Break-glass private key (ro) — lets shutdown_cmd run `ssh -i /keys/maint ...` to power off nodes.
-      # Colima mounts $HOME, so this path is visible from inside the VM (verified). If the app user
-      # cannot read it (root-owned 0600), copy it into /var/gateway-data/upsnap-keys and point shutdown_cmd there instead.
-      - /Users/labadmin/.ssh/labadmin-maintenance:/keys/maint:ro
+      - upsnap_data:/app/pb_data  # Named volume — bind mount to /var/gateway-data was desynced on Colima SSHFS (host dir stayed empty, data only visible inside VM); reconciled to single canonical store 2026-09-13
     environment:
       - TZ=America/Los_Angeles
 
@@ -285,6 +281,7 @@ volumes:
   portainer_edge_data:  # Portainer Edge Agent state (was bind-mounted to /var/gateway-data/portainer/edge-agent)
   npm_db_data:       # Nginx Proxy Manager MariaDB — local to Shannon, moved off Fermi NAS 2026-09-12 so gateway doesn't depend on storage node availability
   prometheus_data:
+  upsnap_data:       # Upsnap/PocketBase data dir (was bind-mounted to /var/gateway-data/upsnap; seeded from live container backup on 2026-08-29, reconciled single-store 2026-09-13)
 
 networks:
   lab_network:

@@ -16,11 +16,14 @@
 set -euo pipefail
 
 DOCKER_HOST="${DOCKER_HOST:-unix://$HOME/.colima/default/docker.sock}"
-# Live data dir = the bind mount in hosts/shannon/docker-compose.yml (/var/gateway-data/upsnap,
-# VM-local path — resolves inside Colima). The old named volume gateway-stack_upsnap_data is a
-# legacy artifact of the abandoned "gateway-stack" project; do NOT target it (its records were
-# migrated into this store on 2026-08-30 via sqlite .backup).
-DB_VOL="/var/gateway-data/upsnap"             # holds /app/pb_data → data.db
+# Live store = the NAMED VOLUME `gateway-stack_upsnap_data` — confirmed via
+# `docker inspect upsnap --format '{{json .Mounts}}'`: Type=volume, Destination=/app/pb_data.
+# The bind path /var/gateway-data/upsnap (Colima-VM-local) was a desynced SECOND copy that had
+# diverged from this one; it was reconciled into this single canonical store on 2026-09-13 and its
+# orphan file renamed aside as data.db.pre-merge-backup.<ts> under that directory. Do NOT target
+# the bind path here anymore. Note: mounting with :ro breaks SQLite ATTACH on Colima/VirtioFS —
+# use rw mode for any multi-database query work.
+DB_VOL="gateway-stack_upsnap_data"            # named volume holding /app/pb_data → data.db (what docker actually mounts)
 DRY=false; [[ "${1:-}" == "--dry-run" ]] && DRY=true
 
 sql_exec() { local stmt="$1"; docker run --rm -v "$DB_VOL":/d alpine sh -c "for i in 1 2 3 4 5; do if command -v sqlite3 >/dev/null 2>&1; then break; fi; apk add --no-cache sqlite >/dev/null 2>&1 || sleep 2; done; if ! command -v sqlite3 >/dev/null 2>&1; then exit 9; fi; sqlite3 /d/data.db \"$stmt\""; }
