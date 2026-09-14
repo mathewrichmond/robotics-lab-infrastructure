@@ -71,4 +71,21 @@ else
                        || log "ERROR: auto-unseal failed (exit $rc) — unseal manually, keys at $KEYS_FILE"
 fi
 
+# --- Step 4: HomeKit mDNS publisher (_hap._tcp relay for LAN discovery) -------
+# The homebridge container's ciao advertiser only joins Docker bridge multicast;
+# this host-side process advertises both HAP bridges on the real LAN interface so
+# Apple Home can find them. Idempotent: skips if already running. Requires the
+# zeroconf venv created by Ansible (roles/gateway). See homebridge-mdns-publisher.py.
+MDNS_VENV_PY="$LABADMIN_HOME/Library/Python/homebridge-mdns-venv/bin/python3"
+if [[ -x "$MDNS_VENV_PY" && -f "$STACK_DIR/homebridge-mdns-publisher.py" ]]; then
+    if pgrep -f "homebridge-mdns-publisher.py" >/dev/null 2>&1; then
+        log "mDNS publisher already running — skipping."
+    else
+        nohup "$MDNS_VENV_PY" "$STACK_DIR/homebridge-mdns-publisher.py" >>"$LOG_FILE" 2>&1 &
+        log "HomeKit mDNS publisher started (pid $!)."
+    fi
+else
+    log "WARN: HomeKit mDNS publisher skipped ($MDNS_VENV_PY or script missing). Run the gateway Ansible role to set up the venv."
+fi
+
 log "=== boot-bringup finished ==="

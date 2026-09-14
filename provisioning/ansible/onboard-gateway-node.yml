@@ -98,6 +98,38 @@
       loop:
         - { name: "boot-bringup.sh", mode: '0755' }
         - { name: "auto_unseal.py",  mode: '0644' }
+        # HomeKit mDNS publisher — step 4 of boot-bringup.sh advertises the two HAP
+        # bridges on _hap._tcp.local. from the host LAN interface (the container's
+        # ciao advertiser only reaches Docker bridge multicast, so Apple Home can't
+        # find them otherwise). Needs the zeroconf venv created just below.
+        - { name: "homebridge-mdns-publisher.py", mode: '0644' }
+
+    # --- HomeKit mDNS publisher runtime --------------------------------------
+    # Dedicated venv with `zeroconf` for homebridge-mdns-publisher.py; kept out of
+    # system Python to avoid PEP 668 conflicts. boot-bringup.sh step 4 launches it
+    # headless at every boot via nohup (idempotent — skips if already running).
+    # Runs as labadmin so the venv ends up owned by that user, and only creates /
+    # installs when missing or stale so re-runs are cheap no-ops.
+    - name: Ensure HomeKit mDNS publisher virtualenv exists
+      tags: [autostart]
+      ansible.builtin.shell: |
+        set -o pipefail
+        # labadmin_home_dir comes from group_vars/all.yml (vars_files above) and is /Users/labadmin on macOS.
+        VENV_DIR="{{ labadmin_home_dir }}/Library/Python/homebridge-mdns-venv"
+        if [[ ! -x "$VENV_DIR/bin/python3" ]]; then
+          python3 -m venv "$VENV_DIR"
+        fi
+
+    - name: Install zeroconf into the HomeKit mDNS publisher virtualenv
+      tags: [autostart]
+      ansible.builtin.shell: |
+        set -o pipefail
+        # labadmin_home_dir comes from group_vars/all.yml (vars_files above) and is /Users/labadmin on macOS.
+        VENV_BIN="{{ labadmin_home_dir }}/Library/Python/homebridge-mdns-venv/bin"
+        # Pin to the major version verified working with Apple Home pairing; a full
+        # re-install is only triggered if `import zeroconf` fails, so re-runs are no-ops.
+        "$VENV_BIN/python3" -c "import zeroconf" >/dev/null 2>&1 || \
+          "$VENV_BIN/pip" install --upgrade pip 'zeroconf>=0.151,<0.152'
 
     - name: Remove stale per-user Colima LaunchAgents (superseded by system daemons)
       tags: [autostart]
