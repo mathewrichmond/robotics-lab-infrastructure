@@ -247,8 +247,10 @@ if confirm "Deploy Docker Compose stack now?"; then
     # candidate image FIRST so we never take down a working inference engine for nothing.
     if systemctl is-active --quiet ollama 2>/dev/null; then
         log_warn "Bare-metal 'ollama' service is ACTIVE — it holds port 11434 and will block the container."
+        # GB10/aarch64 requirement (verified 2026-09-14): do NOT default to 0.6.x — it detects the GPU
+        # but fails at model-load time; use >= 0.34.0. See SETUP.md "Ollama image pin".
         local_ollama_img="$(grep -E '^OLLAMA_IMAGE=' .env | head -n1 | cut -d= -f2- || true)"
-        [[ -n "$local_ollama_img" ]] || local_ollama_img="ollama/ollama:0.6.7"
+        [[ -n "$local_ollama_img" ]] || local_ollama_img="ollama/ollama:0.34.0"
         echo ""
         log_info "GPU parity smoke test (pulls ${local_ollama_img} if needed):"
         $DOCKER pull "$local_ollama_img" >/dev/null 2>&1 || true

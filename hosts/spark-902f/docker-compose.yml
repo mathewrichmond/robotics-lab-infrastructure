@@ -45,21 +45,20 @@ services:
               capabilities: [gpu]
 
   ollama:
-    # NOTE (DGX Spark / GB10): the bare-metal Ollama on this host is v0.32.14 with CUDA v12/v13
-    # libraries and full GPU offload (-ngl 99). Official arm64 Docker tags have historically been
-    # CPU-only — verify GPU parity of whatever tag you pin BEFORE cutting clients over (see SETUP.md
-    # "GPU Parity Check"). OLLAMA_DATA_DIR can point at the existing bare-metal store for a zero-copy
+    # NOTE (DGX Spark / GB10): use >= ollama:0.34.0 on this host — 0.6.x detects the GPU but fails to
+    # load any model ("unable to load model" + NVRM MEMSYS_SET_ZBC_REFERENCED assertion). See SETUP.md
+    # "Ollama image pin". OLLAMA_DATA_DIR can point at the existing bare-metal store for a zero-copy
     # migration instead of re-pulling ~122GB of models into /var/infra-data/ollama.
-    image: ${OLLAMA_IMAGE:-ollama/ollama:0.6.7}  # Pinned stable tag — avoid :latest in production
+    image: ${OLLAMA_IMAGE:-ollama/ollama:0.34.0}  # ⚠ GB10/aarch64: 0.6.x fails to load models (CUDA mem alloc error); 0.34.0 verified working on DGX Spark
     container_name: spark_ollama
     ports:
-      - "11434:11434"
+      - "${OLLAMA_HOST_PORT:-11434}:11434"   # host port overridable for staged bring-up (e.g. 11435) before cutover to 11434
     volumes:
       - ${OLLAMA_DATA_DIR:-/var/infra-data/ollama}:/root/.ollama   # override to reuse the existing bare-metal model store
     runtime: nvidia          # GPU passthrough (requires registered NVIDIA container runtime — setup.sh preflight ensures it)
     environment:
       - OLLAMA_HOST=0.0.0.0
-      - OLLAMA_KEEP_ALIVE=-1
+      - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:--1}   # default keep-alive forever (-1); .env sets a short value (e.g. 60s) during staged parity proof, then back to -1 at cutover
     restart: always
     networks:
       - lab_network
