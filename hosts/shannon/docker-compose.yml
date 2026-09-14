@@ -241,7 +241,14 @@ services:
     container_name: core_homebridge
     restart: unless-stopped
     ports:
-      - "${HOMEBRIDGE_PORT:-8510}:8510"
+      - "${HOMEBRIDGE_PORT:-8510}:8510"   # Config UI (web)
+      # HAP accessory traffic — pinned in /var/gateway-data/homebridge/config.json
+      # (main bridge port 8581, Shelly NG child bridge port 8582). Both TCP and UDP
+      # must be published so Apple Home can reach the accessory after discovery.
+      - "8581:8581/tcp"
+      - "8581:8581/udp"
+      - "8582:8582/tcp"
+      - "8582:8582/udp"
     volumes:
       - /var/gateway-data/homebridge:/homebridge
     environment:
