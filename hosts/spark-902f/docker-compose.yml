@@ -21,9 +21,9 @@ services:
     restart: unless-stopped
     runtime: nvidia
     ports:
-      - "8000:8000" # HTTP API (inference + model control)
-      - "8001:8001" # gRPC API
-      - "8002:8002" # Prometheus Metrics
+      - "9000:8000" # HTTP API (inference + model control) — RE-HOMED from :8000 so vLLM owns the LLM range; see note below
+      - "9001:8001" # gRPC API
+      - "9002:8002" # Prometheus Metrics
     volumes:
       # NFS mount pointing to NAS Fermi (/volume1/model-mgr/weights) — dispatcher writes here
       - /mnt/nas/model_weights:/models
@@ -43,6 +43,64 @@ services:
             - driver: nvidia
               count: all
               capabilities: [gpu]
+
+  # =========================================================================
+  # VLLM — STANDALONE LLM INFERENCE SERVER (Qwen3.8 + future HF models)
+  # -------------------------------------------------------------------------
+  # Replaces Ollama as the primary LLM engine for VS Code / Cline / OpenHands /
+  # OpenWebUI concurrency workloads. Native OpenAI-compatible HTTP API on :8000,
+  # PagedAttention + continuous batching built in (no FIFO slot queueing like
+  # Ollama's static NUM_PARALLEL). Weights come from Fermi NAS via NFS at
+  # /mnt/nas/model_weights/<name>/<version>/ (HF safetensors layout), NOT from
+  # the existing Ollama GGUF blob store — formats are not interchangeable.
+  #
+  # DGX Spark GB10/aarch64 pin note: Docker Hub `vllm/vllm-openai` publishes a
+  # separate arm64 image family under `-aarch64-cuXXX-ubuntu2404` tags; plain
+  # versioned tags (`v0.x.y`) are amd64-only and will NOT run on this host.
+  # cu130 matches driver 580 / "CUDA Version 13.0" reported by nvidia-smi here.
+  # Verified via registry manifest inspection (os=linux arch=arm64, CUDA_VERSION=13.0.2)
+  # before pinning — do not regress to an amd64 tag without re-verifying the same way.
+  vllm:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:latest-aarch64-cu130-ubuntu2404}   # ⚠ GB10/aarch64: must be a `-aarch64-*` tag; plain `vX.Y.Z` tags are amd64-only and will fail on this host
+    container_name: spark_vllm
+    ports:
+      - "${VLLM_HOST_PORT:-8000}:8000"   # OpenAI-compatible HTTP API (matches outline client config verbatim)
+      - "9005:8005"                       # Prometheus metrics endpoint for netdata / external scrapers
+    volumes:
+      # HF-format weights from Fermi NAS — dispatcher/MLflow writes new versions here.
+      # Read-only inside the container so a bad write can't corrupt live serving state;
+      # hot-swap is done by pointing VLLM_MODEL_NAME at a fresh <name>/<version> dir and restarting,
+      # or via vLLM's own model-reload path once we adopt it explicitly in Phase 4+.
+      - type: bind
+        source: ${VLLM_WEIGHTS_DIR:-/mnt/nas/model_weights}
+        target: /models
+        read_only: true
+    runtime: nvidia          # GPU passthrough (same registration discipline as ollama service)
+    environment:
+      - HF_HOME=/hf-cache                       # tokenizer/config cache lives inside container; weights come from the mount below
+      - TOKENIZERS_PARALLELISM=false            # avoid fork-safety warnings under multi-worker serving
+      - VLLM_LOGGING_LEVEL=${VLLM_LOGGING_LEVEL:-INFO}
+    command: >
+      vllm serve "${VLLM_MODEL_NAME:-qwen3.8}"
+      --served-model-name ${VLLM_SERVED_MODEL_NAME:-qwen3.8}
+      --max-model-len ${VLLM_MAX_MODEL_LEN:-131072}
+      --gpu-memory-utilization ${VLLM_GPU_MEMORY_UTILIZATION:-0.75}
+      --enable-auto-tool-choice
+      --tool-call-parser hermes
+      --tensor-parallel-size 1
+      --trust-remote-code
+      --port 8000
+      --host 0.0.0.0
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; r=urllib.request.urlopen('http://localhost:8000/v1/models', timeout=5); sys.exit(0 if r.status==200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 90s   # first-time weight load from NFS can be slow; don't flap the container during initial bring-up
+    restart: unless-stopped
+    networks:
+      - lab_network
+      - lab_network_10g
 
   ollama:
     # NOTE (DGX Spark / GB10): use >= ollama:0.34.0 on this host — 0.6.x detects the GPU but fails to

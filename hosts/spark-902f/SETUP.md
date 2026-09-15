@@ -9,10 +9,11 @@ This guide covers the complete first-time provisioning of **Spark** (`spark-902f
 | ✅ | NVIDIA Container Toolkit + Docker GPU runtime | **DONE** | `nvidia-container-toolkit 1.20.0` preinstalled; registered via `sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker`. Verify: `docker info --format '{{json .Runtimes}}'` contains `"nvidia"`. ⚠ The flag value is the *engine* name (`docker`) — `--runtime=nvidia` errors with "unrecognized runtime". |
 | ✅ | Ollama bare-metal → container migration (zero-copy) | **DONE** | Bare-metal service stopped+disabled; container serves on **:11434**; model store reused at `/usr/share/ollama/.ollama` (~122GB, no re-pull). Rollback if ever needed: `sudo systemctl start ollama` (same store, zero data risk). |
 | ✅ | Ollama image pin for GB10/aarch64 | **DONE — 0.34.0 required** | ⚠ `ollama/ollama:0.6.x` detects the GPU but fails to load any model (`"unable to load model"` + NVRM `MEMSYS_SET_ZBC_REFERENCED [NV_ERR_OBJECT_NOT_FOUND]`). **Do not regress below 0.34.0.** Pinned in `.env`, compose fallback, and template. |
+| 🟡 | vLLM standalone LLM server (Qwen3.8) | **CONFIGURED — weights pending** | Compose service + env vars added; image pinned arm64/cu130 (see "VLLM image pin" section). Blocked on pulling HF safetensors weights into Fermi NAS `/volume1/model-mgr/weights/qwen3.8/<version>/`. Once present: `sudo docker compose up -d vllm` → verify at :8000/v1/models → staged parity vs Ollama before flipping clients over. |
 | 🟡 | Open Web UI (:3000) / Netdata (:19999) | **PENDING** | Not yet started on this host. Bring up with `sudo docker compose up -d open-webui netdata`. Set `OPEN_WEBUI_ADMIN_PASSWORD` (or read it from first-boot logs). |
-| ⬜ | Triton bring-up (`--profile triton`) | **TODO — verify before enabling** | Discovery update: recent tags now ship linux/arm64 manifests (`25.03-py3` shows both amd64+arm64), so the old "no arm64 manifest" blocker is gone for newer releases. Still required before enablement: bump pin in `.env`, start via profile, then prove GB10 tensor-core use (same staged parity discipline as Ollama) — an arm64 manifest ≠ Blackwell runtime support. Ports 8000/8001/8002 are already planned in UPSnap's Spark record. See [Triton section](#triton-opt-in-on-this-host-profiles). |
+| ⬜ | Triton bring-up (`--profile triton`) | **TODO — verify before enabling** | Discovery update: recent tags now ship linux/arm64 manifests (`25.03-py3` shows both amd64+arm64), so the old "no arm64 manifest" blocker is gone for newer releases. Still required before enablement: bump pin in `.env`, start via profile, then prove GB10 tensor-core use (same staged parity discipline as Ollama) — an arm64 manifest ≠ Blackwell runtime support. Ports re-homed to 9000/9001/9002 (vLLM owns :8000); UPSnap Spark record updated accordingly. See [Triton section](#triton-opt-in-on-this-host-profiles). |
 | ⬜ | Portainer Edge Agent → Shannon | **TODO** | Skipped during initial provisioning (vault sentinel present ⇒ `portainer_edge_enabled=false`). To connect now from any host with Docker access to Shannon: `scripts/portainer-edge-setup.sh spark-902f-edge-node-01` (writes edge key into this `.env`; idempotent per node name), then start the agent container / re-run compose so it registers against Shannon :9443. Requires a real vault passphrase first — see "No-vault provisioning behavior" below. Confirm in Shannon's Portainer UI that Spark shows as connected. |
-| ⬜ | UPSnap registration → Shannon dashboard | **TODO** | A Spark device record already exists in UPSnap (`p11wghbgr6yfbfu`) with planned ports incl. Triton 8000–8002, Ollama 11434, OpenWebUI 3000, Netdata 19999, plus remote poweroff via break-glass key `/keys/maint`. Verify on the UPSnap dashboard (upsnap.robotics-lab.org) that the node + ports flip online; re-sync if needed: `scripts/upsnap-register-stack.sh` (run where Shannon's gateway stack runs — Colima VM). Confirm WoL/poweroff works before relying on it for green-power ops. |
+| ⬜ | UPSnap registration → Shannon dashboard | **TODO** | A Spark device record already exists in UPSnap (`p11wghbgr6yfbfu`) with planned ports incl. vLLM-http 8000 / metrics 9005, Triton 9000–9002 (re-homed), Ollama 11434, OpenWebUI 3000, Netdata 19999, plus remote poweroff via break-glass key `/keys/maint`. Verify on the UPSnap dashboard (upsnap.robotics-lab.org) that the node + ports flip online; re-sync if needed: `scripts/upsnap-register-stack.sh` (run where Shannon's gateway stack runs — Colima VM). Confirm WoL/poweroff works before relying on it for green-power ops. |
 | ⬜ | Fermi NFS mounts (`/mnt/datasets`, model registry) | **TODO** | Requires Fermi up with its NFS server running first. Run `scripts/setup-nfs-mount.sh` from this repo root, or manually per Phase 5 below. Then verify read access host-side and inside containers (`docker exec spark_webui ls /datasets`). OpenHands container also consumes `/datasets`. |
 
 > **Ordering suggestion:** Portainer + UPSnap are independent of each other (both target Shannon); do them after the local stack is fully healthy so remote monitoring reflects a stable node. Triton last — it's opt-in, non-blocking, and needs its own parity proof on GB10 before we trust it with model serving.
@@ -54,6 +55,33 @@ sudo docker compose --profile triton up -d
 ### Ollama image pin — GB10/aarch64 requirement (verified 2026-09-14)
 **Do not use `ollama/ollama:0.6.x` on this host.** It detects the GB10 correctly (`library=cuda compute=12.1 name="NVIDIA GB10"`) but fails at model-load time with `"unable to load model"` and an NVRM assertion in dmesg (`NV0080_CTRL_CMD_INTERNAL_MEMSYS_SET_ZBC_REFERENCED [NV_ERR_OBJECT_NOT_FOUND]`). This is a CUDA memory-allocation failure under dual-engine pressure, **not** a permissions or file-access issue (the blob is world-readable and readable inside the container). **Use ≥ 0.34.0**, which loads and serves models end-to-end on this exact host/runtime/driver combo. Pinned consistently across `.env`, `docker-compose.yml` fallback, and `.env.template`.
 
+### VLLM image pin — GB10/aarch64 requirement (verified 2026-09-15)
+The standalone vLLM server (`spark_vllm`) replaces Ollama as the primary LLM concurrency engine for VS Code / Cline / OpenHands once HF weights are in place. Image-pinning discipline here is stricter than Ollama's: **Docker Hub `vllm/vllm-openai` publishes a SEPARATE arm64 family under `-aarch64-cuXXX-ubuntu2404` tags; plain versioned tags (`vX.Y.Z`) are amd64-only and will NOT run on this host.** Before pinning any tag, verify arch via registry manifest inspection (no pull needed):
+```bash
+docker manifest inspect vllm/vllm-openai:<tag> | grep -oE '"architecture": "[a-z0-9]+"'   # must say "arm64"
+```
+Current verified pin: **`vllm/vllm-openai:latest-aarch64-cu130-ubuntu2404`** — os=linux, arch=arm64, CUDA_VERSION 13.0.2, entrypoint `["vllm","serve"]`, ~9.3 GB uncompressed; cu130 matches this host's driver 580 / nvidia-smi-reported CUDA 13. Pinned in `.env`, compose fallback, and `.env.template`.
+
+Bring-up + parity discipline (same staged approach as Ollama):
+```bash
+# 1) Weights must exist first (HF safetensors layout under the NFS model repo on Fermi NAS):
+ls /mnt/nas/model_weights/qwen3.8/<version>/   # expect config.json + tokenizer files + *.safetensors
+
+# 2) Start vLLM alongside still-running Ollama — do NOT hold both engines' models resident simultaneously (unified-memory pressure is exactly what broke Ollama 0.6.x here; use short keep-alive during comparison).
+sudo docker compose -f hosts/spark-902f/docker-compose.yml up -d vllm
+docker logs -f spark_vllm    # watch for "Engine ... initialized" with NO CUDA allocation errors
+
+# 3) API parity check:
+curl http://localhost:8000/v1/models
+curl http://localhost:8000/v1/chat/completions -H 'Content-Type: application/json' \
+     -d '{"model":"qwen3.8","messages":[{"role":"user","content":"ping"}],"max_tokens":8}'
+
+# 4) Tool-calling (required by VS Code/Cline): verify the pinned tag's supported parsers — `--tool-call-parser hermes` is set in compose; if this build names it differently, adjust the command arg before flipping clients over.
+
+# 5) Concurrency proof: two simultaneous streaming completions should interleave without FIFO serialization (the original motivation for leaving Ollama).
+```
+Only after steps 2–5 pass: flip `open-webui` / `openhands` env off `OLLAMA_BASE_URL=http://ollama:11434`, then optionally stop bare-metal ollama (`sudo systemctl start ollama` remains the zero-data-risk rollback path per repo memory).
+
 ### GPU Parity Check (do this BEFORE cutting clients over to containerized Ollama)
 Bare-metal Ollama here runs with CUDA v12/v13 libraries (`/usr/local/lib/ollama/cuda_v*`) and full GB10 offload. Official arm64 Docker tags have historically been CPU-only — verify whatever tag you pin:
 ```bash
@@ -91,8 +119,9 @@ The repo ships an inert placeholder at `provisioning/ansible/.vault_pass.txt` (t
 
 | Container | Image | Port(s) | Purpose | Data Volume |
 |---|---|---|---|---|
-| `spark_ollama` | **ollama/ollama:0.34.0** ⚠ GB10 requirement — see pin note above | 11434 | Local LLM inference engine (GPU via nvidia runtime) | zero-copy reuse of bare-metal store at `/usr/share/ollama/.ollama` (see `.env`) |
-| `spark_triton` *(opt-in)* | nvcr.io/nvidia/tritonserver:<TAG> | 8000–8002 | Triton model server (profile `"triton"`; NOT started by default on this arm64 host until parity-verified) | NFS bind mount to `/models` from Fermi |
+| `spark_vllm` | **vllm/vllm-openai:latest-aarch64-cu130-ubuntu2404** ⚠ GB10/aarch64 requirement — see "VLLM image pin" section above | 8000 (OpenAI API) / 9005 (metrics) | Standalone LLM inference server for Qwen3.8 + future HF models; primary concurrency engine replacing Ollama for VS Code/Cline/OpenHands once weights are in place | NFS bind mount to `/models` from Fermi (`/mnt/nas/model_weights`) |
+| `spark_ollama` | **ollama/ollama:0.34.0** ⚠ GB10 requirement — see pin note above | 11434 | Local LLM inference engine (GPU via nvidia runtime); remains the fallback/staging engine until vLLM parity is proven, then optional rollback path | zero-copy reuse of bare-metal store at `/usr/share/ollama/.ollama` (see `.env`) |
+| `spark_triton` *(opt-in)* | nvcr.io/nvidia/tritonserver:<TAG> | 9000–9002 (re-homed off :8000s so vLLM owns that range) | Triton model server for robotics TensorRT models (profile `"triton"`; NOT started by default on this arm64 host until parity-verified) | NFS bind mount to `/models` from Fermi |
 | `spark_webui` | ghcr.io/open-webui/open-webui:v1.7.9 | 3000→8080 | Web UI for Ollama chat/completion | `/var/infra-data/open-web-ui` + NFS bind mount to `/datasets` |
 | `spark_openhands` | ghcr.io/all-hands-ai/openhands:v0.21.3 | 3001 | AI agent runtime with autonomous coding | `/var/infra-data/openhands` + NFS bind mount to `/datasets` |
 | `spark_netdata` | netdata/netdata:v2.0.3 | 19999 | Real-time system metrics & monitoring | Docker-managed |
@@ -112,9 +141,15 @@ Spark uses two secret sources:
 |---|---|---|
 | `PGID` | Group ID for container processes (Spark labadmin) | 1001 |
 | `OLLAMA_IMAGE` | Ollama image tag override ⚠ **must be ≥ 0.34.0 on this GB10 host** — see pin note above | ollama/ollama:0.34.0 |
+| `VLLM_IMAGE` | vLLM standalone server image ⚠ **must be an `-aarch64-*` tag on this GB10 host; plain versioned tags are amd64-only and will not run here** — see "VLLM image pin" section above | vllm/vllm-openai:latest-aarch64-cu130-ubuntu2404 |
 | `OLLAMA_DATA_DIR` | Container model-store path; set `/usr/share/ollama/.ollama` for zero-copy migration from bare-metal | *(empty = default /var/infra-data/ollama)* |
 | `OLLAMA_HOST_PORT` | Host port the ollama container publishes to (staging trick: use an alternate port like 11435 while proving parity, then flip back) | 11434 |
 | `OLLAMA_KEEP_ALIVE` | Model residency policy inside the container engine — short value (e.g. `60s`) during dual-engine staging, `-1` in production after cutover | -1 |
+| `VLLM_MODEL_NAME` | HF model directory name under `/mnt/nas/model_weights` to serve (weights pulled into Fermi NAS first) | qwen3.8 |
+| `VLLM_SERVED_MODEL_NAME` | Name clients see in /v1/models and use as the "model" field; keep stable across weight updates so client config doesn't churn | qwen3.8 |
+| `VLLM_MAX_MODEL_LEN` | Max context length — matches Modelfile.qwen3.8:128k tier; tune down if other GPU workloads must coexist on unified memory | 131072 |
+| `VLLM_GPU_MEMORY_UTILIZATION` | Fraction of GB10's ~121GiB unified pool vLLM may claim for weights+KV cache | 0.75 |
+| `VLLM_HOST_PORT` | Host port for the OpenAI-compatible API (Triton re-homed off this range to avoid collision) | 8000 |
 | `OPEN_WEBUI_IMAGE` | Open Web UI image tag override | ghcr.io/open-webui/open-webui:v1.7.9 |
 | `NETDATA_IMAGE` | Netdata image tag override | netdata/netdata:v2.0.3 |
 | `OPENHANDS_IMAGE` | OpenHands image tag override | ghcr.io/all-hands-ai/openhands:v0.21.3 |
@@ -314,7 +349,7 @@ The edge agent registers outbound to Shannon's Portainer CE (:9443 TLS). Registr
 > Requires a real vault passphrase first — while `provisioning/ansible/.vault_pass.txt` still holds its sentinel, provisioning passes `-e portainer_edge_enabled=false` and skips this step (see "No-vault provisioning behavior" above).
 
 ### UPSnap registration → Shannon dashboard (power + service monitoring)
-UPSnap already has a **Spark device record** (`p11wghbgr6yfbfu`) with planned ports: SSH 22, Triton-http 8000 / grpc 8001 / metrics 8002, Ollama 11434, OpenWebUI 3000, OpenHands 3001, Vector-syslog 514, Netdata 19999 — plus remote poweroff via the break-glass key at `/keys/maint` on `labadmin@192.168.0.163`.
+UPSnap already has a **Spark device record** (`p11wghbgr6yfbfu`) with planned ports: SSH 22, VLLM-http 8000 / metrics 9005, Triton-http 9000 / grpc 9001 / metrics 9002 (re-homed off the :8000s so vLLM owns that range), Ollama 11434, OpenWebUI 3000, OpenHands 3001, Vector-syslog 514, Netdata 19999 — plus remote poweroff via the break-glass key at `/keys/maint` on `labadmin@192.168.0.163`.
 ```bash
 # Verify from the UPSnap dashboard (upsnap.robotics-lab.org) that Spark + its ports flip online.
 # Re-sync if you add/remove services (run where Shannon's gateway stack runs):
