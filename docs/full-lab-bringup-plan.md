@@ -30,12 +30,14 @@ flowchart LR
         G --> H[Model Dispatcher port 5050]
     end
     subgraph "Serving Phase"
-        H -- TensorRT .engine --> I[Triton Inference Server ports 8000/8001/8002]
+        H -- TensorRT .engine --> I[Triton Inference Server ports 9000/9001/9002 (opt-in profile)]
+        H -- HF safetensors --> V[vLLM standalone server port 8000 + metrics 9005]
         H -- GGUF Modelfile --> J[Ollama on Spark port 11434]
     end
     subgraph "Execution Phase"
         I --> K[Robots Execute Spatial/Planner Inference]
         J --> L[Agents Execute LLM Tasks]
+        V --> L
         K --> A
         L --> M[Telemetry Feedback]
         M --> B
@@ -170,7 +172,8 @@ ansible-playbook -i inventory.ini playbook.yml --limit compute --tags compute
 
 | Service | Port | URL | Health Check Command | Progress |
 |---------|------|-----|---------------------|----------|
-| Triton Inference Server (spark_triton) | 8000/8001/8002 | https://triton.robotics-lab.org | `curl http://localhost:8000/v2/health/ready` → `{"status":"READY"}` | [ ] TODO |
+| vLLM standalone LLM server (spark_vllm) | 8000 / metrics 9005 | http://192.168.0.163:8000/v1/models | `curl -s http://localhost:8000/v1/models` → JSON with model list | [ ] TODO — weights must be pulled to Fermi NAS first; see SETUP.md "VLLM image pin" |
+| Triton Inference Server (spark_triton, opt-in profile) | 9000/9001/9002 | https://triton.robotics-lab.org | `curl http://localhost:9000/v2/health/ready` → `{"status":"READY"}` | [ ] TODO |
 | Ollama (spark_ollama) | 11434 | Internal only | `curl http://localhost:11434/api/tags` → JSON with model list | [ ] TODO |
 | Open WebUI (spark_webui) | 3000/8080 | https://spark-admin.robotics-lab.org/ | Open browser — should show LLM dashboard login | [ ] TODO |
 | OpenHands Agent (spark_openhands) | 3001 | Internal only | `curl http://localhost:3001/health` → HTTP 200 "healthy" | [ ] TODO |
@@ -215,8 +218,8 @@ docker logs spark_webui | grep "OLLAMA_BASE_URL"    # Should point to http://oll
 # | mlflow.robotics-lab.org | 192.168.0.148:5000 | ✅ Create new proxy rule | [ ] TODO |
 # | fiftyone.robotics-lab.org | 192.168.0.148:5151 | ✅ Create new proxy rule | [ ] TODO |
 # | spark-admin.robotics-lab.org | 192.168.0.163:3000 | ✅ Host-published port is :3000 (container internal :8080) — upstream must be .163:3000, not :8080 | [ ] TODO |
-# | triton.robotics-lab.org | 192.168.0.163:8000 | ✅ Create new proxy rule + enable subfilter rewrite for HTTP refs | [ ] TODO |
-# | triton-metrics.robotics-lab.org | 192.168.0.163:8002 | ✅ Create new proxy rule for Prometheus scraping | [ ] TODO |
+# | triton.robotics-lab.org | 192.168.0.163:9000 | ✅ Create new proxy rule + enable subfilter rewrite for HTTP refs (re-homed off :8000 — vLLM now owns that port) | [ ] TODO |
+# | triton-metrics.robotics-lab.org | 192.168.0.163:9002 | ✅ Create new proxy rule for Prometheus scraping (re-homed from :8002) | [ ] TODO |
 
 # Test certificate validity for all domains:  
 for domain in vault portainer authentik minio mlflow fiftyone spark-admin triton; do
@@ -246,8 +249,8 @@ ssh labadmin@spark-902f.local "id"    # Should show UID matching inventory.ini c
 # 1. Check MLflow webhook configuration points to Model Dispatcher on fermi port 5050  
 docker exec nas_mlflow env | grep -i webhook    # Should show WEBHOOK_URL=http://model-dispatcher:5050 or http://fermi.local:5050
 
-# 2. Verify Model Dispatcher can reach Triton and Ollama on spark for hot-reload operations:  
-docker exec nas_model_dispatcher python3 -c "import requests; print(requests.get('http://192.168.0.163:8000/v2/health/ready').status_code)"    # Should return 200
+# 2. Verify Model Dispatcher can reach Triton (re-homed to :9000) and Ollama/vLLM on spark for hot-reload operations:  
+docker exec nas_model_dispatcher python3 -c "import requests; print(requests.get('http://192.168.0.163:9000/v2/health/ready').status_code)"    # Should return 200 when triton profile is up
 
 # 3. Test end-to-end: Manually trigger a model reload via dispatcher API:  
 curl -X POST http://fermi.local:5050/hot-reload \

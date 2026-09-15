@@ -48,10 +48,9 @@ SPARK_OLLAMA_ENDPOINT = os.environ.get(
     "SPARK_OLLAMA_ENDPOINT", "http://spark-902f.local:11434"
 )
 
-# Triton HTTP API base URL — uses Docker network alias when both containers
-# are on the same compose network (fermi.shannon.lab). Override via env for
-# cross-host or proxied access.
-TRITON_HTTP_URL = os.environ.get("TRITON_HTTP_URL", "http://triton:8000")
+# Triton HTTP API base URL — CROSS-HOST: Fermi (Synology) reaches Spark over the LAN; there is no shared Docker network between hosts, so the service name "triton" does NOT resolve here.
+# NOTE: on spark-902f the triton service was re-homed off :8000–8002 to :9000–9002 (vLLM now owns 8000/9005), hence port 9000 below. Override via env if you change either side.
+TRITON_HTTP_URL = os.environ.get("TRITON_HTTP_URL", "http://192.168.0.163:9000")
 
 # --- Telemetry feedback loop -------------------------------------------------
 # Emits structured JSON events to /var/log/telemetry/ so Vector can ship them.
@@ -117,7 +116,37 @@ def download_model_artifact(model_uri: str) -> bytes:
 # --------------------------------------------------------------------------- #
 # Triton Inference Server Hot-Reload                                          #
 # --------------------------------------------------------------------------- #
-def reload_triton_model(model_name: str, model_version: int, engine_data: bytes):
+def build_tensorrt_config(model_name: str, input_spec=None, output_spec=None) -> str:
+    """
+    Build a Triton config.pbtxt for an explicit-mode TensorRT plan model.
+
+    Per-tensor spec shape (all keys optional): {"name": str, "data_type": "TYPE_FP32", "dims": [..]}.
+    Defaults keep today's behavior so existing deployments are unaffected; real spatial_planner
+    graphs should pass their actual tensor names/shapes via the MLflow event payload.
+    Note: dims here describe per-request layout — set max_batch_size accordingly if batching is needed.
+    """
+    input_spec = {**{"name": "input_tensor", "data_type": "TYPE_FP32", "dims": [3, 224, 224]}, **(input_spec or {})}
+    output_spec = {**{"name": "output_tensor", "data_type": "TYPE_FP32", "dims": [1000]}, **(output_spec or {})}
+
+    def _tensor_block(spec) -> str:
+        return (
+            f"  {{\n"
+            f'    name: "{spec["name"]}"\n'
+            f'    data_type: {spec["data_type"]}\n'
+            f'    dims: [ {", ".join(str(d) for d in spec["dims"])} ]\n'
+            f"  }}"
+        )
+
+    return (
+        f'name: "{model_name}"\n'
+        'platform: "tensorrt_plan"\n'
+        "max_batch_size: 1\n"
+        "input [\n" + _tensor_block(input_spec) + "\n]\n"
+        "output [\n" + _tensor_block(output_spec) + "\n]\n"
+    )
+
+
+def reload_triton_model(model_name: str, model_version: int, engine_data: bytes, input_spec=None, output_spec=None):
     """
     Write a TensorRT .engine file to the shared NFS mount in Triton's expected
     layout, then call the Triton HTTP API to atomically load it.
@@ -136,25 +165,8 @@ def reload_triton_model(model_name: str, model_version: int, engine_data: bytes)
         f.write(engine_data)
     logger.info(f"Wrote Triton model layout to {plan_path}")
 
-    # Write config.pbtxt for explicit mode loading
-    config_content = f"""name: "{model_name}"
-platform: "tensorrt_plan"
-max_batch_size: 1
-input [
-  {{
-    name: "input_tensor"
-    data_type: TYPE_FP32
-    dims: [ 3, 224, 224 ]
-  }}
-]
-output [
-  {{
-    name: "output_tensor"
-    data_type: TYPE_FP32
-    dims: [ 1000 ]
-  }}
-]
-"""
+    # Write config.pbtxt for explicit mode loading — tensor specs come from the MLflow event payload when provided; defaults preserve today's ImageNet-shaped behavior so existing deployments are unaffected.
+    config_content = build_tensorrt_config(model_name, input_spec=input_spec, output_spec=output_spec)
     config_path = os.path.join(model_dir, "config.pbtxt")
     with open(config_path, "w") as f:
         f.write(config_content)
@@ -171,6 +183,36 @@ output [
             f"{response.status_code} {response.text}"
         )
         raise RuntimeError(f"Triton API error: {response.status_code}")
+
+
+# --------------------------------------------------------------------------- #
+# vLLM Hot-Reload (HF safetensors LLM Models)                                 #
+# --------------------------------------------------------------------------- #
+def reload_vllm_model(model_name: str, model_version: int, hf_bytes: bytes):
+    """
+    Drop Hugging Face format weights into the shared NFS model repo at the versioned layout Spark's vLLM server reads from (/mnt/nas/model_weights/<model>/<version>/).
+
+    NOTE — file-drop only by design: standalone vLLM has no hot-reload API; it loads weights once at startup. After this drop completes, an operator must restart the service on Spark to pick up the new version:
+      sudo docker compose -f hosts/spark-902f/docker-compose.yml up -d --force-recreate vllm   (with VLLM_MODEL_NAME pointing at <name>/<version>)
+    The optional SPARK_VLLM_ENDPOINT health check below verifies reachability but does NOT trigger a reload.
+    """
+    model_dir = os.path.join(TRITON_NFS_PATH, model_name, str(model_version))
+    plan_path = os.path.join(model_dir, "model.safetensors")
+    os.makedirs(model_dir, exist_ok=True)
+
+    with open(plan_path, "wb") as f:
+        f.write(hf_bytes)
+    logger.info(f"Wrote vLLM weight layout to {plan_path}")
+
+    # Reachability probe only (no reload semantics for standalone vLLM).
+    try:
+        response = requests.get(f"{SPARK_VLLM_ENDPOINT}/v1/models", timeout=5)
+        if response.status_code == 200:
+            logger.info("Spark vLLM endpoint reachable — operator must force-recreate the container to load the new version")
+        else:
+            logger.warning(f"Spark vLLM endpoint returned {response.status_code} during drop; will be available after restart with new weights")
+    except requests.RequestException as exc:
+        logger.warning(f"Could not reach Spark vLLM at {SPARK_VLLM_ENDPOINT}: {exc}")
 
 
 # --------------------------------------------------------------------------- #
@@ -247,11 +289,19 @@ def parse_mlflow_event(payload: dict) -> tuple[str, str, int]:
     return model_name, model_uri, model_version
 
 
+# Spark's standalone vLLM server (OpenAI-compatible API). Cross-host: no shared Docker network between Fermi and Spark, hence LAN IP + port 8000. Blank = file-drop only (no reload signal sent).
+SPARK_VLLM_ENDPOINT = os.environ.get("SPARK_VLLM_ENDPOINT", "http://192.168.0.163:8000")
+
+
 def determine_model_type(model_uri: str, model_name: str) -> str:
-    """Determine whether the artifact is a TensorRT engine or GGUF/LLM."""
-    if ".engine" in model_uri.lower() or "tensorrt" in model_uri.lower():
+    """Determine whether the artifact is a TensorRT engine, HF safetensors LLM (vLLM), or GGUF/LLM (Ollama)."""
+    uri_l = model_uri.lower()
+    if ".engine" in uri_l or "tensorrt" in uri_l:
         return "triton"
-    elif ".gguf" in model_uri.lower() or "llm" in model_name.lower():
+    elif ".safetensors" in uri_l or "/hf/" in uri_l or "huggingface" in uri_l:
+        # Hugging Face format weights → standalone vLLM server on Spark (NOT Ollama — it only consumes GGUF)
+        return "vllm"
+    elif ".gguf" in uri_l or "llm" in model_name.lower():
         return "ollama"
     else:
         # Default to Triton for spatial/planner models on this lab
@@ -299,7 +349,13 @@ def mlflow_webhook():
         engine_data = download_model_artifact(model_uri)
 
         if model_type == "triton":
-            reload_triton_model(model_name, model_version, engine_data)
+            # Tensor specs (input/output name/type/dims) may be carried on the MLflow event for real spatial_planner graphs; absent → ImageNet defaults preserved.
+            data = payload.get("data", {}) or {}
+            input_spec = data.get("tensor_input") or payload.get("tensor_input")
+            output_spec = data.get("tensor_output") or payload.get("tensor_output")
+            reload_triton_model(model_name, model_version, engine_data, input_spec=input_spec, output_spec=output_spec)
+        elif model_type == "vllm":
+            reload_vllm_model(model_name, model_version, engine_data)
         elif model_type == "ollama":
             reload_ollama_model(model_name, engine_data)
         else:

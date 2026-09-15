@@ -70,7 +70,7 @@ register_device "y26yvsitfrbe87j" "timeout 3 nc -z 192.168.0.149 22" -
 
 # ---- Spark (.163 control / .164 + .165 data uplinks) ----
 register_device "p11wghbgr6yfbfu" - "ssh $SSH_OPTS labadmin@192.168.0.163 sudo systemctl poweroff" \
-    SSH:22 Triton-http:8000 Triton-grpc:8001 Triton-metrics:8002 Ollama:11434 OpenWebUI:3000 OpenHands:3001 Vector-syslog:514 Netdata:19999
+    SSH:22 VLLM-http:8000 VLLM-metrics:9005 Triton-http:9000 Triton-grpc:9001 Triton-metrics:9002 Ollama:11434 OpenWebUI:3000 OpenHands:3001 Vector-syslog:514 Netdata:19999
 register_device "2uow6y91ocf3qn2" "timeout 3 nc -z 192.168.0.164 22" -
 register_device "aev80greddj78vg" "timeout 3 nc -z 192.168.0.165 22" -
 

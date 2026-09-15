@@ -23,13 +23,15 @@ flowchart LR
     end
 
     subgraph "Serving Phase"
-        H -- TensorRT .engine --> I[Triton Inference Server<br/>ports 8000/8001/8002<br/>explicit hot-reload via /v2/repository/models/{name}/load]
+        H -- TensorRT .engine --> I[Triton Inference Server<br/>ports 9000/9001/9002 (opt-in profile)<br/>explicit hot-reload via /v2/repository/models/{name}/load]
+        H -- HF safetensors --> V[vLLM standalone server<br/>port 8000 + metrics 9005<br/>OpenAI-compatible API for VS Code/Cline/OpenHands]
         H -- GGUF Modelfile --> J[Ollama on Spark<br/>port 11434]
     end
 
     subgraph "Execution Phase"
         I --> K[Robots Execute<br/>Spatial/Planner Inference]
         J --> L[Agents Execute<br/>LLM Tasks]
+        V --> L
         K --> A
         L --> M[Telemetry Feedback]
         M --> B

@@ -16,12 +16,12 @@ flowchart TB
     end
     subgraph "Internal Services"
         C -- HTTP proxy --> D[Fermi NAS Services<br/>192.168.0.148]
-        C -- TCP stream proxy --> E[Spark Triton gRPC<br/>192.168.0.163:8001]
+        C -- TCP stream proxy --> E[Spark Triton gRPC<br/>192.168.0.163:9001]
     end
     subgraph "Internal-Only (No Proxy)"
         F[Model Dispatcher :5050]
         G[Vector Shipper :514]
-        H[Triton gRPC :8001<br/>direct TCP stream]
+        H[Triton gRPC :9001<br/>direct TCP stream]
     end
 
     style B fill:#3b82f6,color:#fff
@@ -37,8 +37,9 @@ flowchart TB
 | MinIO API | 192.168.0.148 | 9000 | `minio.robotics-lab.org` | HTTP proxy | Use subfilter to rewrite internal URLs in Console UI |
 | MLflow Tracking | 192.168.0.148 | 5000 | `mlflow.robotics-lab.org` | HTTP proxy | Webhooks must reach dispatcher directly (not proxied) |
 | FiftyOne Viewer | 192.168.0.148 | 5151 | `fiftyone.robotics-lab.org` | HTTP proxy | Read-only NFS mount of dataset library |
-| Open WebUI | 192.168.0.163 | 3000 | `spark-admin.robotics-lab.org` | HTTP proxy | Routes Ollama API calls via internal Docker network |
-| Triton HTTP/Metrics | 192.168.0.163 | 8000/8002 | `triton.robotics-lab.org`<br>`triton-metrics.robotics-lab.org` | HTTP proxy | Port 8000 = inference API + model control; port 8002 = Prometheus metrics |
+| Open Web UI | 192.168.0.163 | 3000 | `spark-admin.robotics-lab.org` | HTTP proxy | Routes LLM API calls via internal Docker network (Ollama today; vLLM after cutover) |
+| Triton HTTP/Metrics | 192.168.0.163 | 9000/9002 | `triton.robotics-lab.org`<br>`triton-metrics.robotics-lab.org` | HTTP proxy | Port 9000 = inference API + model control; port 9002 = Prometheus metrics — **re-homed off :8000/:8002** so the standalone vLLM server owns that range |
+| vLLM (OpenAI API) | 192.168.0.163 | 8000 | `vllm.robotics-lab.org` *(new)* | HTTP proxy | OpenAI-compatible `/v1/chat/completions`, `/v1/models`; concurrent streaming for Cline/OpenHands/VS Code — **owns :8000 after Triton re-home**; metrics on 9005 (internal, Prometheus scrape only) |
 | Authentik | 192.168.0.15 | 9000 | `authentik.robotics-lab.org` | HTTP proxy | SSO login portal, backed by local PostgreSQL |
 | Vault | 192.168.0.15 | 8200 | `vault.robotics-lab.org` | HTTP proxy | KV secret store, requires token auth after initial setup |
 
@@ -52,7 +53,7 @@ handle sensitive operations that should never traverse the public TLS boundary.
 | :--- | :--- | :--- | :--- |
 | **Model Dispatcher** | 192.168.0.148 | 5050 | Receives MLflow webhooks; hot-reloads Triton/Ollama models. Exposed only on Fermi's Docker network (`fermi:5050`) so MLflow can POST webhook events without going through the proxy layer. |
 | **Vector Telemetry Shipper** | 192.168.0.163 | 514 | Reads local log files from `/var/log/telemetry/` and pushes to MinIO S3 over the control plane. No inbound traffic needed — it's a unidirectional shipper, not a server. |
-| **Triton gRPC API** | 192.168.0.163 | 8001 | Binary protocol for low-latency robot inference calls. Use Nginx TCP stream proxy (not HTTP layer 7) if remote access is needed: `stream { upstream triton_grpc { server 192.168.0.163:8001; } }` with a separate listener on port 8001 or an alternate external port. |
+| **Triton gRPC API** | 192.168.0.163 | 9001 | Binary protocol for low-latency robot inference calls — **re-homed off :8001**. Use Nginx TCP stream proxy (not HTTP layer 7) if remote access is needed: `stream { upstream triton_grpc { server 192.168.0.163:9001; } }` with a separate listener on port 9001 or an alternate external port. |
 | **Homebridge (HAP)** | 192.168.0.15 | 8510 | HomeKit Accessory Protocol bridge for local IoT devices. iOS pairing requires direct LAN access — the HAP discovery and pairing protocol doesn't work through Nginx HTTP proxying. Port is configurable via `HOMEBRIDGE_PORT` env var (default: 8510). |
 
 ## Nginx Configuration Notes
