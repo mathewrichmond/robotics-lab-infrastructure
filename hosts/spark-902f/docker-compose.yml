@@ -58,6 +58,8 @@ services:
     runtime: nvidia          # GPU passthrough (requires registered NVIDIA container runtime — setup.sh preflight ensures it)
     environment:
       - OLLAMA_HOST=0.0.0.0
+      - OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL:-2}
+      - OLLAMA_FLASH_ATTENTION=1
       - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:--1}   # default keep-alive forever (-1); .env sets a short value (e.g. 60s) during staged parity proof, then back to -1 at cutover
     restart: always
     networks:
@@ -161,6 +163,35 @@ services:
     command: ["--config", "/etc/vector/vector.toml"]
     networks:
       - lab_network
+
+  # =========================================================================
+  # PORTAINER EDGE AGENT (Remote Management — Shannon Portainer CE)
+  # -------------------------------------------------------------------------
+  # Outbound-only tunnel to Shannon's Portainer Edge endpoint server. No inbound
+  # ports needed on this node; the agent dials out using the tunnel address baked
+  # into EDGE_KEY (part #2 of the decoded key). Requires settings.EnforceEdgeID=false
+  # in Portainer so the stable EDGE_ID below is honored as-is rather than overridden.
+  # extra_hosts maps bare `portainer` -> Shannon's LAN IP locally, since no DNS zone
+  # resolves that name for us and we don't want a system-wide /etc/hosts change just
+  # for one container.
+  # =========================================================================
+  portainer_edge_agent:
+    image: ${PORTAINER_EDGE_AGENT_IMAGE:-portainer/agent:2.21.5}
+    container_name: spark-portainer-edge-agent
+    restart: unless-stopped
+    environment:
+      EDGE: "1"
+      AGENT_CLUSTER_ADDR: "unix:///var/run/docker.sock"
+      EDGE_ID: ${PORTAINER_EDGE_AGENT_ID}
+      EDGE_KEY: ${PORTAINER_EDGE_KEY}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/lib/docker/volumes:/var/lib/docker/volumes
+      - /var/infra-data/portainer/edge-agent:/data
+    networks:
+      - lab_network
+    extra_hosts:
+      - "portainer:192.168.0.15"
 
 networks:
   lab_network:
