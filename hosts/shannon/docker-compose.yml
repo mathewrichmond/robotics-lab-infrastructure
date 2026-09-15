@@ -103,6 +103,7 @@ services:
     ports:
       - "9000:9000"
       - "9443:9443"
+      - "8000:8000"   # Edge agent tunnel — LAN-reachable for remote agents (Spark/Fermi)
     volumes:
       # Docker socket — inside Colima's Linux VM, dockerd listens at /var/run/docker.sock.
       # The previous ${DOCKER_HOST_SOCKET:-/run/docker.sock} resolved to /run/docker.sock which
@@ -229,6 +230,7 @@ services:
           pids: 4096
     volumes:
       - upsnap_data:/app/pb_data  # Named volume — bind mount to /var/gateway-data was desynced on Colima SSHFS (host dir stayed empty, data only visible inside VM); reconciled to single canonical store 2026-09-13
+      - upsnap_keys:/keys:ro   # Break-glass SSH key (/keys/maint) for remote poweroff of Spark/Fermi. Seed the named volume once with `docker run --rm -v gateway-stack_upsnap_keys:/k -v ~/.ssh/labadmin-maintenance:/src:ro alpine sh -c 'cp /src/maint /k/maint && chmod 600 /k/maint'`
     environment:
       - TZ=America/Los_Angeles
 
@@ -289,6 +291,7 @@ volumes:
   npm_db_data:       # Nginx Proxy Manager MariaDB — local to Shannon, moved off Fermi NAS 2026-09-12 so gateway doesn't depend on storage node availability
   prometheus_data:
   upsnap_data:       # Upsnap/PocketBase data dir (was bind-mounted to /var/gateway-data/upsnap; seeded from live container backup on 2026-08-29, reconciled single-store 2026-09-13)
+  upsnap_keys:       # Break-glass SSH key (/keys/maint, mode 600) for UPSnap remote poweroff of Spark/Fermi — named volume avoids Colima SSHFS permission issues
 
 networks:
   lab_network:
