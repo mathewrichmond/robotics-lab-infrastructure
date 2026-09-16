@@ -2,7 +2,7 @@
 
 This guide covers the complete first-time provisioning of **Spark** (`spark-902f`), the robotics lab's compute node for AI/ML inference and training. Spark runs Ollama, Open Web UI, OpenHands agent runtime, Triton (opt-in), and netdata monitoring, with 10GbE NFS mounts to Fermi's dataset library for ML training data access.
 
-## Current Status & TODOs (as of 2026-09-14)
+## Current Status & TODOs (as of 2026-09-15)
 
 | # | Item | State | Notes / how-to |
 |---|------|-------|----------------|
@@ -12,8 +12,8 @@ This guide covers the complete first-time provisioning of **Spark** (`spark-902f
 | 🟡 | vLLM standalone LLM server (Qwen3.8) | **CONFIGURED — weights pending** | Compose service + env vars added; image pinned arm64/cu130 (see "VLLM image pin" section). Blocked on pulling HF safetensors weights into Fermi NAS `/volume1/model-mgr/weights/qwen3.8/<version>/`. Once present: `sudo docker compose up -d vllm` → verify at :8000/v1/models → staged parity vs Ollama before flipping clients over. |
 | 🟡 | Open Web UI (:3000) / Netdata (:19999) | **PENDING** | Not yet started on this host. Bring up with `sudo docker compose up -d open-webui netdata`. Set `OPEN_WEBUI_ADMIN_PASSWORD` (or read it from first-boot logs). |
 | ⬜ | Triton bring-up (`--profile triton`) | **TODO — verify before enabling** | Discovery update: recent tags now ship linux/arm64 manifests (`25.03-py3` shows both amd64+arm64), so the old "no arm64 manifest" blocker is gone for newer releases. Still required before enablement: bump pin in `.env`, start via profile, then prove GB10 tensor-core use (same staged parity discipline as Ollama) — an arm64 manifest ≠ Blackwell runtime support. Ports re-homed to 9000/9001/9002 (vLLM owns :8000); UPSnap Spark record updated accordingly. See [Triton section](#triton-opt-in-on-this-host-profiles). |
-| ⬜ | Portainer Edge Agent → Shannon | **TODO** | Skipped during initial provisioning (vault sentinel present ⇒ `portainer_edge_enabled=false`). To connect now from any host with Docker access to Shannon: `scripts/portainer-edge-setup.sh spark-902f-edge-node-01` (writes edge key into this `.env`; idempotent per node name), then start the agent container / re-run compose so it registers against Shannon :9443. Requires a real vault passphrase first — see "No-vault provisioning behavior" below. Confirm in Shannon's Portainer UI that Spark shows as connected. |
-| ⬜ | UPSnap registration → Shannon dashboard | **TODO** | A Spark device record already exists in UPSnap (`p11wghbgr6yfbfu`) with planned ports incl. vLLM-http 8000 / metrics 9005, Triton 9000–9002 (re-homed), Ollama 11434, OpenWebUI 3000, Netdata 19999, plus remote poweroff via break-glass key `/keys/maint`. Verify on the UPSnap dashboard (upsnap.robotics-lab.org) that the node + ports flip online; re-sync if needed: `scripts/upsnap-register-stack.sh` (run where Shannon's gateway stack runs — Colima VM). Confirm WoL/poweroff works before relying on it for green-power ops. |
+| ✅ | Portainer Edge Agent → Shannon | **DONE — verified live** | Resolved 2026-09-15: admin credential reset on Shannon's instance; edge endpoint created and agent registered over the newly-published `:8000` tunnel port (`192.168.0.15:8000`). Confirmed connected from both sides — visible in Shannon's Portainer UI, plus a live ESTABLISHED TCP session between `192.168.0.15:8000` ↔ `192.168.0.163` (Spark control IP) observed on the host socket table at verification time. |
+| ✅ | UPSnap registration → Shannon dashboard | **DONE — verified live** | All three Spark NIC records present in UPSnap (`p11wghbgr6yfbfu`) with correct IDs/ports: SSH 22 + Ollama 11434 online; OpenWebUI 3000, Netdata 19999, Triton offline (accurate current state). Break-glass key `/keys/maint` is now mounted into the upsnap container via `upsnap_keys` named volume (recreated 2026-09-15), so remote poweroff will work once labadmin's authorized_keys on Spark includes the matching public key from vault. Re-sync if services change: `scripts/upsnap-register-stack.sh`. |
 | ⬜ | Fermi NFS mounts (`/mnt/datasets`, model registry) | **TODO** | Requires Fermi up with its NFS server running first. Run `scripts/setup-nfs-mount.sh` from this repo root, or manually per Phase 5 below. Then verify read access host-side and inside containers (`docker exec spark_webui ls /datasets`). OpenHands container also consumes `/datasets`. |
 
 > **Ordering suggestion:** Portainer + UPSnap are independent of each other (both target Shannon); do them after the local stack is fully healthy so remote monitoring reflects a stable node. Triton last — it's opt-in, non-blocking, and needs its own parity proof on GB10 before we trust it with model serving.
@@ -101,8 +101,10 @@ The system `ollama` service holds :11434 until stopped — compose cannot publis
 - **Zero-copy:** set `OLLAMA_DATA_DIR=/usr/share/ollama/.ollama` in `.env` so the container serves the exact existing model store (~122GB, no re-pull), then `sudo systemctl stop ollama && sudo systemctl disable ollama`.
 - **Fresh store:** leave default `/var/infra-data/ollama`, pull models again via WebUI/API after cutover.
 
-### No-vault provisioning behavior (Shannon gateway still recovering)
-The repo ships an inert placeholder at `provisioning/ansible/.vault_pass.txt` (tracked in git — its sentinel line marks it as "no real passphrase yet"). While that sentinel is present, `setup.sh` passes `-e portainer_edge_enabled=false -e ldap_identity_enabled=false`: Portainer Edge Agent deployment and SSSD/Authentik LDAP config are skipped for that run only, and break-glass key injection auto-skips because the key resolves empty without secrets loaded. Everything else (Docker packages, NVIDIA runtime registration, data dirs, WoL) proceeds — set your passphrase locally and re-run to converge those pieces; all tasks are idempotent. Local auth keeps working meanwhile because nsswitch stays files-first.
+### Vault / no-vault provisioning behavior
+The repo ships an inert placeholder at `provisioning/ansible/.vault_pass.txt` (tracked in git per `.gitignore`). **Status update (2026-09-15):** on Shannon this file now decrypts `vars/vault.yml` successfully (`ansible-vault view … --vault-password-file .vault_pass.txt` → RC 0), so the secrets needed for SSSD/LDAP, break-glass key injection, and Portainer edge registration ARE available to a playbook run from this checkout. If you provision Spark from a fresh clone without that passphrase, `setup.sh` falls back to `-e portainer_edge_enabled=false -e ldap_identity_enabled=false`: those two pieces are skipped for that run only while everything else (Docker packages, NVIDIA runtime registration, data dirs, WoL) proceeds — set your passphrase locally and re-run to converge; all tasks are idempotent. Local auth keeps working meanwhile because nsswitch stays files-first.
+
+> **Note:** the previously-truncated `vault_breakglass_public_key` in `vars/vault.yml` was repaired on 2026-09-15 to Shannon's real maintenance public key (`ssh-ed25519 AAAAC3NzaC1lZDI1… labadmin@shannon-20260726`). A backup of the prior encrypted file is at `/tmp/VARS_VAULT_ORIG_BACKUP.enc`. Re-provisioning Spark will now inject a valid break-glass pubkey into `labadmin/.ssh/authorized_keys`, which UPSnap uses for remote poweroff.
 
 > **Setting up / running ansible directly:** replace the sentinel line with a strong passphrase (>= 32 chars), `chmod 600 .vault_pass.txt`, then `git update-index --skip-worktree .vault_pass.txt` so local edits never show in git status or get committed/pull-clobbered. While the placeholder is still there, direct invocations just need the two feature flags:
 > ```bash
@@ -111,9 +113,12 @@ The repo ships an inert placeholder at `provisioning/ansible/.vault_pass.txt` (t
 >   -e portainer_edge_enabled=false -e ldap_identity_enabled=false --check
 > ```
 
-### Expected degraded state during bringup
-- **Fermi (.148)** up → NFS/MinIO reachable: `/mnt/datasets` mount + vector shipper sink work (`scripts/setup-nfs-mount.sh`).
-- **Shannon (.15)** down until gateway recovery → SSSD LDAP lookups fail over to local accounts; Portainer edge agent cannot register (skipped per above). Both self-heal on re-provisioning — no manual cleanup needed.
+### Degraded-state contingencies (if a dependency is down at provisioning time)
+Current status as of 2026-09-15: **both Shannon and Fermi are up.** Verified live from Shannon this session: Vault unsealed (:8200 / vault.robotics-lab.org), Prometheus :9090 with the `spark` scrape job already wired at `192.168.0.163:19999`, Authentik/LDAP healthy (`ldap://192.168.0.15:389`) ready for SSSD, UPSnap dashboard live (upsnap.robotics-lab.org / `.15:8090`) with all three Spark NIC records synced, Portainer edge tunnel published on `.15:8000`. So a fresh provisioning run can converge LDAP + break-glass key injection immediately; only the Portainer admin credential reset is still outstanding (see TODO table).
+
+If either node *is* down when you provision:
+- **Fermi (.148)** up → NFS/MinIO reachable: `/mnt/datasets` mount + vector shipper sink work (`scripts/setup-nfs-mount.sh`). Down → those mounts/sink skip or fail over.
+- **Shannon (.15)** down → SSSD LDAP lookups fall back to local accounts; Portainer edge agent cannot register (skipped per above). Both self-heal on re-provisioning — no manual cleanup needed.
 
 ## Services Deployed via Docker Compose
 
@@ -346,7 +351,7 @@ The edge agent registers outbound to Shannon's Portainer CE (:9443 TLS). Registr
 # Then ensure the edge-agent service is up on Spark (compose profile or dedicated unit),
 # and confirm in Shannon's Portainer UI → Edge nodes that Spark shows as connected.
 ```
-> Requires a real vault passphrase first — while `provisioning/ansible/.vault_pass.txt` still holds its sentinel, provisioning passes `-e portainer_edge_enabled=false` and skips this step (see "No-vault provisioning behavior" above).
+> **Already done** — completed 2026-09-15: admin credential reset, endpoint created over the `:8000` tunnel, agent confirmed connected from both sides (see status table above). The commands remain here only for re-registration if the endpoint key ever needs rotating. For fresh provisioning runs without a vault passphrase available, `-e portainer_edge_enabled=false` still skips this step automatically.
 
 ### UPSnap registration → Shannon dashboard (power + service monitoring)
 UPSnap already has a **Spark device record** (`p11wghbgr6yfbfu`) with planned ports: SSH 22, VLLM-http 8000 / metrics 9005, Triton-http 9000 / grpc 9001 / metrics 9002 (re-homed off the :8000s so vLLM owns that range), Ollama 11434, OpenWebUI 3000, OpenHands 3001, Vector-syslog 514, Netdata 19999 — plus remote poweroff via the break-glass key at `/keys/maint` on `labadmin@192.168.0.163`.
