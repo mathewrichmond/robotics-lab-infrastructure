@@ -284,6 +284,39 @@ services:
     networks:
       - lab_network
 
+  # --- MCP SERVICE PLANE (lab-mcp-server) ---
+  # Canonical Model Context Protocol endpoint exposing the gateway services (Vault, Portainer CE,
+  # authentik, UPSnap, Prometheus) to any host on the LAN over HTTP — no SSH into shannon needed.
+  # network_mode: host so it binds :9100 directly and reaches every sibling service by localhost/LAN IP
+  # exactly like upsnap does; clients connect to http://shannon.local:9100/mcp with a bearer token.
+  # Build context is /Users/labadmin/mcp (synced from repo mcp/ by hosts/shannon/setup.sh).
+  lab_mcp:
+    build:
+      context: /Users/labadmin/mcp
+      dockerfile: Dockerfile
+    image: lab-mcp-server:latest
+    container_name: lab_mcp
+    restart: unless-stopped
+    network_mode: host   # binds 0.0.0.0:9100 on the Mac directly, like upsnap; no published ports needed
+    environment:
+      - MCP_AUTH_TOKEN=${MCP_AUTH_TOKEN}
+      - MCP_ALLOW_WRITES=${MCP_ALLOW_WRITES:-0}          # keep OFF (read-only) by default
+      - LAB_MCP_HOST=0.0.0.0
+      - LAB_MCP_PORT=9100
+      # Backends — all reachable via localhost from inside Colima's VM (host networking + published ports).
+      - VAULT_BASE_URL=http://localhost:8200
+      - VAULT_TOKEN=${VAULT_TOKEN:-}
+      - PORTAINER_BASE_URL=http://localhost:9000
+      - PORTAINER_API_KEY=${PORTAINER_API_KEY:-}         # preferred; falls back to user/pass below
+      - PORTAINER_USERNAME=${PORTAINER_USERNAME:-admin@robotics-lab.org}
+      - PORTAINER_PASSWORD=${PORTAINER_PASSWORD:-}
+      - AUTHENTIK_BASE_URL=http://localhost:${AUTHENTIK_PORT_HTTP:-9002}
+      - AUTHENTIK_API_TOKEN=${AUTHENTIK_API_TOKEN:-}     # authentik Admin → Tokens (internal API v2)
+      - UPSNAP_BASE_URL=http://localhost:8090
+      - UPSNAP_SUPERUSER_EMAIL=${UPSNAP_SUPERUSER_EMAIL:-labadmin@robotics-lab.org}
+      - UPSNAP_SUPERUSER_PASSWORD=${UPSNAP_SUPERUSER_PASSWORD:-}
+      - PROMETHEUS_BASE_URL=http://localhost:9090
+
 volumes:
   # Named volumes managed by Docker internally — avoids Colima SSHFS permission issues
   portainer_data:    # Portainer database (was bind-mounted to /var/gateway-data/portainer/data)

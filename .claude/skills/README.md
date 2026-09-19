@@ -1,0 +1,28 @@
+# Lab Services MCP — Skills
+
+Agent skills documenting how to use the robotics lab's canonical MCP endpoint (`http://shannon.local:9100/mcp`) from any host without SSH access to `shannon`.
+
+## Skills in this directory
+
+| Skill | Covers |
+|---|---|
+| [lab-services-mcp](lab-services-mcp/SKILL.md) | **Start here.** Endpoint URL, bearer-token auth setup for common clients (VS Code/Copilot, Claude Desktop, Python FastMCP client), full tool inventory, read-only-by-default safety model. |
+| [lab-vault-secrets](lab-vault-secrets/SKILL.md) | Vault KV v2 health/list/read/write patterns and gotchas. |
+| [lab-portainer-containers](lab-portainer-containers/SKILL.md) | Listing endpoints/containers across hosts, tailing logs, guarded start/stop/restart/remove actions. |
+| [lab-authentik-directory](lab-authentik-directory/SKILL.md) | Read-only user/app/outpost directory queries via authentik's internal API. |
+| [lab-upssnap-power](lab-upssnap-power/SKILL.md) | Device/port monitoring status plus the (guarded, best-guess-endpoint) power action tool. |
+| [lab-prometheus-monitoring](lab-prometheus-monitoring/SKILL.md) | Instant/range PromQL queries, scrape target health, alert rule state. |
+
+## How these skills are meant to be used
+
+- Each skill is self-contained but assumes you already have a valid bearer token for `http://shannon.local:9100/mcp` — see `lab-services-mcp` for where it lives (`/Users/labadmin/gateway-stack/.env`, key `MCP_AUTH_TOKEN`) and how to configure each client type.
+- Skills only document **verified** behavior of the server as deployed (fastmcp 4.x, read-only default). If a tool's signature or guard semantics change in `mcp/mcp_server.py`, update the matching skill before relying on stale docs.
+- The generic escape-hatch tool `lab_http_get` is intentionally NOT given its own skill; treat any use of it as deliberate, one-off, and read-only-by-convention — see the safety section in `lab-services-mcp`.
+
+## Keeping skills current
+
+After changing anything under `mcp/`:
+
+1. Redeploy: `hosts/shannon/deploy-mcp.sh` (syncs sources, rebuilds image, smoke-tests auth + handshake).
+2. Diff this directory against the new `@mcp.tool` signatures in `mcp/mcp_server.py`; fix arg names/ranges/default values where they drifted.
+3. Commit both together so a future reader can trust that docs match code at that commit.

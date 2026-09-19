@@ -1,0 +1,80 @@
+---
+name: lab-services-mcp
+description: Use when you need to inspect or operate robotics-lab gateway services (Vault secrets, Portainer containers, authentik users/apps/outposts, UPSNap power devices, Nginx Proxy Manager config, Prometheus metrics) from any host without SSH access. Provides one canonical MCP endpoint at http://shannon.local:9100/mcp with role-based bearer-token auth (mcp-user / mcp-operator / mcp-admin), optional real user/password login via LDAP/authentik, and a read-only-by-default safety model.
+---
+
+# Lab Services via MCP — Onboarding
+
+The robotics lab exposes **one canonical MCP server** for all gateway-plane services on `shannon` (the Mac Mini gateway). Any agent or human on any LAN host can use it over HTTP — no SSH, no per-service credentials in the client.
+
+## Endpoint & Auth
+
+- URL: `http://shannon.local:9100/mcp` (streamable-HTTP transport)
+- Two ways to authenticate; see [docs/mcp-auth-model.md](../../docs/mcp-auth-model.md) for full role matrix and setup steps:
+  - **Static bearer token** (`Authorization: Bearer <token>`) — value(s) stored as `MCP_AUTH_TOKEN` in `/Users/labadmin/gateway-stack/.env`. Ask the operator which tier you need; never hardcode or print it. Tokens without an explicit role default to admin-tier for backward compatibility with pre-existing clients.
+  - **Real user/password login** → `POST http://shannon.local:9100/login {"username","password"}` (verified against authentik's LDAP outpost), returns a scoped session token valid for ~8h plus your granted roles. Use this if you have a normal lab account rather than a dedicated API token.
+
+### Client configuration examples
+
+VS Code / Copilot MCP settings JSON (`~/.copilot/mcp.json`) — static-token form, currently in use on shannon:
+
+```json
+{
+  "mcpServers": {
+    "lab-gateway": {
+      "type": "http",
+      "url": "http://shannon.local:9100/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+Python (fastmcp v4) using a logged-in session instead of a static token:
+
+```python
+import httpx
+from fastmcp import Client
+
+r = httpx.post("http://shannon.local:9100/login", json={"username": "...", "password": "..."}, timeout=30)
+session_token, roles = r.json()["token"], r.json()["roles"]   # check what you actually got!
+
+async with Client("http://shannon.local:9100/mcp", auth=session_token) as c:
+    tools = await c.list_tools()          # only the tier-appropriate subset is visible to your role
+    result = await c.call_tool("whoami", {})  # always a good first call after connecting
+```
+
+## Tool inventory (by area)
+
+| Area | Tools | Notes |
+|---|---|---|
+| Auth / self | `whoami` | Returns your current subject, client id, granted roles, and token expiry. Always call this first after connecting to learn what you're allowed to see/do. Requires at least `mcp-user`. |
+| Vault | `vault_health`, `vault_list_secrets(path="secret/")`, `vault_read_secret(path)`, `vault_write_secret(path, data_json)` | KV v2, raft backend. `vault_read_secret`/`vault_write_secret` require the **admin** tier; listing only needs operator-or-higher. Write tool additionally requires server-side writes enabled (no per-call confirm flag). |
+| Portainer CE | `portainer_endpoints`, `portainer_containers(endpoint_id?)`, `portainer_container_logs(container_id, tail_lines)`, `portainer_container_action(container_id, action, confirm=true)` | Omit endpoint_id for shannon's local Docker; actions: start/stop/restart/remove — require **operator**-or-higher tier AND `confirm=true` AND server-side writes enabled. |
+| authentik | `authentik_users(limit=50..200)`, `authentik_apps()`, `authentik_outposts()` | Read-only directory queries via `/if/v2`. Operator-or-higher. |
+| UPSNap | `upsnap_devices()`, `upsnap_ports()`, `upsnap_power_action(device_id, action, confirm=true)` | Power actions guarded (writes flag + confirm); the execute-command API path is best-guess — verify against a real device before relying on it. Login quirk: PocketBase body field must be exactly `identity`. Requires **operator**-or-higher tier for all three tools. |
+| Nginx Proxy Manager | `npm_hosts()`, `npm_proxies()`, `npm_certificates()`, `npm_redirections()` | Read-only views of the gateway's proxy config at :81/:443 via `/api/nginx/*` endpoints (bare JSON arrays). Requires **operator**-or-higher tier; on shannon `NPM_API_TOKEN` is already configured so all four return live data. If it ever needs re-minting: v2.15 has no tokens UI section — mint via API (`POST /api/tokens` then `GET /api/tokens?expiry=365d&scope=user`). ⚠️ A missing `/api/` prefix returns HTTP 200 with an HTML SPA page, not a real error — if output looks like `<html>`, suspect URL construction first. |
+| Prometheus | `promql_query(promql, time_iso8601?)`, `promql_query_range(promql, start?, end?, step_seconds=300)`, `prometheus_targets()`, `prometheus_rules()` | v3 HTTP API at :9090; range query defaults to last hour UTC. Operator-or-higher. |
+| Escape hatch | `lab_http_get(base_url, path, token_header_value?)` | Read-only GET to any LAN service (MinIO fermi .148:9000, MLflow :5000, FiftyOne :5151, vLLM spark .163:8000, Triton/Ollama on spark). Server sends your header verbatim; you supply the credential value per call — nothing is stored server-side. Operator-or-higher. |
+
+## Roles quick reference
+
+- **mcp-user** — only `whoami`. Granted automatically as a base tier to everyone who can authenticate successfully.
+- **mcp-operator** — everything in the table above except Vault read/write secret tools. This is the intended default for day-to-day service inspection and (when writes are enabled) container/power actions.
+- **mcp-admin** — adds `vault_read_secret` / `vault_write_secret`. Treat this like root-equivalent access: use it sparingly, prefer operator-tier tokens wherever possible.
+
+Tools you don't have permission for aren't listed or callable at all from your client's perspective ("Unknown tool") — there's no way to probe whether they exist by trying them. See [docs/mcp-auth-model.md](../../docs/mcp-auth-model.md) for how roles get assigned (static token suffix vs. LDAP group membership).
+
+## Safety model
+
+- **Read-only by default.** The container runs with `MCP_ALLOW_WRITES=0`. Every mutating tool raises a `PermissionError` whose message explains exactly what is missing, unless the required conditions hold:
+  - All write tools need the operator to have started the server with `MCP_ALLOW_WRITES=1` (server-side policy), AND
+  - Portainer actions and UPSNap power actions additionally require you to pass `confirm=true` in that call's arguments (per-call intent).
+- Never assume writes are enabled — read the PermissionError text; it names the action and which condition failed. Ask the operator to flip the flag if genuinely needed.
+- Secrets returned by `vault_read_secret` or Portainer logs may contain credentials; do not echo them into chat, commits, or other services.
+
+## Operational notes
+
+- Server runs as container `lab_mcp` inside shannon's Colima Docker stack (`~/gateway-stack/`, repo copy at `hosts/shannon/docker-compose.yml`). Redeploy: `hosts/shannon/deploy-mcp.sh`.
+- Backend credential wiring lives in `~/gateway-stack/.env` on shannon (VAULT_TOKEN, PORTAINER_API_KEY / USERNAME+PASSWORD, AUTHENTIK_API_TOKEN, UPSNAP_SUPERUSER_EMAIL/PASSWORD). If a tool returns "missing backend credential", the operator must set that var and restart the container — you cannot fix it from the client side.
+- Tools return HTTP status + parsed JSON (truncated to ~20 KB) as text; treat non-2xx payloads as error context, not data.

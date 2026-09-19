@@ -34,6 +34,7 @@ Internal-only or already-covered platform services, registered in Upsnap as moni
 | shannon.local | Nginx Proxy Manager UI | 81 | Direct LAN only (admin) | Proxy rule administration — intentionally not DNS-proxied to itself |
 | shannon.local | Prometheus | 9090 | Internal only | Scrapes Netdata exporters: fermi `.148:19999`, spark `.163:19999` (see `templates/prometheus.yml.j2`) |
 | shannon.local | Upsnap | host networking | Local dashboard | Power + service status monitor; WoL broadcast via host net, remote shutdown via mounted maintenance key |
+| shannon.local | Lab MCP server (`lab_mcp`) | 9100 | Internal LAN (bearer-token auth) | Canonical Model Context Protocol endpoint exposing Vault/Portainer/authentik/UPSnap/Prometheus as tools — lets agents on any host operate gateway services without SSH. Read-only by default (`MCP_ALLOW_WRITES=0`); see `.claude/skills/lab-services-mcp/SKILL.md`. Source: `mcp/mcp_server.py`, deploy: `hosts/shannon/deploy-mcp.sh` |
 | fermi.local | PostgreSQL | 5432 | Internal only | MLflow tracking backend (`/volume2/postgres-data`) |
 | fermi.local | pgAdmin | 8080→80 | Public via `pgadmin.robotics-lab.org` | DB administration UI |
 | fermi.local | MariaDB (NPM DB) | 3306 | Internal only | Nginx Proxy Manager database — cross-node dependency: shannon's proxy container connects here directly |
