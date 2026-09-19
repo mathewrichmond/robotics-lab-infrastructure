@@ -1,0 +1,173 @@
+# MCP Server — Authentication & Role Model
+
+**Last verified against live deployment on 2026-09-18** (FastMCP 4.0.5; LDAP login + role gating + admin-gated Vault reads all exercised end-to-end with real credentials)
+<!-- Sources checked: /Users/labadmin/mcp/mcp_server.py (~1040 lines), ~/gateway-stack/docker-compose.yml lab_mcp block, ~/gateway-stack/.env -->
+
+The `lab-mcp-server` (`http://shannon.local:9100/mcp`) exposes the gateway's core services as MCP tools for AI agents and scripts on any LAN host. This document describes **how authentication works**, **what each role can do**, and **the setup steps an operator must complete once per environment**. Read this before wiring a new client or granting access to another person.
+
+---
+
+## Two-layer auth model
+
+There are two independent layers; both must be satisfied in sequence for a tool call to succeed:
+
+| Layer | What it checks | Where enforced |
+|---|---|---|
+| 1. Identity (who are you?) | A valid credential — either a static bearer token, or a session minted via `POST /login` from real LDAP/authentik credentials | FastMCP's built-in auth middleware on the `/mcp` route + our custom `LabAuthProvider.verify_token()` |
+| 2. Authorization (what may you do?) | The caller's role tier (`mcp-user` ⊂ `mcp-operator` ⊂ `mcp-admin`) is sufficient for each specific tool being called | Per-tool gate: `@mcp.tool(auth=_gate(ROLE_X))`, backed by FastMCP's `require_roles(...)` helper |
+
+A request that fails Layer 1 gets HTTP **401** before any tool logic runs. A request that passes Layer 1 but whose token lacks a required role never even *sees* the tool — FastMCP hides tools gated above your tier from `tools/list` and returns **"Unknown tool"** if you try to call one directly (verified live). This means an operator-tier client cannot probe which admin-only tools exist, unlike a naive "forbidden" response.
+
+---
+
+## Roles matrix
+
+Roles are **cumulative**: every higher tier implicitly carries all lower tiers' permissions. The gate on each tool is set at exactly the highest tier it needs; there is no per-tool allowlist beyond that single check.
+
+| Tool | Gate | mcp-user | mcp-operator | mcp-admin |
+|---|---|:--:|:--:|:--:|
+| `whoami` | `ROLE_USER` | ✅ | ✅ | ✅ |
+| `vault_health`, `vault_list_secrets` | none (auth only, **intentionally** ungated so any authenticated caller can see what exists) | ✅ | ✅ | ✅ |
+
+> Note: listing secret *paths* at base tier is a deliberate design choice — it lets agents discover what's available while the actual values stay admin-only. If you'd rather hide paths from non-admins too, change both tools to `_gate(ROLE_ADMIN)`.
+| `portainer_endpoints`, `portainer_containers`, `portainer_container_logs` | none | ✅ | ✅ | ✅ |
+| `authentik_users/apps/outposts` | none | ✅ | ✅ | ✅ |
+| `upsnap_devices`, `upsnap_ports` | none | ✅ | ✅ | ✅ |
+| `promql_query(_range)`, `prometheus_targets/rules` | none | ✅ | ✅ | ✅ |
+| `lab_http_get` (escape hatch, read-only GETs) | none | ✅ | ✅ | ✅ |
+| `vault_read_secret(path)` | **ROLE_ADMIN** | ❌ hidden | ❌ hidden | ✅ |
+| `vault_write_secret(path, data_json)` | ROLE_ADMIN + writes flag | ❌ | ❌ | ✅* |
+| `portainer_container_action(...)` | **ROLE_OPERATOR** + confirm + writes flag | ❌ hidden | ✅* | ✅* |
+| `upsnap_power_action(device_id, action, ...)` | **ROLE_OPERATOR** + confirm + writes flag | ❌ hidden | ✅* | ✅* |
+| `npm_hosts`, `npm_proxies`, `npm_certificates`, `npm_redirections` | **ROLE_OPERATOR** (+ needs `NPM_API_TOKEN`) | ❌ hidden | ✅† | ✅† |
+
+\* "✅*" = passes the role gate; still subject to the server-wide read-only policy (`MCP_ALLOW_WRITES=0` by default) and/or a per-call `confirm=true`. See [Safety model](#safety-model).
+† "✅†" = passes the role gate **and returns live data on shannon** — `NPM_API_TOKEN` is configured in `.env` (365-day token minted 2026-09-18, valid until ~2027-09-18; re-mint procedure below if it ever expires). Until such a token exists, these tools return setup instructions instead of data. All four verified end-to-end via MCP on 2026-09-18.
+
+Role names are configurable via env vars (`MCP_ROLE_USER`, `MCP_ROLE_OPERATOR`, `MCP_ROLE_ADMIN`) with defaults `mcp-user` / `mcp-operator` / `mcp-admin`; changing them requires updating every client's expectations accordingly.
+
+---
+
+## How credentials map to roles
+
+### Option A: Static bearer tokens (simplest, for scripts/agents you trust directly)
+
+Set in `~/gateway-stack/.env`:
+
+```
+MCP_AUTH_TOKEN=<token1>[,<token2>=<role>,...]
+```
+
+- An entry **without** an explicit role defaults to the highest tier (`mcp-admin`) — this is intentional backward-compatibility so existing clients keep working unchanged after auth was added.
+- An entry with an explicit role gets exactly that tier (and everything below it). Example currently in use on shannon: a second token explicitly set to `=mcp-operator` exists purely as a lower-privilege test credential; no LDAP account needed to exercise operator-tier behavior locally.
+- Unknown/typo'd role names fail closed to base tier only and log a warning at startup rather than guessing admin.
+
+### Option B: Real user/password login via LDAP/authentik (recommended for humans)
+
+The server exposes **two extra HTTP routes** alongside `/mcp`:
+
+| Route | Method | Purpose |
+|---|---|---|
+| `/login` | POST | Body: `{"username": "...", "password": "..."}` → verifies against the goauthentik LDAP outpost (`LDAP_BASE_URL`, default `http://localhost:389`) using simple bind + group search, then mints an opaque session token valid for `LAB_MCP_SESSION_TTL` seconds (default 28800 = 8h). Response includes `{token, subject, roles, expires_at}`. Bad credentials and unreachable-LDAP both return a uniform **401** to avoid user enumeration. |
+| `/whoami` (HTTP route) / `whoami` (MCP tool) | GET / tools/call | Echoes the current caller's subject + granted roles — call this first after logging in to confirm what you got. |
+
+Role assignment comes from **group membership**, not per-user config:
+
+| authentik group name (env-overridable) | Grants tier |
+|---|---|
+| `mcp-users` (`MCP_GROUP_USER`) | mcp-user |
+| `mcp-operators` (`MCP_GROUP_OPERATOR`) | mcp-operator (+ user) |
+| `lab-admins`, `mcp-admins` (`MCP_GROUP_ADMIN`) | mcp-admin (+ operator + user) |
+
+**Current real state of the directory (verified 2026-09-18):** only one MCP-relevant group exists in goauthentik — **`cn=lab-admins,ou=groups,dc=lab,dc.local`**, whose members are `matr` and `labadmin`. The `.env` on shannon sets `MCP_GROUP_ADMIN=lab-admins,mcp-admins`, so those users log in with full admin tier (`mcp-user + mcp-operator + mcp-admin`). There is **no dedicated operator-tier LDAP group yet**; an operator-tier credential currently exists only as a static token entry (`...=mcp-operator`) in `MCP_AUTH_TOKEN`. If you want an intermediate role for someone who should not read Vault secrets, create a group (e.g., `lab-operators`) in authentik's UI (Directory → Groups), add the user to it, then append that name to `MCP_GROUP_OPERATOR` in `~/gateway-stack/.env` — no code change or rebuild needed.
+
+> ⚠️ **LDAP cache gotcha (verified 2026-09-18):** goauthentik's LDAP provider runs with cached search mode; group memberships written directly into its Postgres database do NOT appear via LDAP until the server is restarted (`docker restart authentik_server`). A test account inserted at DB level initially logged in as base-tier only and showed all four `npm_*` tools hidden ("Unknown tool"); after restarting `authentik_server`, the same login returned full admin tier and live NPM data through MCP. If a user "can log in but has no roles", check this first before suspecting the mapping code.
+
+A user who is a member of none of these groups still gets the base `mcp-user` tier on successful login — this keeps "can authenticate" and "has any MCP access at all" decoupled, so you can grant read-only visibility broadly without accidentally granting write capability. If group lookup itself fails (e.g., wrong search base DN), the server logs a warning but still grants base tier rather than denying outright.
+
+Matching details: membership is checked by reading each matched user entry's **`memberOf`** attribute and substring-matching it against every configured group name (case-insensitive). Note that in this environment the installed `ldap3` build has a broken high-level Entry API (`entry.dn`, `.attributes_for_read_only` raise errors); the code therefore reads raw results from `conn.response` directly — do not "simplify" this back to the Entry API without re-testing.
+
+---
+
+## NPM API & token setup (one-time operator step)
+
+The four `npm_*` tools call Nginx Proxy Manager's REST API (`NPM_BASE_URL`, default in code is `http://shannon.local:81`; shannon's `.env` sets it to `http://localhost:81` — both resolve correctly from inside the Colima VM since `lab_mcp` runs with host networking there). Unlike Vault/Portainer/authentik, **no shared admin credential exists for NPM** — it uses per-user JWT tokens minted through its own API. A 365-day token was configured on 2026-09-18 and lives as `NPM_API_TOKEN=` in `~/gateway-stack/.env`.
+
+### Real API shape (verified live against v2.15.1)
+
+- All read endpoints are under `/api/...` and return a **bare JSON array** (not wrapped in `{results: [...]}`):
+  - `GET /api/nginx/proxy-hosts`, `GET /api/nginx/redirection-hosts`, `GET /api/nginx/certificates`
+- ⚠️ Hitting the same path *without* the `/api/` prefix returns HTTP 200 with NPM's HTML SPA page instead of an error — this was exactly how a missing-prefix bug silently produced "HTML instead of JSON" responses through MCP before being caught on 2026-09-18. If you ever see tool output that looks like `<html>...`, suspect URL construction, not auth.
+- Field shapes used by the tools: host name is derived from the `domain_names` list (not a single `name` field); certificate expiry lives in `expires_on`; redirection targets may be either a plain string or a `{host, port}` object (both tolerated).
+
+### Re-minting a token when it expires (~2027-09-18)
+
+NPM has **no "Settings → Tokens" UI section** — tokens are minted via two API calls with your NPM account password (a separate credential store from authentik/LDAP):
+
+```bash
+# 1. Short-lived JWT for establishing identity
+SHORT=$(curl -s http://localhost:81/api/tokens \
+  -H 'Content-Type: application/json' \
+  -d '{"identity":"you@robotics-lab.org","secret":"<npm-password>"}' | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')
+
+# 2. Exchange it for a long-lived token, then save into .env
+LONG=$(curl -s "http://localhost:81/api/tokens?expiry=365d&scope=user" -H "Authorization: Bearer $SHORT" | python3 -c 'import sys,json;print(json.load(sys.stdin)[0]["token"])')
+echo "NPM_API_TOKEN=$LONG"   # replace the existing line in ~/gateway-stack/.env (keep exactly one)
+```
+
+Then restart the container so it picks up the new env value: `cd ~/gateway-stack && export DOCKER_HOST="unix://$HOME/.colima/default/docker.sock"; docker-compose up -d --force-recreate lab_mcp`.
+
+After this, operator-tier and admin-tier callers get live data; user-tier callers still can't see these tools at all (role gate).
+
+---
+
+## Safety model (unchanged from before auth was added)
+
+- **Read-only by default.** The container runs with `MCP_ALLOW_WRITES=0` in `.env`. Every mutating tool (`vault_write_secret`, `portainer_container_action`, `upsnap_power_action`) raises a `PermissionError` naming the exact action and which condition is missing — role tier, writes flag, or per-call `confirm=true` — unless *all* required conditions hold.
+- Role gating does not weaken this: passing the role check for a write tool only gets you to the next guardrail; it never bypasses `MCP_ALLOW_WRITES` or the confirm requirement.
+- Secrets returned by any read tool may contain credentials; do not echo them into chat logs, commits, or other services.
+
+---
+
+## Client configuration examples (updated)
+
+VS Code / Copilot MCP settings JSON (`~/.copilot/mcp.json`) — static token form (what's currently wired up):
+
+```json
+{
+  "mcpServers": {
+    "lab-gateway": {
+      "type": "http",
+      "url": "http://shannon.local:9100/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+Python fastmcp v4 client using a **logged-in session** instead of a static token:
+
+```python
+import httpx, json
+from fastmcp import Client
+
+# Step 1: log in with real credentials to get a scoped session token.
+r = httpx.post("http://shannon.local:9100/login",
+               json={"username": "you", "password": "..."}, timeout=30)
+session_token = r.json()["token"]          # valid for LAB_MCP_SESSION_TTL seconds
+print(r.json())                            # also shows subject + roles granted
+
+# Step 2: use it exactly like any bearer token from here on out.
+async with Client("http://shannon.local:9100/mcp", auth=session_token) as c:
+    tools = await c.list_tools()           # only the tier-appropriate subset is visible
+    result = await c.call_tool("whoami", {})
+```
+
+---
+
+## Operational notes (unchanged, plus new items)
+
+- Server runs as container `lab_mcp` inside shannon's Colima Docker stack (`~/gateway-stack/`). Redeploy after code or env changes: `cd ~/gateway-stack && export DOCKER_HOST="unix://$HOME/.colima/default/docker.sock"; docker-compose build lab_mcp && docker-compose up -d --force-recreate lab_mcp`.
+- **Vault KV v2 path handling:** all secrets in this lab live under a KV v2 mount (`secret/`), whose API paths include a `/data/` segment. Both `vault_read_secret` and `vault_write_secret` accept either form: passing `secret/foo` (or `v1/secret/foo`) is transparently rewritten to `v1/secret/data/foo`, while an explicit `.../data/...` path is passed through unchanged. Verified live against `secret/mcp-selftest`.
+- Backend credential wiring lives in `~/gateway-stack/.env` on shannon. New vars added for this feature set: `NPM_BASE_URL`, `NPM_API_TOKEN`, `LDAP_BASE_URL`, plus the group-mapping trio `MCP_GROUP_USER` / `MCP_GROUP_OPERATOR` / `MCP_GROUP_ADMIN` (all with sensible defaults already wired into the compose file — only need to be overridden if you move services or rename groups).
+- The source of truth for user identity is authentik/LDAP, not a parallel credential store inside the MCP server itself — there are no per-user passwords stored or checked by `mcp_server.py`; it always defers to the LDAP outpost via simple bind + group search. Bind DN format that works against this goauthentik outpost: `cn=<local_part>,ou=users,dc=lab,dc=local`.
