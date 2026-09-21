@@ -29,7 +29,7 @@ btrfs_disable_cow: true  # Triggers chattr +C validation playbook task for paths
 # Both exports use all_squash→labadmin(1000:1000), so dataset-library mode "0775"
 # grants Spark full read-write access as the owning UID/GID without additional ACLs.
 fermi_directories:
-  - path: "/volume1/dataset-library"   # ML training data — HDD pool (CoW enabled)
+  - path: "/volume1/dataset-library"   # ML training data — HDD pool (CoW enabled); also MinIO's /data mount + NFS export target (see docker-compose.yml `minio` service)
     mode: "0775"
     cow_enabled: true
   - path: "/volume1/model-registry"    # Model weights/artifacts — HDD pool (CoW enabled)
@@ -41,10 +41,10 @@ fermi_directories:
   - path: "/volume2/docker-stacks/ml-storage" # Docker stack configs/volumes for ML services — SSD volume (CoW disabled)
     mode: "0750"
     cow_enabled: false
-  - path: "/volume1/dataset-mgr/s3_data"     # MinIO S3 object storage data — HDD pool (CoW enabled)
+  - path: "/volume1/dataset-mgr/s3_data"     # Legacy/secondary S3 data dir — HDD pool (CoW enabled); unused by current compose stack, retained for forward-compat
     mode: "0755"
     cow_enabled: true
-  - path: "/volume1/dataset-mgr/master"      # Master dataset library for fiftyone — HDD pool (CoW enabled)
+  - path: "/volume1/dataset-mgr/master"      # Master dataset library (FiftyOne is NOT run on Fermi — it has no headless server mode and was removed from the stack; use this interactively on Spark/Oppy) — HDD pool (CoW enabled)
     mode: "0775"
     cow_enabled: true
   - path: "/volume2/postgres-data"     # PostgreSQL data — SSD volume (CoW disabled for DB perf)

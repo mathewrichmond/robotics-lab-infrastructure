@@ -1,6 +1,8 @@
 # Fermi NAS — First-Time Setup Guide
 
-This guide covers the complete first-time provisioning of **Fermi**, the robotics lab's storage/NAS node. Fermi runs PostgreSQL, pgAdmin, MariaDB (for NPM), and MinIO on an Asustor ADM system with Btrfs-backed volumes. It also serves NFS exports that compute nodes (Spark) mount for ML training data access over 10GbE.
+This guide covers the complete first-time provisioning of **Fermi**, the robotics lab's storage/NAS node. Fermi runs PostgreSQL, pgAdmin, MariaDB (for NPM), MinIO object storage, MLflow tracking, a model dispatcher service, Netdata monitoring, and a Portainer Edge agent — all in Docker Compose on an Asustor ADM appliance with Btrfs-backed volumes. It also serves NFS exports that compute nodes (Spark) mount for ML training data access over 10GbE.
+
+> **Platform note:** Fermi is an embedded NAS appliance, not a standard Ubuntu/Debian box. There is no `apt`, and the opkg feed does not provide the tools we need — so this host is provisioned entirely with plain-bash scripts (`provision-local.sh` / `provision-root.sh`) instead of Ansible, and every `docker` invocation requires `sudo`.
 
 ## Host Overview
 
@@ -8,32 +10,39 @@ This guide covers the complete first-time provisioning of **Fermi**, the robotic
 |---|---|
 | **Hostname** | `fermi.local` (`fermi`) |
 | **IP Address** | `192.168.0.148` (2.5GbE control) / `192.168.0.149` (Fermi-side SFP+/10GbE uplink; Spark's client address on that link is `.165`) |
-| **OS** | Asustor ADM (Ubuntu/Debian-based Linux) |
+| **OS** | Asustor ADM NAS appliance (embedded; no apt/opkg toolchain for provisioning — plain-bash scripts instead of Ansible) |
 | **UID/GID** | `labadmin` = 1000:1000 |
 | **Disk Layout** | `/volume2/` = SSD (databases), `/volume1/` = HDD pool (datasets, models) |
 
 ## Connection Model — Run Setup ON the Target Host
 
-> **Important:** Fermi is provisioned by running `./setup.sh` **directly on this host**
-> (via physical/console access or VSCode Remote-SSH). The Ansible playbook uses
-> `ansible_connection=local`, so no SSH daemon is required for initial provisioning. After
-> setup completes, remote management happens via Docker APIs and Portainer Edge agents over the
+> **Important:** Fermi is provisioned by running `bash setup.sh` **directly on this host**
+> (via physical/console access or VSCode Remote-SSH), since there's no local package manager to
+> bootstrap Ansible from. No SSH daemon is required for initial provisioning. After setup
+> completes, remote management happens via Docker APIs and Portainer Edge agents over the
 > network — you do not need to SSH in again unless troubleshooting at the OS level.
 
 ## Services Deployed via Docker Compose
 
-| Container | Image | Port(s) | Purpose | Data Volume |
-|---|---|---|---|---|
-| `nas_postgres` | postgres:16-alpine | 5432 | PostgreSQL for Grafana metrics DB | `/volume2/postgres-data` (SSD, CoW disabled) |
-| `nas_pgadmin` | dpage/pgadmin4 | 8080 | Web-based PostgreSQL admin UI | Docker-managed |
-| `npm_db` | mariadb:10.11 | — | MariaDB backend for Nginx Proxy Manager DB | `/volume2/npm-db` (SSD, CoW disabled) |
-| `minio` | minio:latest | 9000/9001 | S3-compatible object storage for artifacts | Docker-managed |
+All commands below require `sudo docker ...` (LabAdmin has no direct access to the socket).
 
-> **Note:** Fermi does not run a reverse proxy or Authentik — those live on Shannon. Fermi's containers are accessible directly via port mappings and are registered with Shannon's Portainer as an Edge Agent.
+| Container | Image / Build Source | Port(s) | Purpose | Data Volume |
+|---|---|---|---|---|
+| `nas_postgres` | postgres:16-alpine | 5432 | PostgreSQL for Grafana metrics DB + MLflow tracking backend | `/volume2/postgres-data` (SSD, CoW disabled) |
+| `nas_pgadmin` | dpage/pgadmin4 | 8080 | Web-based PostgreSQL admin UI | Docker-managed |
+| `npm_db` | mariadb:10.11 | — | MariaDB backend for Nginx Proxy Manager DB | `/volume2/mariadb-data` (SSD, CoW disabled) |
+| `nas_minio` | quay.io/minio/minio:latest | 9000/9001 | S3-compatible object storage for artifacts/datasets | `/volume1/dataset-library` (HDD pool) |
+| `fermi-minio-init-1` | same image as nas_minio (bundles `mc`) | — | One-shot init job: creates the three default buckets (`datasets`, `models`, `telemetry-mcap`) via bundled `mc`; exits 0 on success | shares MinIO volume |
+| `nas_mlflow` | local build (`services/mlflow/Dockerfile`, base ghcr.io/mlflow/mlflow:v2.10.0 + psycopg2-binary/boto3) | 5000 | ML experiment tracking server (Postgres backend, S3 artifact store) | Docker-managed |
+| `nas_model_dispatcher` | local build (`services/dispatcher/`) — intentionally has **no** explicit image tag so Compose doesn't try a remote pull | 5050 | Webhook bridge between MLflow promotions and Triton/Ollama serving engines | `/volume1/model-mgr/weights`, shared telemetry log dir |
+| `nas_netdata` | netdata/netdata:v2.0.3 (pinned) | 19999 | Real-time host/container telemetry (Docker socket only; no /proc or /sys mounts on this host) | named volume `netdata_data` |
+| `portainer_edge_agent` | portainer/agent:2.21.5 (pinned) | — | Outbound-only Edge agent registering Fermi with Shannon's Portainer | Docker-managed |
+
+> **Note:** MinIO is pulled from `quay.io/minio/minio`, not Docker Hub — MinIO delisted all of its official repos there after pivoting to AIStore. The image conveniently bundles the `mc` client, which is what lets us avoid a separate `minio/mc` container for bucket init. FiftyOne was removed from this stack (see [docker-compose.yml](docker-compose.yml) comments for rationale).
 
 ## Secrets Configuration
 
-Fermi uses a `.env` file (not Ansible Vault) for Docker Compose secrets because the `storage` role in `playbook.yml` does **not** include `vars_files: [vars/vault.yml]`. You must manually create and edit `.env`.
+Fermi uses a plain `.env` file for Docker Compose secrets — there is no vaulting layer on this host, so you must manually create and edit it with real values.
 
 ### Required Secret Variables
 
@@ -69,11 +78,10 @@ Fermi uses a `.env` file (not Ansible Vault) for Docker Compose secrets because 
 git clone <repo-url> robotics-lab-infrastructure
 cd robotics-lab-infrastructure/hosts/fermi
 
-# Ensure Docker is installed on Fermi
-sudo apt update && sudo apt install -y docker.io
-
-# Install Ansible if you plan to run the storage provisioning playbook
-sudo apt install -y ansible
+# Verify Docker Engine + Compose are available (installed via AppCentral, NOT apt —
+# Asustor ADM has no usable package manager for this). Both must be in /usr/local/bin.
+docker --version          # expect v29.x
+docker compose version    # expect v5.x
 ```
 
 ### Phase 2: Create and Configure .env
@@ -82,10 +90,10 @@ Use the interactive setup script, or do it manually:
 
 **Option A — Automated (recommended):**
 ```bash
-./setup.sh
-# Follow prompts; edit secrets when prompted. The script delegates all validation
-# and deployment to Ansible playbooks.
-# No manual per-variable bash validation is performed — Ansible handles idempotency.
+bash setup.sh
+# Follow prompts; edit secrets when prompted. The script validates .env, then runs the two
+# provisioning scripts (provision-local.sh for non-privileged work, provision-root.sh for
+# sudo-gated steps) before deploying the Docker Compose stack. Both scripts are safe to re-run.
 ```
 
 **Option B — Manual:**
@@ -95,40 +103,47 @@ $EDITOR .env
 # Replace all changeme-* and your-*-here values with real passwords/keys.
 ```
 
-### Phase 3: Provision Storage Directories & NFS Exports (Ansible)
+### Phase 3: Provision Storage Directories & NFS Exports (bash scripts)
 
-The Ansible `storage` role handles Btrfs CoW attributes, directory creation, and NFS export configuration. Run this from the provisioning directory:
+Two plain-bash scripts handle Btrfs CoW attributes, directory creation, ownership fixes, and NFS export configuration — no Ansible involved on this host. Run them in order from `hosts/fermi`:
 
 ```bash
-cd ../../provisioning/ansible
-ansible-playbook -i inventory.ini playbook.yml --limit storage
+# Non-privileged phase: creates the storage directory ledger (/volume1/dataset-library,
+# /volume1/model-registry, model-mgr weights, dataset-mgr paths, SSD ml-storage), applies
+# chattr +C only to empty SSD-backed paths, spot-checks writability, checks NFS daemon liveness.
+bash provision-local.sh
+
+# Sudo-gated phase: validates .env has no leftover placeholders, atomically deploys
+# /etc/exports (from provisioning/ansible/templates/nfs-exports.j2) and reloads it with
+# exportfs -ra, recursively chowns all host-mounted data dirs to 1000:1000 (Asustor creates new
+# directories owned by uid/gid 70 'admin', which would crash-loop containers otherwise).
+sudo bash provision-root.sh
 ```
 
-This will:
-1. Create `/volume1/dataset-library`, `/volume1/model-registry`, `/volume2/postgres-data` with correct permissions
-2. Apply `chattr +C` to SSD-backed database paths (CoW disabled for PostgreSQL/MariaDB performance) — only if directories are empty
-4. Deploy `/etc/exports` from `templates/nfs-exports.j2` with dual-path NFS exports:
-   - **Control path**: All nodes in `192.168.0.0/24` via 2.5GbE (Spark `.163`) — sync, standard rsize/wsize
-   - **Data path**: Spark's SFP/10GbE NIC (`192.168.0.165`) — async, noatime, rsize/wsize=1M for high-throughput transfers
-4. Restart the NFS server via `exportfs -ra`
+The resulting `/etc/exports` provides dual-path NFS exports:
+- **Control path**: All nodes in `192.168.0.0/24` via 2.5GbE (Spark `.163`) — sync, standard rsize/wsize
+- **Data path**: Spark's SFP/10GbE NIC (`192.168.0.165`) — async, noatime, rsize/wsize=1M for high-throughput transfers
+
+> If `exportfs -ra` doesn't take effect on Asustor ADM, enable/restart the "NFS Server" app from the NAS web UI instead — there is no systemd unit to restart here.
 
 ### Phase 4: Deploy Docker Compose Stack
 
 ```bash
 cd /path/to/fermi
-docker compose up -d
+sudo docker compose pull   # pulls quay.io/minio/minio and other remote images; builds local ones (mlflow, dispatcher)
+sudo docker compose up -d
 ```
 
-This starts PostgreSQL, pgAdmin, MariaDB (NPM DB), and Minio containers with your `.env`-injected secrets.
+This starts all nine services with your `.env`-injected secrets (see [Services Deployed](#services-deployed-via-docker-compose)). The one-shot `minio-init` job should exit cleanly (`Exited(0)`); if it's crash-looping, check the MinIO image tag in `docker-compose.yml`.
 
 ### Phase 5: Verify Services
 
 ```bash
-# Check all containers are running
-docker ps | grep nas_
+# Check all services are up (expect every service Up, and fermi-minio-init-1 Exited(0))
+sudo docker compose ps
 
 # Test PostgreSQL connectivity
-docker exec -it nas_postgres psql -U labadmin -d grafana -c "SELECT version();"
+sudo docker exec -it nas_postgres psql -U labadmin -d grafana -c "SELECT version();"
 
 # Test pgAdmin (open in browser at http://fermi.local:8080)
 echo $PGADMIN_DEFAULT_PASSWORD  # should match what you set
@@ -165,23 +180,26 @@ See [`hosts/dev/SETUP.md`](../../hosts/dev/SETUP.md) for full details including 
 
 | Check | Command / Action | Expected Result |
 |---|---|---|
-| Containers running | `docker ps \| grep nas_` | All 4 containers listed |
-| PostgreSQL accessible | `psql -h fermi.local -U labadmin -d grafana` | Connection succeeds |
+| All services up | `sudo docker compose ps` | postgres, pgadmin, npm_db, minio, mlflow, model_dispatcher, netdata, portainer_edge_agent all Up; fermi-minio-init-1 Exited(0) |
+| PostgreSQL accessible | `psql -h fermi.local -U labadmin -d grafana` (from another host) | Connection succeeds |
 | pgAdmin web UI | Open http://fermi.local:8080 in browser | Login with your email/password works |
-| NFS exports active | `showmount -e localhost` (on Fermi) | 3 exports listed |
+| NFS exports active | `showmount -e localhost` (on Fermi) | expected export paths listed |
 | Spark can mount datasets | On Spark: `ls /mnt/datasets/` | Dataset files visible after NFS setup |
 
 ## Troubleshooting
 
 ### CoW attribute not applied (`chattr +C`)
-If the Ansible playbook reports "WARNING: Path is not empty. Skipping chattr +C":
+If `provision-local.sh` reports "Skipping chattr +C — NOT empty":
 - This happens when directories already contain data (e.g., from a previous deployment).
-- **Resolution**: The database will still work, but Btrfs copy-on-write may cause fragmentation over time. To fix: back up data, wipe the directory, re-run `chattr +C`, then restore data.
+- **Resolution**: The database will still work, but Btrfs copy-on-write may cause fragmentation over time. To fix: back up data, wipe the directory, re-run `sudo chattr +C <path>`, then restore data.
 
 ### NFS mount fails on Spark
-- Ensure Fermi's NFS server is running: `systemctl status nfs-server` (on Fermi)
-- Check `/etc/exports` matches expected exports: `showmount -e localhost` (on Fermi)
-- On Spark, the 10GbE optimized mount (`/mnt/datasets`) is handled by `scripts/setup-nfs-mount.sh`, not Ansible fstab. Run that script on Spark after Fermi's NFS is ready.
+- Ensure Fermi's NFS daemon is actually running: `ps w | grep rpc.nfsd` (on Fermi) — Asustor has no systemd unit for this; if it isn't running, enable/restart "NFS Server" via the NAS web UI instead of trying `systemctl`.
+- Check `/etc/exports` matches expected exports and was reloaded: `showmount -e localhost` (on Fermi), or run `sudo exportfs -ra` after editing.
+- On Spark, the 10GbE optimized mount (`/mnt/datasets`) is handled by `scripts/setup-nfs-mount.sh`, not an fstab entry managed here. Run that script on Spark after Fermi's NFS is ready.
+
+### Testing a published port from Fermi itself fails ("connection refused")
+This is expected hairpin-NAT behavior — locally-generated traffic destined for one's own non-loopback IP bypasses PREROUTING/FORWARD entirely in the kernel, so it never hits dockerd's DNAT rules. Verify external access from another host on the LAN (e.g., Shannon: `curl http://fermi.local:<port>/health`). This is not a firewall or configuration bug.
 
 ### Minio web UI inaccessible
 - Default port is 9001 for console (9000 is API). Open http://fermi.local:9001 in browser.
@@ -198,6 +216,6 @@ If the Ansible playbook reports "WARNING: Path is not empty. Skipping chattr +C"
 
 - [`docker-compose.yml`](docker-compose.yml) — Service definitions with pinned image tags
 - [`.env.template`](.env.template) — Reference for all environment variables
-- [`../../provisioning/ansible/playbook.yml`](../../provisioning/ansible/playbook.yml) — Ansible orchestration (storage role has no vault vars_files)
-- [`../../provisioning/ansible/group_vars/storage.yml`](../../provisioning/ansible/group_vars/storage.yml) — Storage node variable definitions (directories, Btrfs settings)
-- [`../../provisioning/ansible/templates/nfs-exports.j2`](../../provisioning/ansible/templates/nfs-exports.j2) — NFS export configuration template
+- [`provision-local.sh`](provision-local.sh) / [`provision-root.sh`](provision-root.sh) — The two plain-bash provisioning scripts actually run on Fermi (no Ansible involved here)
+- [`../../provisioning/ansible/group_vars/storage.yml`](../../provisioning/ansible/group_vars/storage.yml) — Source-of-truth directory ledger that `provision-local.sh` mirrors manually (kept in sync by hand; no local Ansible runtime exists on Asustor ADM)
+- [`../../provisioning/ansible/templates/nfs-exports.j2`](../../provisioning/ansible/templates/nfs-exports.j2) — NFS export configuration template, copied verbatim to `/etc/exports` by `provision-root.sh`
