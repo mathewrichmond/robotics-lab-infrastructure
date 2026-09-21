@@ -1,0 +1,9 @@
+---
+# mgmt-monitoring role vars
+mgmt_monitoring_enabled: true
+node_exporter_version: "1.9.1"
+node_exporter_port: 19999
+node_exporter_binary: /usr/local/bin/node_exporter
+node_exporter_label: com.shannon.node-exporter
+node_exporter_log_dir: "{{ gateway_data_dir }}"
+node_exporter_release: "node_exporter-{{ node_exporter_version }}.darwin-{{ ne_arch }}"
