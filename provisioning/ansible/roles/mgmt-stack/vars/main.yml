@@ -1,0 +1,7 @@
+---
+# mgmt-stack role vars
+mgmt_stack_enabled: true
+mgmt_repo_branch: main
+mgmt_repo_remote: origin
+mgmt_stack_force: false
+mgmt_repo_url: "https://github.com/mathewrichmond/robotics-lab-infrastructure.git"

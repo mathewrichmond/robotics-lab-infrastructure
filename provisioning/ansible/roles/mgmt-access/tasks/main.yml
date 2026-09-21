@@ -1,0 +1,89 @@
+---
+# =============================================================================
+# mgmt-access — Central-Management Access Baseline
+# ----------------------------------------------------------------------------
+# One-time-ish baseline that makes the SSH mesh NON-INTERACTIVE. Idempotent —
+# safe to re-run on every converge (self-heals if sudoers/keys are clobbered).
+#
+# What it does on every node in mgmt-inventory.ini:
+#   1. Installs /etc/sudoers.d/90-lab-management granting the lab account
+#      (labadmin / LabAdmin) NOPASSWD:ALL, so `become: true` works without a
+#      password prompt on every future run. Access is still gated by SSH
+#      key authentication — the key remains the access gate.
+#   2. Re-injects the canonical per-host maintenance public key into the
+#      account's authorized_keys (self-healing after OS reimages or key
+#      rotation; rotate by updating the workstation keypair and, for the
+#      labadmin-maintenance key, vars/vault.yml).
+#   3. (Linux hosts with mgmt_docker_needs_sudo) adds the account to the
+#      group owning /var/run/docker.sock so interactive `docker` works after
+#      the next login (role tasks run via sudo in the meantime).
+# =============================================================================
+
+# Role vars live in vars/main.yml (mgmt_ssh_pub_key, mgmt_sudoers_file).
+# mgmt_ssh_pub_key prefers the vault value (canonical labadmin-maintenance
+# key); falls back to the .pub file next to the private key on the workstation.
+- name: Ensure sudoers.d directory exists
+  ansible.builtin.file:
+    path: /etc/sudoers.d
+    state: directory
+    owner: root
+    mode: "0755"
+
+- name: Grant passwordless sudo to the lab management account
+  ansible.builtin.copy:
+    content: "{{ ansible_user }} ALL=(ALL) NOPASSWD:ALL\n"
+    dest: "{{ mgmt_sudoers_file }}"
+    owner: root
+    group: "{{ 'wheel' if ansible_system == 'Darwin' else 'root' }}"
+    mode: "0440"
+    validate: "visudo -cf %s"
+
+- name: Verify passwordless sudo now works
+  ansible.builtin.command: sudo -n true
+  changed_when: false
+
+# labadmin_home_dir comes from group_vars/all.yml (/home/<user> on Linux,
+# /Users/<user> on macOS) — avoids getent, which macOS does not ship.
+- name: Ensure ~/.ssh directory exists with safe perms
+  ansible.builtin.file:
+    path: "{{ labadmin_home_dir }}/.ssh"
+    state: directory
+    owner: "{{ ansible_user }}"
+    mode: "0700"
+
+- name: Inject maintenance public key into authorized_keys (self-healing)
+  ansible.posix.authorized_key:
+    user: "{{ ansible_user }}"
+    state: present
+    key: "{{ mgmt_ssh_pub_key }}"
+    exclusive: false
+  when: mgmt_ssh_pub_key | length > 0
+
+# --- Docker group membership (fermi: LabAdmin not yet in the docker group) --
+- name: Stat the Docker socket to find its owning group
+  ansible.builtin.stat:
+    path: /var/run/docker.sock
+  register: docker_sock
+  failed_when: false
+
+- name: Look up Docker socket group name by gid
+  ansible.builtin.getent:
+    database: group
+    key: "{{ docker_sock.stat.gid }}"
+  register: docker_sock_group_entry
+  changed_when: false
+  failed_when: false
+  when: docker_sock.stat.exists
+
+- name: Add lab account to the Docker socket group (for interactive docker)
+  ansible.builtin.user:
+    name: "{{ ansible_user }}"
+    groups: "{{ docker_sock_group_entry[0].group }}"
+    append: true
+  when:
+    - mgmt_docker_needs_sudo | default(false)
+    - docker_sock.stat.exists
+    - docker_sock_group_entry | length > 0
+    - docker_sock_group_entry[0].group | length > 0
+  # Takes effect after the account's next login; until then the mgmt roles
+  # run docker via sudo (become: true).

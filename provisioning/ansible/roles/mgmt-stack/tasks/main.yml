@@ -1,0 +1,145 @@
+---
+# =============================================================================
+# mgmt-stack — Repo-Driven Stack Convergence (compute + storage hosts)
+# ----------------------------------------------------------------------------
+# Makes each node's service stack match the repository (source of truth):
+#
+#   1. Ensures the lab repo clone exists (git clone if missing).
+#   2. If the clone has LOCAL DRIFT (uncommitted tracked changes), saves a
+#      timestamped patch next to the clone (repo-drift-<host>-<ts>.patch)
+#      and discards the drift — the repo is canonical. Untracked files
+#      (host-local .env, runtime data) are NEVER touched.
+#   3. git fetch + reset --hard origin/<mgmt_repo_branch>.
+#   4. If the node's docker-compose.yml changed (or mgmt_stack_force=true)
+#      and a real .env exists, runs `docker compose up -d --remove-orphans`
+#      in hosts/<node>/ — the same command the local setup.sh used, now
+#      driven centrally.
+#   5. Creates hosts/<node>/.env from .env.template if (and only if) missing,
+#      then warns (and withholds compose-up) until the operator fills secrets.
+#   6. Reports the resulting container state.
+#
+# Host vars (set in mgmt-inventory.ini):
+#   mgmt_repo_clone_dir : absolute path of the repo clone on the node
+#   mgmt_stack_dir      : repo-relative compose dir (hosts/<node>)
+#
+# Toggle off per run:  -e mgmt_stack_enabled=false
+# Force recreate even if compose unchanged:  -e mgmt_stack_force=true
+# =============================================================================
+
+# Role vars live in vars/main.yml (mgmt_stack_enabled, mgmt_repo_branch, ...).
+- block:
+    # --- 1. Repo clone ------------------------------------------------------
+    - name: Check for existing repo clone
+      ansible.builtin.stat:
+        path: "{{ mgmt_repo_clone_dir }}/.git"
+      register: repo_clone
+
+    - name: Clone the lab repo (first time only)
+      ansible.builtin.git:
+        repo: "{{ mgmt_repo_url }}"
+        dest: "{{ mgmt_repo_clone_dir }}"
+        version: "{{ mgmt_repo_branch }}"
+      when: not repo_clone.stat.exists
+
+    # --- 2. Preserve local drift as a patch, then discard -------------------
+    - name: Check for uncommitted local changes in the clone
+      ansible.builtin.command: git -C "{{ mgmt_repo_clone_dir }}" status --porcelain
+      register: git_status
+      changed_when: false
+
+    - name: Save local drift as a timestamped patch before converging
+      ansible.builtin.command: >
+        git -C {{ mgmt_repo_clone_dir }} diff
+        > {{ mgmt_repo_clone_dir | dirname }}/repo-drift-{{ inventory_hostname }}-{{ now().strftime('%Y%m%d-%H%M%S') }}.patch
+      when: git_status.stdout | length > 0
+
+    - name: Discard uncommitted local changes (repo is canonical)
+      ansible.builtin.command: git -C "{{ mgmt_repo_clone_dir }}" checkout -- .
+      when: git_status.stdout | length > 0
+
+    - name: Note preserved drift
+      ansible.builtin.debug:
+        msg: >-
+          LOCAL DRIFT DETECTED on {{ inventory_hostname }} — a patch was
+          saved at {{ mgmt_repo_clone_dir | dirname }}/repo-drift-{{ inventory_hostname }}-*.patch
+          before converging to origin/{{ mgmt_repo_branch }}. If the changes
+          were intentional, review and apply it (git apply / git am).
+      when: git_status.stdout | length > 0
+
+    # --- 3. Converge to origin ------------------------------------------------
+    - name: Record pre-update compose checksum
+      ansible.builtin.command: sha256sum "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/docker-compose.yml"
+      register: compose_before
+      changed_when: false
+      failed_when: false
+
+    - name: Fetch latest from origin
+      ansible.builtin.command:
+        cmd: git -C "{{ mgmt_repo_clone_dir }}" fetch {{ mgmt_repo_remote }} "{{ mgmt_repo_branch }}"
+      changed_when: false
+
+    - name: Reset clone to origin/{{ mgmt_repo_branch }}
+      ansible.builtin.command: git -C "{{ mgmt_repo_clone_dir }}" reset --hard "{{ mgmt_repo_remote }}/{{ mgmt_repo_branch }}"
+
+    - name: Record post-update compose checksum
+      ansible.builtin.command: sha256sum "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/docker-compose.yml"
+      register: compose_after
+      changed_when: false
+      failed_when: false
+
+    - name: Determine whether the compose file changed
+      ansible.builtin.set_fact:
+        compose_changed: >-
+          {{ (compose_before.stdout | length > 0
+              and compose_after.stdout | length > 0
+              and compose_before.stdout.split()[0] != compose_after.stdout.split()[0])
+             or ((compose_before.stdout | length > 0) != (compose_after.stdout | length > 0)) }}
+
+    # --- 4. .env guard (create from template only if missing) ------------------
+    - name: Check for host .env file
+      ansible.builtin.stat:
+        path: "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/.env"
+      register: host_env
+      # Recorded BEFORE any template copy, so `host_env` reflects whether a
+      # real .env existed prior to this run.
+
+    - name: Create .env from .env.template (first deploy on this node)
+      ansible.builtin.command: cp "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/.env.template" "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/.env"
+      when: not host_env.stat.exists
+
+    - name: Warn that fresh .env needs real secrets
+      ansible.builtin.debug:
+        msg: >-
+          CREATED {{ mgmt_stack_dir }}/.env on {{ inventory_hostname }} from the
+          template — it still contains placeholders, so the stack deploy below
+          was WITHHELD. Fill in the secrets, then re-run with
+          `-e mgmt_stack_force=true` to deploy.
+      when: not host_env.stat.exists
+
+    # --- 5. Compose up when needed ---------------------------------------------
+    - name: Deploy/refresh the Docker Compose stack
+      ansible.builtin.shell: |
+        set -o pipefail
+        cd "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}"
+        docker compose up -d --remove-orphans
+      become: true
+      when:
+        - (compose_changed | bool) or (mgmt_stack_force | bool)
+        - host_env.stat.exists or (mgmt_stack_force | bool)
+
+    # --- 6. Report ---------------------------------------------------------------
+    - name: Report running containers after convergence
+      ansible.builtin.shell: "docker ps --format '{.Names}\\t{.Status}\\t{.Ports}'"
+      become: true
+      changed_when: false
+      register: container_report
+
+    - name: Show container report
+      ansible.builtin.debug:
+        msg: "{{ container_report.stdout_lines | default(['(no containers)']) | join('\n') }}"
+  when: mgmt_stack_enabled | bool
+
+- name: Stack convergence skipped for this host
+  ansible.builtin.debug:
+    msg: "mgmt-stack skipped (mgmt_stack_enabled=false)"
+  when: not (mgmt_stack_enabled | bool)
