@@ -2,20 +2,19 @@
 # =============================================================================
 # Fermi NAS — First-Time Setup Helper
 # -----------------------------------------------------------------------------
-# Delegates secrets management and provisioning to Ansible. Fermi's storage role
-# does NOT include vars_files: [vars/vault.yml] in playbook.yml, so secrets live
-# in the host-local .env file consumed by docker-compose.yml. This script copies
-# the template (if missing), opens your editor for secrets, then runs the
-# storage playbook + Docker Compose deploy — no per-variable bash validation.
-# Safe to re-run: existing .env is preserved unless you choose to overwrite;
-# Ansible tasks are idempotent and Docker compose up -d converges safely.
+# Fermi is an Asustor ADM appliance, NOT a standard Ubuntu/Debian box: there is no
+# apt package manager and no Ansible available locally (confirmed during bringup).
+# All provisioning therefore goes through the plain-bash scripts in this directory
+# (provision-local.sh for non-sudo work, provision-root.sh for sudo-gated NFS export
+# + ownership fixes), followed by `sudo docker compose up -d --build`. Secrets live
+# in the host-local .env file consumed by docker-compose.yml. Safe to re-run: existing
+# .env is preserved unless you choose to overwrite; both bash phases are idempotent and
+# Docker Compose converges safely on repeated invocations.
 # =============================================================================
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-ANSIBLE_DIR="$REPO_ROOT/provisioning/ansible"
 
 if [[ -t 1 ]]; then
     RED='\033[0;31m'   GREEN='\033[0;32m'   YELLOW='\033[1;33m'
@@ -60,25 +59,26 @@ echo -e "${NC}"
 log_info "Step 1/4 — Checking prerequisites..."
 
 missing=()
-command -v ansible-playbook &>/dev/null || missing+=("ansible")
-command -v docker &>/dev/null       || missing+=("docker")
+command -v docker &>/dev/null || missing+=("docker")
 
 if [[ ${#missing[@]} -gt 0 ]]; then
     log_error "Missing required tools: ${missing[*]}"
     echo ""
-    echo "Install on Fermi (Ubuntu/Debian):"
-    echo "  sudo apt update && sudo apt install -y ansible docker.io"
+    echo "Fermi is an Asustor ADM appliance (NOT standard Ubuntu/Debian) — there is no apt and"
+    echo "no Ansible available on this host. Docker must already be installed via AppCentral,"
+    echo "and all provisioning in this repo for Fermi uses the plain-bash scripts below instead."
     exit 1
 fi
 
-log_ok "Ansible: $(ansible-playbook --version | head -n1)"
-log_ok "Docker: $(docker --version)"
+log_ok "Docker: $(sudo docker --version)"
 
-if [[ ! -f "${REPO_ROOT}/provisioning/ansible/playbook.yml" ]]; then
-    log_error "playbook.yml not found — wrong directory?"
-    exit 1
-fi
-log_ok "Repo structure verified."
+for f in provision-local.sh provision-root.sh; do
+    if [[ ! -f "${SCRIPT_DIR}/${f}" ]]; then
+        log_error "${f} not found next to setup.sh — wrong directory?"
+        exit 1
+    fi
+done
+log_ok "Repo structure verified (provision-local.sh + provision-root.sh present)."
 
 # --- Step 2: Create .env from template (idempotent) --------------------------
 log_info "Step 2/4 — Preparing .env file..."
@@ -100,12 +100,13 @@ fi
 log_info "Step 3/4 — Secrets editor..."
 echo ""
 cat <<'INSTRUCTIONS'
-Fermi uses a .env file (not Ansible Vault) because the storage role in
-playbook.yml does NOT include vars_files: [vars/vault.yml].
+Fermi has NO local package manager or provisioning toolchain of its own, so all
+secrets live directly in this .env file (consumed by docker-compose.yml) rather than
+any vault system. There is nothing else to install on the host itself.
 
 Replace all 'changeme-*' and 'your-*-here' placeholder values with real secrets.
-Ansible handles all per-variable validation and service deployment — no
-manual per-variable validation needed here; the playbook handles it idempotently.
+provision-local.sh / provision-root.sh handle directory creation, CoW attributes, NFS
+exports, and ownership — no manual per-variable validation needed here; both scripts are idempotent.
 INSTRUCTIONS
 echo ""
 
@@ -113,22 +114,27 @@ if confirm "Open .env in your editor now?"; then
     ${EDITOR:-nano} "${SCRIPT_DIR}/.env" || { log_error "Editor failed."; exit 1; }
 fi
 
-# --- Step 4: Provision via Ansible + deploy stack (idempotent) ---------------
+# --- Step 4: Provision via plain-bash scripts + deploy stack -----------------
 log_info "Step 4/4 — Provisioning and deploying..."
 
-if confirm "Run Ansible storage playbook now?"; then
-    cd "$ANSIBLE_DIR"
-    ansible-playbook -i inventory.ini playbook.yml --limit storage
-    log_ok "Storage provisioning complete (Btrfs CoW, NFS exports)."
+if confirm "Run Phase 1 storage provisioning (non-sudo) now?"; then
+    bash "${SCRIPT_DIR}/provision-local.sh"
+    log_ok "Phase 1 complete (storage dirs, CoW attributes)."
+fi
+
+echo ""
+if confirm "Run Phase 2 root-gated provisioning (.env check, NFS exports, DB ownership)?"; then
+    sudo bash "${SCRIPT_DIR}/provision-root.sh"
+    log_ok "Phase 2 complete."
 fi
 
 echo ""
 if confirm "Deploy Docker Compose stack now?"; then
     cd "$SCRIPT_DIR"
-    docker compose up -d
+    sudo docker compose up -d --build
     echo ""
     log_ok "Stack deployed. Verifying:"
-    docker ps | grep fermi_ || true
+    sudo docker ps | grep nas_ || true
 fi
 
 echo ""
