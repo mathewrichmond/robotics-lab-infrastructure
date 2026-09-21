@@ -1,12 +1,23 @@
+# Central Prometheus scrape config (Shannon gateway).
+# Rendered by the gateway role into {{ gateway_stack_dir }}/prometheus-config/prometheus.yml
+# and consumed by the core_prometheus container.
+#
+# Per-host exporters (all on :19999, matching the existing convention):
+#   shannon : node_exporter binary under LaunchDaemon (roles/mgmt-monitoring)
+#   fermi   : netdata container (hosts/fermi/docker-compose.yml)
+#   spark   : netdata container (hosts/spark-902f/docker-compose.yml)
 global:
   scrape_interval: 15s
 scrape_configs:
-  - job_name: "gateway"
+  - job_name: "shannon"
     static_configs:
-      - targets: ["localhost:9090"]
+      - targets: ["192.168.0.15:19999"]
   - job_name: "fermi"
     static_configs:
       - targets: ["192.168.0.148:19999"]
   - job_name: "spark"
     static_configs:
       - targets: ["192.168.0.163:19999"]
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]

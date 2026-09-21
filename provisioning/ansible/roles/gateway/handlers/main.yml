@@ -8,3 +8,13 @@
     done
   become: true
 
+# Restart only the prometheus container so a changed scrape config takes
+# effect without touching the rest of the gateway stack (notify: "Restart
+# prometheus" from the "Deploy Prometheus config" task).
+- name: Restart prometheus
+  ansible.builtin.shell: |
+    set -o pipefail
+    DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock \
+      docker compose -f {{ gateway_stack_dir }}/docker-compose.yml restart prometheus
+  become: true
+
