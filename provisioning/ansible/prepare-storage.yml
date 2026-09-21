@@ -20,8 +20,11 @@
       - "/volume1/model-registry"    # Model weights/artifacts — HDD pool (CoW enabled)
 
     spark_directories:
-      - { path: "/var/infra-data/ollama", mode: "0755" }
+      # (Ollama retired 2026-09-20 — /var/infra-data/ollama removed; vLLM is the
+      #  sole LLM engine, weights come from the Fermi NFS model-mgr export.)
       - { path: "/var/infra-data/netdata", mode: "0755" }
+      # Robot inference telemetry — vector-shipper source (sinks: MinIO + NFS datasets)
+      - { path: "/var/log/telemetry", mode: "0755" }
 
   tasks:
     # ========================================================

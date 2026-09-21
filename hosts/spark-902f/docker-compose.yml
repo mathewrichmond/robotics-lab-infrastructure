@@ -61,7 +61,7 @@ services:
   # Verified via registry manifest inspection (os=linux arch=arm64, CUDA_VERSION=13.0.2)
   # before pinning — do not regress to an amd64 tag without re-verifying the same way.
   vllm:
-    image: ${VLLM_IMAGE:-vllm/vllm-openai:latest-aarch64-cu130-ubuntu2404}   # ⚠ GB10/aarch64: must be a `-aarch64-*` tag; plain `vX.Y.Z` tags are amd64-only and will fail on this host
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.29.0-aarch64-cu129-ubuntu2404}   # ⚠ GB10/aarch64: must be a `-aarch64-*` tag; plain `vX.Y.Z` tags are amd64-only and will fail on this host. v0.29.0 = newest stable line (verified arm64 + CUDA 12.9 + sm_120 via registry config). See SETUP.md "VLLM image pin".
     container_name: spark_vllm
     ports:
       - "${VLLM_HOST_PORT:-8000}:8000"   # OpenAI-compatible HTTP API (matches outline client config verbatim)
@@ -75,24 +75,31 @@ services:
         source: ${VLLM_WEIGHTS_DIR:-/mnt/nas/model_weights}
         target: /models
         read_only: true
+      # Multi-model entrypoint: resolves VLLM_MODEL_NAME (+ optional comma-separated
+      # VLLM_EXTRA_MODELS) to local weight dirs under /models and serves them all in
+      # ONE engine process — vLLM's continuous-batching scheduler then shares the KV
+      # pool across every model's requests (the "many agents, few models" design goal).
+      - ./vllm-entrypoint.sh:/usr/local/bin/vllm-entrypoint.sh:ro
     runtime: nvidia          # GPU passthrough (same registration discipline as ollama service)
     environment:
       - HF_HOME=/hf-cache                       # tokenizer/config cache lives inside container; weights come from the mount below
       - TOKENIZERS_PARALLELISM=false            # avoid fork-safety warnings under multi-worker serving
       - VLLM_LOGGING_LEVEL=${VLLM_LOGGING_LEVEL:-INFO}
-    command: >
-      vllm serve "${VLLM_MODEL_NAME:-qwen3.8}"
-      --served-model-name ${VLLM_SERVED_MODEL_NAME:-qwen3.8}
-      --max-model-len ${VLLM_MAX_MODEL_LEN:-131072}
-      --gpu-memory-utilization ${VLLM_GPU_MEMORY_UTILIZATION:-0.75}
-      --enable-auto-tool-choice
-      --tool-call-parser hermes
-      --tensor-parallel-size 1
-      --trust-remote-code
-      --port 8000
-      --host 0.0.0.0
+      - VLLM_WEIGHTS_PATH=${VLLM_WEIGHTS_PATH:-/models/weights}   # Fermi's /volume1/model-mgr export has a top-level weights/ dir inside it (see TRITON_NFS_PATH on Fermi side); without this, vllm-entrypoint.sh scans /models/<name>/ directly and never finds <name>/<version>/config.json one level deeper — root cause of the "no weight dir found" crash-loop even with weights present on disk.
+      - VLLM_MODEL_NAME=${VLLM_MODEL_NAME:-qwen3.8}
+      - VLLM_EXTRA_MODELS=${VLLM_EXTRA_MODELS:-}   # e.g. "llava-qwen,phi4" — comma-separated logical names
+      - VLLM_SERVED_NAMES=${VLLM_SERVED_NAMES:-${VLLM_SERVED_MODEL_NAME:-}}  # optional stable client-facing name(s) for the primary model
+      # These two MUST be injected here too (not just in .env): compose only passes vars listed in `environment:` into the container at runtime; vllm-entrypoint.sh reads them from its own ENV with fallbacks of 131072 / 0.75. GB10 unified-memory ceiling: Ollama resident models hold ~33GiB, leaving ~88/121 GiB free → hard check fails above utilization ≈ 0.727 ("Free memory ... less than desired GPU memory utilization" crash-loop). Pinned 0.70 for margin.
+      - VLLM_MAX_MODEL_LEN=${VLLM_MAX_MODEL_LEN:-131072}
+      - VLLM_GPU_MEMORY_UTILIZATION=${VLLM_GPU_MEMORY_UTILIZATION:-0.70}
+      # GB10/sm_120 WORKAROUND (v0.29.0-cu129 line): the CUTLASS W8A8-FP8 block-scaled GEMM crashes in profile_run ("cutlass_gemm_caller ... Error Internal") on this model arch — NOT a torch.compile issue (--enforce-eager still routes through CutlassFp8BlockScaledMMKernel and crashed identically). Real fix = --linear-backend b12x (NVIDIA native cuBLASLt SM12x kernels), wired via VLLM_LINEAR_BACKEND below; vllm-entrypoint.sh defaults to it too. Set to auto only after re-testing parity on a fixed image line. MUST be injected here, not just .env: compose only passes vars listed under `environment:` into the container at runtime.
+      - VLLM_LINEAR_BACKEND=${VLLM_LINEAR_BACKEND:-triton}   # ⚠ default is triton here (NOT b12x): base image lacks the vllm[b12x] extra; cutlass crashes on sm_120. See .env comment.
+      - VLLM_TOOL_PARSER=${VLLM_TOOL_PARSER:-qwen3_xml}       # structured OpenAI tool_calls for Qwen3_5 (hermes does NOT structure it); see .env comment
+      - VLLM_REASONING_PARSER=${VLLM_REASONING_PARSER:-qwen3}  # routes CoT into separate `reasoning` field like Ollama's reasoning_content
+    entrypoint: ["bash", "/usr/local/bin/vllm-entrypoint.sh"]   # MUST override image ENTRYPOINT (["vllm","serve"]) — otherwise Docker appends this as args to `vllm serve`, producing "unrecognized arguments" and a crash-loop. See Known Caveats / bring-up notes if you ever change how models are resolved.
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request,sys; r=urllib.request.urlopen('http://localhost:8000/v1/models', timeout=5); sys.exit(0 if r.status==200 else 1)"]
+      # ⚠ image ships only `python3` (no bare `python`) — the original CMD used python and could NEVER pass. Fixed 2026-09-20.
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; r=urllib.request.urlopen('http://localhost:8000/v1/models', timeout=5); sys.exit(0 if r.status==200 else 1)"]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -102,61 +109,48 @@ services:
       - lab_network
       - lab_network_10g
 
-  ollama:
-    # NOTE (DGX Spark / GB10): use >= ollama:0.34.0 on this host — 0.6.x detects the GPU but fails to
-    # load any model ("unable to load model" + NVRM MEMSYS_SET_ZBC_REFERENCED assertion). See SETUP.md
-    # "Ollama image pin". OLLAMA_DATA_DIR can point at the existing bare-metal store for a zero-copy
-    # migration instead of re-pulling ~122GB of models into /var/infra-data/ollama.
-    image: ${OLLAMA_IMAGE:-ollama/ollama:0.34.0}  # ⚠ GB10/aarch64: 0.6.x fails to load models (CUDA mem alloc error); 0.34.0 verified working on DGX Spark
-    container_name: spark_ollama
-    ports:
-      - "${OLLAMA_HOST_PORT:-11434}:11434"   # host port overridable for staged bring-up (e.g. 11435) before cutover to 11434
-    volumes:
-      - ${OLLAMA_DATA_DIR:-/var/infra-data/ollama}:/root/.ollama   # override to reuse the existing bare-metal model store
-    runtime: nvidia          # GPU passthrough (requires registered NVIDIA container runtime — setup.sh preflight ensures it)
-    environment:
-      - OLLAMA_HOST=0.0.0.0
-      - OLLAMA_NUM_PARALLEL=${OLLAMA_NUM_PARALLEL:-2}
-      - OLLAMA_FLASH_ATTENTION=1
-      - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:--1}   # default keep-alive forever (-1); .env sets a short value (e.g. 60s) during staged parity proof, then back to -1 at cutover
-    restart: always
-    networks:
-      - lab_network
-      - lab_network_10g
+  # ─── Ollama RETIRED 2026-09-20 ────────────────────────────────────────────
+  # The former `ollama` service (spark_ollama, :11434) has been removed — vLLM is
+  # the sole LLM inference engine and the bare-metal `ollama` systemd service was
+  # disabled the same day. Port :11434 is now free on this host. The ~122GB GGUF
+  # store at /usr/share/ollama/.ollama is kept on disk as a weight archive only
+  # (no longer served; formats are not interchangeable with vLLM's HF weights).
+  # ──────────────────────────────────────────────────────────────────────────
 
   open-webui:
-    image: ${OPEN_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:v1.7.9}  # Pinned stable tag — override via .env
+    image: ${OPEN_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:v0.11.3}  # Pinned tag (verified in registry 2026-09-20) — override via .env
     container_name: spark_webui
     ports:
       - "3000:8080"
     volumes:
       - /var/infra-data/open-webui:/app/backend/data
-      # NFS mount of Fermi's dataset-library for training data access over SFP/10GbE (.165)
-      # Tuned rsize/wsize=1M, noatime for high-throughput large dataset transfers
+      # NFS mount of Fermi's dataset-mgr export (/volume1/dataset-mgr @ .148), pinned to the 10GbE data NIC via spark-fermi-nfs-route.service. Tuned rsize/wsize=1M, noatime for high-throughput large-dataset transfers. See SETUP.md Phase 5 + Known Caveats (bandwidth ceiling).
       - type: bind
         source: /mnt/datasets
         target: /datasets
         read_only: true
         consistency: cached
     environment:
-      - OLLAMA_BASE_URL=http://ollama:11434
+      # vLLM is OpenAI-compatible — Open WebUI connects via its OpenAI API path.
+      # vLLM performs no key auth; any non-empty value satisfies Open WebUI.
+      - OPENAI_API_BASE_URL=http://vllm:8000/v1
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-vllm-local}
       - WEBUI_AUTH=${WEBUI_AUTH:-true}
     depends_on:
-      - ollama
+      - vllm
     restart: always
     networks:
       - lab_network
       - lab_network_10g
 
   openhands:
-    image: ${OPENHANDS_IMAGE:-ghcr.io/all-hands-ai/openhands:v0.21.3}  # Pinned stable tag — override via .env
+    image: ${OPENHANDS_IMAGE:-ghcr.io/all-hands-ai/openhands:0.59.0}  # Pinned tag (verified in registry 2026-09-20) — override via .env
     container_name: spark_openhands
     ports:
-      - "3001:3001"
+      - "3001:3000"
     volumes:
       - /var/infra-data/openhands:/home/user/.openhands  # Persistent agent workspace & config
-      # NFS mount of Fermi's dataset-library for training data access over SFP/10GbE (.165)
-      # Tuned rsize/wsize=1M, noatime for high-throughput large dataset transfers
+      # NFS mount of Fermi's dataset-mgr export (/volume1/dataset-mgr @ .148), pinned to the 10GbE data NIC via spark-fermi-nfs-route.service. Tuned rsize/wsize=1M, noatime for high-throughput large-dataset transfers. See SETUP.md Phase 5 + Known Caveats (bandwidth ceiling).
       - type: bind
         source: /mnt/datasets
         target: /datasets
@@ -165,9 +159,14 @@ services:
     environment:
       - OPENAI_API_KEY=${OPENHANDS_OPENAI_API_KEY}
       - ANTHROPIC_API_KEY=${OPENHANDS_ANTHROPIC_API_KEY}
-      - OLLAMA_BASE_URL=http://ollama:11434  # Route LLM calls through local Ollama inference engine
+      # Route LLM calls through the local vLLM engine (OpenAI-compatible API).
+      # Override the model logical name via OPENHANDS_LLM_MODEL if you serve
+      # a different primary model.
+      - LLM_MODEL=${OPENHANDS_LLM_MODEL:-openai/qwen3.8}
+      - LLM_API_BASE=http://vllm:8000/v1
+      - LLM_API_KEY=${OPENHANDS_LLM_API_KEY:-vllm-local}
     depends_on:
-      - ollama
+      - vllm
     restart: always
     networks:
       - lab_network
@@ -185,6 +184,13 @@ services:
       - SYS_PTRACE
     security_opt:
       - apparmor:unconfined
+    # Image HEALTHCHECK (health.sh) fails here: with /proc:/proc:ro, every
+    # docker exec errors out (apparmor profile transition needs write access
+    # to /proc/thread-self/attr/apparmor/exec) -> permanent "unhealthy".
+    # Liveness is observable via HTTP :19999 + parent streaming; restart:
+    # always covers crashes.
+    healthcheck:
+      disable: true
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /proc:/proc:ro
@@ -212,6 +218,16 @@ services:
     volumes:
       # Telemetry logs from robot inference pipeline — JSON per event
       - /var/log/telemetry:/var/log/telemetry:ro  # Read-only — vector only reads & ships
+      # Full telemetry event log persisted to Fermi's dataset-mgr NFS export
+      # (/volume1/dataset-mgr/telemetry/spark-902f → container /datasets/telemetry).
+      # /mnt/datasets is an x-systemd.automount (fstab noauto) — resolving this
+      # bind at container start triggers the mount. The datasets_file sink in
+      # config/vector.toml writes here (see also the spark-stack.service
+      # ExecStartPre that force-mounts both NFS exports at boot).
+      - /mnt/datasets/telemetry:/datasets/telemetry:rw
+      # Persistent file-source checkpoints (data_dir) — prevents re-ingesting
+      # (and duplicating) already-shipped events after a shipper restart.
+      - /home/labadmin/.local/state/vector-checkpoints:/var/lib/vector/checkpoints:rw
       # Vector configuration file
       - ./config/vector.toml:/etc/vector/vector.toml:ro
     environment:

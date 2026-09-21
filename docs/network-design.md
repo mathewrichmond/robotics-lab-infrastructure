@@ -29,7 +29,7 @@ Two subnets are defined for the lab — **Control plane** `192.168.0.0/24` is li
 |  |  | 192.168.0.149 |  |  |  | Fermi-side SFP+/10GbE uplink — endpoint of the dedicated Spark↔Fermi data link |
 | NVIDIA DGX Spark | spark-902f.local | 192.168.0.163 | ssh | 22 |  | Multi-uplink: 2.5GbE control plane + two SFP/10GbE NICs |
 |  |  |  | http | 3000 | [https://spark-admin.robotics-lab.org](https://spark-admin.robotics-lab.org) | Open WebUI Model Dashboard |
-|  |  |  | ollama | 11434 |  | Inference |
+|  |  |  | vllm | 8000 |  | OpenAI-compatible inference |
 |  |  | 192.168.0.164 |  |  |  | Second SFP/10GbE uplink (redundant capacity on the data link) |
 |  |  | 192.168.0.165 |  |  |  | Primary SFP/10GbE data path — NFS dataset-library mount client address |
 | Simulation Workstation | oppy.local | 192.168.0.108 | ssh | 22 |  | Windows 11 Pro / Docker Desktop — control plane; earlier drafts listed this node as `isaac.local` @ `.186`, which is stale after NIC reconfiguration |
@@ -43,7 +43,7 @@ Spark (NVIDIA DGX Spark) operates a **multi-uplink** configuration to separate c
 
 | Interface | IP Address | Speed | Purpose |
 | :---- | :---- | :---- | :---- |
-| 2.5GbE NIC | `192.168.0.163` | 2.5 GbE | Control plane — SSH, API access (ports 3000/3001), Portainer agent, Ollama inference |
+| 2.5GbE NIC | `192.168.0.163` | 2.5 GbE | Control plane — SSH, API access (ports 3000/3001), Portainer agent, vLLM inference |
 | SFP+/10GbE NIC #1 | `192.168.0.164` | 10 GbE | Second data uplink — redundant capacity on the high-speed segment |
 | SFP+/10GbE NIC #2 | `192.168.0.165` | 10 GbE | Primary NFS data path client address — mounts Fermi's `dataset-library` volume at `/mnt/datasets:/datasets:ro` with tuned kernel options (`rsize=1M`, `wsize=1M`, `noatime`) for bulk dataset transfers; Fermi-side endpoint of that link is `.149` |
 

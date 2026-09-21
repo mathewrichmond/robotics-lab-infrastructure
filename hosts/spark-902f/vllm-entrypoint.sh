@@ -1,0 +1,94 @@
+#!/bin/bash
+# =============================================================================
+# vllm-entrypoint.sh — build a `vllm serve` invocation for one or more local
+# weight directories on the NFS model-mgr mount (/models in-container).
+# -----------------------------------------------------------------------------
+# Why this exists instead of a plain compose command:
+#   1. Local-path serving — passing an ABSOLUTE PATH (not "org/name") means
+#      vLLM never touches huggingface.co, so bring-up works fully offline and
+#      weights are always exactly what Fermi's dispatcher file-dropped to NFS.
+#   2. Multi-model ready — every <name>/<version> dir found under /models is
+#      served by ONE engine process; vLLM's continuous-batching scheduler then
+#      shares the KV-cache pool across all models' requests fairly, which is
+#      the design goal for many agents hitting a few models concurrently.
+#   3. Stable client names — --served-model-name maps each versioned path back
+#      to its bare model name (qwen3.8) so agent configs don't churn when new
+#      weight versions land on the NAS.
+# =============================================================================
+
+set -euo pipefail
+
+WEIGHTS_ROOT="${VLLM_WEIGHTS_PATH:-/models}"
+PRIMARY_MODEL="${VLLM_MODEL_NAME:-qwen3.8}"
+SERVED_NAMES="${VLLM_SERVED_NAMES:-${VLLM_SERVED_MODEL_NAME:-}}"
+
+echo "[vllm-entrypoint] scanning ${WEIGHTS_ROOT} for local weight dirs..." >&2
+
+resolve_model_dir() {
+    # $1 = logical model name (e.g. "qwen3.8") -> absolute path of a dir that
+    # contains config.json, preferring the newest <name>/<version> subdir and
+    # falling back to /models/<name>/ itself if it is already a repo root.
+    local base="$1"
+    local candidates=() d v latest=""
+    [ -d "${WEIGHTS_ROOT}/${base}" ] || return 0   # not found; caller reports
+    if [ -f "${WEIGHTS_ROOT}/${base}/config.json" ]; then
+        echo "${WEIGHTS_ROOT}/${base}"; return 0
+    fi
+    for d in "${WEIGHTS_ROOT}/${base}"/*/; do
+        [ -f "${d%/}/config.json" ] && candidates+=("$d")
+    done
+    if [ ${#candidates[@]} -gt 0 ]; then
+        latest=$(printf '%s\n' "${candidates[@]}" | sort -V | tail -1)
+        echo "$latest"
+    else
+        # No versioned subdir with config.json — point at the base dir anyway so
+        # vLLM's own error message names the exact path we tried.
+        echo "${WEIGHTS_ROOT}/${base}"
+    fi
+}
+
+declare -a MODELS=() SERVED_ARGS=()
+
+add_model() {   # $1 = logical name (may be a plain name or an explicit relative/absolute path)
+    local name="$1" resolved served=""
+    if [[ "$name" == /* ]]; then
+        resolved="$name"                       # already absolute: use verbatim
+        served="${SERVED_NAMES:-${name##*/}}"  # last path component as fallback label
+    else
+        resolved="$(resolve_model_dir "$name")" || true
+        [ -n "${resolved}" ] || { echo "[vllm-entrypoint] ERROR: no weight dir found for '${name}' under ${WEIGHTS_ROOT} — pull HF safetensors into Fermi's model-mgr export first." >&2; exit 1; }
+        served="${SERVED_NAMES:-$name}"
+    fi
+    MODELS+=("$resolved")
+    SERVED_ARGS+=(--served-model-name "$served")
+    echo "[vllm-entrypoint] serving '$served' from $resolved" >&2
+}
+
+# Primary model (compose default) + any comma-separated extras.
+add_model "$PRIMARY_MODEL"
+if [ -n "${VLLM_EXTRA_MODELS:-}" ]; then
+    IFS=',' read -ra extra <<< "$VLLM_EXTRA_MODELS"
+    for m in "${extra[@]}"; do add_model "$(echo "$m" | xargs)"; done
+fi
+
+# ⚠ GB10/sm_120 WORKAROUND (v0.29.0-cu129 line): the CUTLASS W8A8-FP8 block-scaled GEMM path
+#   crashes during profile_run with "cutlass_gemm_caller ... Error Internal" on this model arch —
+#   and it is NOT a torch.compile issue: --enforce-eager still routes through CutlassFp8BlockScaledMMKernel,
+#   so eager alone does not fix it (verified 2026-09-20). The real bypass is forcing a different
+#   FP8-GEMM backend via --linear-backend; b12x = NVIDIA's native cuBLASLt SM12x (Blackwell) kernels.
+#   Set VLLM_LINEAR_BACKEND=auto to re-test the default selection once a fixed image lands.
+BACKEND_ARGS=(--linear-backend "${VLLM_LINEAR_BACKEND:-b12x}")
+
+exec vllm serve \
+    "${MODELS[@]}" \
+    "${SERVED_ARGS[@]}" \
+    "${BACKEND_ARGS[@]}" \
+    --max-model-len "${VLLM_MAX_MODEL_LEN:-131072}" \
+    --gpu-memory-utilization "${VLLM_GPU_MEMORY_UTILIZATION:-0.75}" \
+    --enable-auto-tool-choice \
+    --tool-call-parser "${VLLM_TOOL_PARSER:-qwen3_xml}" \
+    --reasoning-parser "${VLLM_REASONING_PARSER:-qwen3}" \
+    --tensor-parallel-size 1 \
+    --trust-remote-code \
+    --port 8000 \
+    --host 0.0.0.0

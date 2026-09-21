@@ -84,7 +84,8 @@ Standard Permissions User: labadmin (UID 1000 / GID 1000 or synchronized to envi
 
 | Directory Path | Target Container | Operational Data Type | Perms | Caching Target |
 |----------------|------------------|----------------------|-------|----------------|
-| `/var/infra-data/ollama` | ollama_engine | Active Local Core Inference Models | 0755 | Local high-speed NVMe flash cache |
+| `/var/infra-data/open-webui` | open_webui | Open WebUI application state | 0755 | Local high-speed NVMe flash cache |
+| `/var/log/telemetry` | vector_shipper | Source JSON telemetry logs | 0755 | Local write buffer; full copy persists to `/mnt/datasets/telemetry` |
 | `/var/infra-data/netdata` | netdata_monitor | System telemetry state data logs | 0755 | Ephemeral RAM pipeline cache |
 
 ### Automated Pre-Flight Volume Provisioning
@@ -181,8 +182,8 @@ Once these local snapshots are dropped onto your host filesystems, you can confi
 ### Spark-902f (AI/ML Node)
 | Service | Port(s) | Description |
 |---------|---------|-------------|
-| Ollama | 11434 | Local LLM runtime |
-| OpenWebUI | 3000 | Web interface for Ollama models |
+| vLLM | 8000 | OpenAI-compatible local LLM runtime |
+| OpenWebUI | 3000 | Web interface backed by vLLM |
 | Netdata | 19999 | Real-time hardware, thermal, and VRAM monitoring |
 
 ### Infrastructure Services
