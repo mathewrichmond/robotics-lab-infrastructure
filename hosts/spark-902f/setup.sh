@@ -51,7 +51,7 @@ echo -e "${BOLD}${BLUE}"
 cat <<'BANNER'
 ╔═══════════════════════════════════════════════════════════╗
 ║   Spark Compute Node — Setup Helper                      ║
-║  Ollama · Open WebUI · OpenHands · netdata · vector · NFS ║
+║  vLLM · Open WebUI · OpenHands · netdata · vector · NFS  ║
 ╚═══════════════════════════════════════════════════════════╝
 BANNER
 echo -e "${NC}"
@@ -116,7 +116,7 @@ fi
 RUNTIMES=$($DOCKER info --format '{{json .Runtimes}}' 2>/dev/null | tr -d '\n') || RUNTIMES='{}'
 if ! printf '%s' "$RUNTIMES" | grep -q '"nvidia"'; then
     if command -v nvidia-ctk &>/dev/null; then
-        log_warn "Docker has no 'nvidia' runtime registered — GPU containers (ollama/triton) will fail."
+        log_warn "Docker has no 'nvidia' runtime registered — GPU containers (vllm/triton) will fail."
         if confirm "Register the NVIDIA container runtime and restart Docker?"; then
             sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker \
                 || { log_error "Runtime registration failed."; exit 1; }
@@ -138,7 +138,7 @@ fi
 
 # Bind-mount source dirs must exist with sane ownership BEFORE first up, otherwise dockerd
 # creates them root-owned and later chown fights the running containers.
-for d in /var/infra-data/ollama /var/infra-data/open-webui /var/infra-data/openhands; do
+for d in /var/infra-data/open-webui /var/infra-data/openhands /var/log/telemetry "$HOME/.local/state/vector-checkpoints"; do
     if [[ ! -d "$d" ]]; then
         if sudo mkdir -p "$d" 2>/dev/null; then
             sudo chown "$(id -u):$(id -g)" "$d" 2>/dev/null || true
@@ -243,53 +243,31 @@ echo ""
 if confirm "Deploy Docker Compose stack now?"; then
     cd "$SCRIPT_DIR"
 
-    # Bare-metal Ollama cutover guard: it owns :11434 until stopped. Verify GPU parity of the
-    # candidate image FIRST so we never take down a working inference engine for nothing.
+    # Guard: the bare-metal 'ollama' daemon was retired 2026-09-20 (vLLM is the sole
+    # LLM engine). If it is (re-)enabled it holds GB10 unified memory and starves
+    # vLLM's startup free-memory check — refuse to deploy with it active.
     if systemctl is-active --quiet ollama 2>/dev/null; then
-        log_warn "Bare-metal 'ollama' service is ACTIVE — it holds port 11434 and will block the container."
-        # GB10/aarch64 requirement (verified 2026-09-14): do NOT default to 0.6.x — it detects the GPU
-        # but fails at model-load time; use >= 0.34.0. See SETUP.md "Ollama image pin".
-        local_ollama_img="$(grep -E '^OLLAMA_IMAGE=' .env | head -n1 | cut -d= -f2- || true)"
-        [[ -n "$local_ollama_img" ]] || local_ollama_img="ollama/ollama:0.34.0"
-        echo ""
-        log_info "GPU parity smoke test (pulls ${local_ollama_img} if needed):"
-        $DOCKER pull "$local_ollama_img" >/dev/null 2>&1 || true
-        if $DOCKER run --rm "$local_ollama_img" ls /usr/lib/ollama 2>/dev/null | grep -qi 'cuda'; then
-            log_ok "Container image bundles CUDA libraries — GPU inference should work in-container."
-        else
-            log_warn "No CUDA libs found inside the container image — it may fall back to CPU on this GB10!"
-            echo "    The bare-metal build has cuda_v12/cuda_v13. Consider a different OLLAMA_IMAGE tag before cutover."
-        fi
-        # End-to-end runtime check (only meaningful once the nvidia runtime is registered)
-        if $DOCKER run --rm --gpus all "$local_ollama_img" ollama version >/dev/null 2>&1; then
-            log_ok "'docker run --gpus all' works with ${local_ollama_img}."
-        else
-            log_warn "--gpus smoke test failed — GPU passthrough not verified for this image yet."
-        fi
-        echo ""
-        if confirm "Stop + disable bare-metal 'ollama' service so the container can bind :11434?"; then
-            sudo systemctl stop ollama && sudo systemctl disable ollama \
-                || { log_error "Could not stop system ollama."; exit 1; }
-            log_info "Bare-metal Ollama stopped & disabled. Models remain intact at /usr/share/ollama/.ollama/models"
-            log_info "(optionally set OLLAMA_DATA_DIR=/usr/share/ollama/.ollama in .env for zero-copy serving)."
-        else
-            log_error "Port 11434 is still held by the bare-metal service — compose up will fail on that publish."
-            echo "    Stop it later with:  sudo systemctl stop ollama && sudo systemctl disable ollama"
-            exit 1
-        fi
+        log_error "Bare-metal 'ollama' service is ACTIVE — it will starve vLLM's startup free-memory check."
+        echo "    Retire it first:  sudo systemctl disable --now ollama"
+        exit 1
     fi
 
     $DOCKER compose up -d --remove-orphans
     echo ""
     log_ok "Stack deployed. Verifying:"
     $DOCKER ps | grep spark_ || true
-    sleep 2
-    if curl -fsS http://localhost:11434/api/version >/dev/null 2>&1; then
-        log_ok "Ollama API responding on :11434 — $(curl -s http://localhost:11434/api/version)"
-        log_info "Models served: $(curl -s http://localhost:11434/api/tags | tr ',' '\n' | grep -oE '"name":"[^"]+"' | head -5 | tr '\n' ' ')"
-    else
-        log_warn "Ollama API not answering yet — check logs: $DOCKER compose logs ollama"
-    fi
+    # vLLM cold start takes ~7-15 min (NFS weight load + torch.compile + CUDA graphs);
+    # the compose healthcheck start_period covers this, so poll patiently.
+    for i in $(seq 1 60); do
+        if curl -fsS http://localhost:8000/v1/models >/dev/null 2>&1; then
+            log_ok "vLLM OpenAI API responding on :8000 — models: $(curl -s http://localhost:8000/v1/models | grep -oE '"id":"[^"]+"' | head -3 | tr '\n' ' ')"
+            break
+        fi
+        if [[ $i -eq 60 ]]; then
+            log_warn "vLLM not answering yet (cold start can take 7-15 min) — check: $DOCKER compose logs vllm"
+        fi
+        sleep 15
+    done
 fi
 
 echo ""

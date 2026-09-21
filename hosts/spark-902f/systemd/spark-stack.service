@@ -1,0 +1,39 @@
+# =============================================================================
+# spark-stack.service — bring the Spark robotics-lab Docker stack up at boot
+# -----------------------------------------------------------------------------
+# Installs to: /etc/systemd/system/spark-stack.service
+#   sudo install -m 0644 /home/labadmin/robotics-lab-infrastructure/hosts/spark-902f/systemd/spark-stack.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now spark-stack.service
+#
+# Why this unit exists:
+#   - `restart: unless-stopped`/`always` only revives containers that were
+#     RUNNING at shutdown; a container manually stopped before a reboot stays
+#     stopped. `docker compose up -d` here is idempotent and guarantees the full
+#     default-profile stack (vLLM, OpenWebUI, OpenHands, Netdata, Vector,
+#     Portainer Edge) is up after every boot. Triton stays opt-in (--profile
+#     triton) and is NOT started by this unit.
+#   - Ordering: runs after docker.service + the 10GbE NFS route service so the
+#     NFS automounts below have a data path.
+#   - NFS mounts in /etc/fstab are noauto + x-systemd.automount (300s idle
+#     timeout). ExecStartPre force-mounts both Fermi exports BEFORE containers
+#     start, so vLLM's weight load and vector's /mnt/datasets bind mount don't
+#     race the NAS. The '-' prefix makes a mount failure non-fatal (containers
+#     with restart policies retry once the NAS is reachable).
+# =============================================================================
+[Unit]
+Description=Spark robotics-lab Docker stack (vLLM + OpenWebUI + OpenHands + Netdata + Vector + Portainer Edge)
+Documentation=file:///home/labadmin/robotics-lab-infrastructure/hosts/spark-902f/SETUP.md
+Wants=docker.service spark-fermi-nfs-route.service
+After=network-online.target docker.service nv-docker-gpus.service spark-fermi-nfs-route.service
+ExecStartPre=-/usr/bin/systemctl start mnt-nas-model_weights.mount mnt-datasets.mount
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/home/labadmin/robotics-lab-infrastructure/hosts/spark-902f
+Environment=HOME=/home/labadmin
+ExecStart=/usr/bin/docker compose up -d
+ExecStop=/usr/bin/docker compose stop
+
+[Install]
+WantedBy=multi-user.target

@@ -12,9 +12,10 @@ The table below consolidates all service ports with exposure classification for 
 | fermi.local | MLflow Tracking | 5000 | `mlflow.robotics-lab.org` | Public (Nginx TLS) | Experiment tracking; emits webhook on model version changes | Training → Dispatch trigger |
 | fermi.local | FiftyOne Viewer | 5151 | `fiftyone.robotics-lab.org` | Public (Nginx TLS) | Dataset inspection & visualization over NFS | Training / Data curation |
 | fermi.local | Model Dispatcher | 5050 | — | Internal only | Webhook listener; hot-reloads Triton + Ollama models and file-drops HF weights for vLLM (operator force-recreate). No proxy rule needed — MLflow webhooks reach it via direct LAN IP or Docker network alias (`fermi:5050`). | Dispatch / Hot-reload |
-| spark-902f.local | Open WebUI | 3000 | `spark-admin.robotics-lab.org` | Public (Nginx TLS) | LLM management dashboard via Ollama | Inference UI |
-| spark-902f.local | OpenHands Agent | 3001 | — | Internal only | Autonomous coding agent runtime; routes LLM calls through local Ollama engine | Dev / Tooling |
-| spark-902f.local | Model Dispatcher target: vLLM | 8000 | — | Internal only | Standalone NVIDIA vLLM server, OpenAI-compatible API (`/v1/chat/completions`, `/v1/models`) for concurrent streaming LLM inference; dispatcher file-drops HF weights into NFS then operator force-recreates (no hot-reload API) | Inference (LLM) |
+| spark-902f.local | Open WebUI | 3000 | `spark-admin.robotics-lab.org` | Public (Nginx TLS) | LLM management dashboard via vLLM | Inference UI |
+| spark-902f.local | OpenHands Agent | 3001 | — | Internal only | Autonomous coding agent runtime; routes LLM calls through local vLLM API | Dev / Tooling |
+| spark-902f.local | Model Dispatcher target: vLLM | 8000 | — | Internal only | Standalone NVIDIA vLLM server, OpenAI-compatible API (`/v1/chat/completions`, `/v1/models`) for concurrent streaming LLM inference; multi-model capable via `vllm-entrypoint.sh` (shared KV pool + continuous batching); dispatcher file-drops HF weights into NFS then operator force-recreates (no hot-reload API). See [`scaling-inference-nodes.md`](scaling-inference-nodes.md) for adding a second GPU node. | Inference (LLM) |
+| spark-902f.local | vLLM Prometheus metrics | 9005 | — | Internal only | Per-request/token throughput, queue depth, prefix-cache hit rate, KV usage — scraped by Shannon's Prometheus (`:8005` inside the container, published to host `:9005`). Used later for load-aware routing between inference nodes (see [`scaling-inference-nodes.md`](scaling-inference-nodes.md)). | Observability / Routing input |
 | spark-902f.local | Triton HTTP API | 9000 | `triton.robotics-lab.org` | Public (Nginx TLS) | Spatial/planner model inference + `/v2/repository/models/{name}/load` hot-reload endpoint — **re-homed off :8000** so vLLM owns that range | Inference (hot-reload) |
 | spark-902f.local | Triton gRPC API | 9001 | — | Internal only (TCP stream) | Binary protocol for low-latency inference; **not** proxied through Nginx. Route directly from robot clients via `triton.robotics-lab.org:9001` using a TCP stream proxy or direct IP with port mapping. | Inference / Runtime |
 | spark-902f.local | Triton Metrics | 9002 | `triton-metrics.robotics-lab.org` | Public (Nginx TLS) | Prometheus scraping endpoint | Observability |
@@ -39,7 +40,7 @@ Internal-only or already-covered platform services, registered in Upsnap as moni
 | fermi.local | pgAdmin | 8080→80 | Public via `pgadmin.robotics-lab.org` | DB administration UI |
 | fermi.local | MariaDB (NPM DB) | 3306 | Internal only | Nginx Proxy Manager database — cross-node dependency: shannon's proxy container connects here directly |
 | fermi.local | Netdata | 19999 | Internal only | NAS telemetry exporter for Prometheus |
-| spark-902f.local | Ollama API | 11434 | Internal LAN | Local LLM inference engine consumed by Open WebUI / OpenHands / dispatcher hot-reload (`SPARK_OLLAMA_ENDPOINT`) |
+| spark-902f.local | vLLM OpenAI API | 8000 | Internal LAN | Local LLM inference engine consumed by Open WebUI / OpenHands / VS Code (`/v1/models`, `/v1/chat/completions`) |
 | spark-902f.local | Netdata | 19999 | Internal only | Compute node telemetry exporter for Prometheus |
 
 ## Oppy (oppy.local — Windows workstation)

@@ -53,10 +53,8 @@ install_nvidia_toolkit: true  # Set false in inventory for non-GPU compute nodes
 # Directory ledger consumed by the compute role to create per-service data roots
 # under infra_data_dir. Owner/group use labadmin_uid/labadmin_gid variables (per-host).
 compute_data_directories:
-  - path: "{{ infra_data_dir }}/ollama"
-    owner: "{{ labadmin_uid }}"
-    group: "{{ labadmin_gid }}"
-    mode: "0755"
+  # (Ollama retired 2026-09-20 — /var/infra-data/ollama no longer provisioned;
+  #  vLLM is the sole LLM engine and its weights live on the Fermi NFS export.)
   - path: "{{ infra_data_dir }}/open-webui"
     owner: "{{ labadmin_uid }}"
     group: "{{ labadmin_gid }}"

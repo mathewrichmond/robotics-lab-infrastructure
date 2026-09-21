@@ -7,8 +7,13 @@ For TensorRT models: downloads .engine from MinIO → writes Triton model layout
 (`/triton_models/<name>/<version>/model.plan` + `config.pbtxt`) → calls Triton
 HTTP API `/v2/repository/models/{name}/load`.
 
-For GGUF/LLM models: POSTs a dynamic Modelfile payload to Spark's Ollama
-`/api/create` endpoint.
+For HF safetensors LLMs: file-drops weights onto Spark's NFS model-mgr export
+and pings Spark's vLLM server (operator force-recreates the container to load
+the new version — vLLM has no hot-reload API).
+
+For GGUF/LLM models: [RETIRED 2026-09-20] Spark's Ollama engine was removed;
+GGUF artifacts are rejected with a clear error so the operator re-exports the
+model in HF format.
 
 Environment variables (see fermi/.env.template):
   MLFLOW_TRACKING_URI   — e.g., http://mlflow:5000
@@ -16,7 +21,8 @@ Environment variables (see fermi/.env.template):
   MINIO_ROOT_USER       — S3 access key
   MINIO_ROOT_PASSWORD   — S3 secret key
   TRITON_NFS_PATH       — NFS mount path for Triton models (e.g., /volume1/model-mgr/weights)
-  SPARK_OLLAMA_ENDPOINT — e.g., http://spark-902f.local:11434
+  SPARK_VLLM_ENDPOINT   — e.g., http://192.168.0.163:8000 (health ping after file-drop)
+  SPARK_OLLAMA_ENDPOINT — LEGACY, retired 2026-09-20; leave blank (GGUF path no-ops)
 """
 
 import os
@@ -44,9 +50,10 @@ MINIO_ENDPOINT = os.environ.get("MINIO_ENDPOINT", "http://192.168.0.148:9000")
 MINIO_ROOT_USER = os.environ.get("MINIO_ROOT_USER", "labadmin")
 MINIO_ROOT_PASSWORD = os.environ.get("MINIO_ROOT_PASSWORD", "")
 TRITON_NFS_PATH = os.environ.get("TRITON_NFS_PATH", "/volume1/model-mgr/weights")
-SPARK_OLLAMA_ENDPOINT = os.environ.get(
-    "SPARK_OLLAMA_ENDPOINT", "http://spark-902f.local:11434"
-)
+# LEGACY — Spark's Ollama engine was retired 2026-09-20 (vLLM is the sole LLM
+# engine, HF safetensors only). Default is now blank so the GGUF path below
+# no-ops with a clear error instead of hitting a dead endpoint.
+SPARK_OLLAMA_ENDPOINT = os.environ.get("SPARK_OLLAMA_ENDPOINT", "")
 
 # Triton HTTP API base URL — CROSS-HOST: Fermi (Synology) reaches Spark over the LAN; there is no shared Docker network between hosts, so the service name "triton" does NOT resolve here.
 # NOTE: on spark-902f the triton service was re-homed off :8000–8002 to :9000–9002 (vLLM now owns 8000/9005), hence port 9000 below. Override via env if you change either side.
@@ -216,44 +223,28 @@ def reload_vllm_model(model_name: str, model_version: int, hf_bytes: bytes):
 
 
 # --------------------------------------------------------------------------- #
-# Ollama Hot-Reload (GGUF / LLM Models)                                       #
+# GGUF Deployment (RETIRED 2026-09-20)                                        #
 # --------------------------------------------------------------------------- #
 def reload_ollama_model(model_name: str, gguf_data: bytes):
     """
-    Create a new model in Ollama by POSTing a dynamic Modelfile payload.
+    [LEGACY — no-op] Spark's Ollama engine was removed; vLLM (OpenAI-compatible,
+    :8000) is the sole LLM engine and only consumes HF safetensors weights via
+    the file-drop path (reload_vllm_model).
 
-    The GGUF artifact is written to the Spark node's Ollama cache directory
-    via the /api/create endpoint with an inline FROM clause pointing to the
-    uploaded file path.
+    GGUF artifacts are no longer deployable. We raise so the webhook returns 500
+    and emits a webhook_error telemetry event — the operator re-trains/re-exports
+    the model in HF format instead. (The legacy SPARK_OLLAMA_ENDPOINT env var is
+    intentionally unused.)
     """
-    # Write the GGUF bytes to a temporary location accessible by the dispatcher
-    gguf_path = f"/tmp/{model_name}.gguf"
-    with open(gguf_path, "wb") as f:
-        f.write(gguf_data)
-
-    modelfile_content = f"""FROM ./{os.path.basename(gguf_path)}
-TEMPLATE \"\"\"{{ .Prompt }}\"\"\"
-PARAMETER temperature 0.7
-PARAMETER top_p 0.95
-PARAMETER num_ctx 4096
-"""
-
-    payload = {
-        "model": model_name,
-        "modelfile": modelfile_content,
-    }
-
-    create_url = f"{SPARK_OLLAMA_ENDPOINT}/api/create"
-    response = requests.post(create_url, json=payload, timeout=300)
-
-    if response.status_code == 201:
-        logger.info(f"Ollama model '{model_name}' created successfully")
-    else:
-        logger.error(
-            f"Ollama create failed for '{model_name}': "
-            f"{response.status_code} {response.text}"
-        )
-        raise RuntimeError(f"Ollama API error: {response.status_code}")
+    logger.error(
+        f"GGUF deployment for '{model_name}' is no longer supported: Spark's Ollama "
+        f"engine was retired 2026-09-20 (vLLM is the sole LLM engine, HF weights "
+        f"only). Re-export the model as HF safetensors so it routes through the "
+        f"vLLM file-drop path."
+    )
+    raise RuntimeError(
+        "ollama engine retired — re-export model as HF safetensors for vLLM"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -294,7 +285,7 @@ SPARK_VLLM_ENDPOINT = os.environ.get("SPARK_VLLM_ENDPOINT", "http://192.168.0.16
 
 
 def determine_model_type(model_uri: str, model_name: str) -> str:
-    """Determine whether the artifact is a TensorRT engine, HF safetensors LLM (vLLM), or GGUF/LLM (Ollama)."""
+    """Determine whether the artifact is a TensorRT engine, HF safetensors LLM (vLLM), or GGUF (rejected — Ollama retired 2026-09-20)."""
     uri_l = model_uri.lower()
     if ".engine" in uri_l or "tensorrt" in uri_l:
         return "triton"

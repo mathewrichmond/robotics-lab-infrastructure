@@ -61,7 +61,7 @@ get_node_config() {
     case "$NODE" in
         shannon|shannon.local)   echo "compose=$HOSTS_DIR/shannon/docker-compose.yml;data_dir=/var/gateway-data/portainer/data;ssh_target=labadmin@192.168.0.15" ;;
         fermi|fermi.local)      echo "compose=$HOSTS_DIR/fermi/docker-compose.yml;data_dir=/volume2/postgres-data;ssh_target=labadmin@192.168.0.148" ;;
-        spark-902f|spark)       echo "compose=$HOSTS_DIR/spark-902f/docker-compose.yml;data_dir=/var/infra-data/ollama;ssh_target=labadmin@192.168.0.163" ;;
+        spark-902f|spark)       echo "compose=$HOSTS_DIR/spark-902f/docker-compose.yml;data_dir=/var/infra-data;ssh_target=labadmin@192.168.0.163" ;;
         oppy|oppy.local)        echo "compose=$HOSTS_DIR/oppy/docker-compose.yml;data_dir=/var/lib/docker/volumes;ssh_target=labadmin@192.168.0.108" ;;  # Windows workstation — Docker Desktop provides the same docker/compose CLI surface
         all)                    echo "all" ;;
         *)                      log_error "Unknown node: $NODE"; exit 1 ;;

@@ -303,5 +303,5 @@ docker-compose up -d --force-recreate
 ### **Local AI Interaction**
 
 ```shell
-aider --model ollama_chat/laguna-xs-2.1 --edit-format diff
+aider --model openai/qwen3.8 --api-base http://192.168.0.163:8000/v1 --edit-format diff
 ```

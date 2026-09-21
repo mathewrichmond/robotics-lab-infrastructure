@@ -15,7 +15,7 @@ The lab operates as a **three-tier infrastructure** with dedicated roles per phy
 | :--- | :--- | :--- | :--- |
 | **shannon.local** (192.168.0.15) | Mac Mini Intel i3 | Gateway / Identity / Secrets | Nginx Proxy Manager, HashiCorp Vault, Authentik SSO/LDAP, Prometheus |
 | **fermi.local** (192.168.0.148) | Asustor AS5404T NAS | Storage / Training | MinIO S3, MLflow Tracking, FiftyOne Viewer, Model Dispatcher, PostgreSQL |
-| **spark-902f.local** (192.168.0.163/.165) | NVIDIA DGX Spark | Inference / Compute | Triton Inference Server, Ollama, Open WebUI, Vector Shipper |
+| **spark-902f.local** (192.168.0.163/.165) | NVIDIA DGX Spark | Inference / Compute | vLLM, Triton (opt-in), Open WebUI, OpenHands, Vector Shipper |
 
 The lab operates a continuous training → serving → execution → feedback loop across Fermi (training/storage) and Spark (inference/compute). See [Pipeline Diagram](pipeline-diagram.md) for the full flow.
 

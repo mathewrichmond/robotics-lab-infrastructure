@@ -1,0 +1,59 @@
+# Scaling Inference: Adding a Second GPU Node
+
+**Status:** Design draft — no second inference node is deployed yet. This documents the intended bring-up path for when additional GB10-class (or compatible) hardware becomes available, so it can be executed as a checklist rather than re-derived from scratch. Cross-references assume `hosts/spark-902f`'s current vLLM layout (`vllm-entrypoint.sh`, multi-model serving via shared KV pool) already exists and works on the first node; see [`service-registry.md`](service-registry.md) for what's live today.
+
+## Why one engine per node, not more engines per model
+
+The single-node design deliberately runs **one** `vllm serve` process holding every served model in one address space — GB10's ~121 GiB unified CPU+GPU memory is large enough that a shared KV-cache pool sized by `--gpu-memory-utilization` beats N separate processes each with their own (smaller, less batchable) pools. That property carries over to multi-node scaling: **each new node gets its own full copy of the same vLLM stack**, rather than splitting models across nodes or adding worker replicas behind a load balancer at first. This keeps the mental model identical per host ("this box serves these models from local NFS paths") and matches how the dispatcher already works today (file-drop weights once into Fermi's export; every mounted node picks them up automatically).
+
+## What stays the same vs. what changes on a second node
+
+| Concern | First node (`spark-902f`) | Second node (hypothetical `gpu-node-b.local`) |
+|---|---|---|
+| OS / arch | Ubuntu 24.04, aarch64, GB10 Blackwell, driver 580-open / CUDA 13.0 | Must match: vLLM image is pinned to an arm64/CUDA-13 build — x86_64 or a different GPU generation needs its own verified image tag before anything else works |
+| Inference service | One `vllm` compose service, OpenAI API on :8000, metrics on host :9005 (container :8005) | Identical service definition; only the IP and any per-node tuning (`VLLM_GPU_MEMORY_UTILIZATION`, model subset) differ |
+| Model weights source | NFS mount of Fermi `/volume1/model-mgr` → local path under `/mnt/nas/...`, bind-mounted read-only into the container as `/models` | Same export, same dispatcher file-drop mechanism — **no second copy of the weights is ever pulled**; both nodes see exactly what's present in the shared NAS at serve-start time |
+| Route pinning to Fermi data-plane NICs | `spark-fermi-nfs-route.service` pins `.148→enp1s0f1np1 src .164`, `.149→enP2p1s0f1np1 src .165` (see [`hosts/spark-902f/setup.sh`](../hosts/spark-902f/) / SETUP.md Phase 5) | New node needs its own equivalent oneshot unit, since route-pinning is per-host kernel state — it does not come from NFS or Ansible group vars today. The pattern to copy: pin Fermi's data-plane IP(s) to the specific physical NIC + source address that node uses for storage traffic, so a second data NIC can't silently steal the path and drop throughput back toward the mgmt link |
+| Identity/telemetry registration | UPSNap device row (`scripts/upsnap-register-stack.sh`), Portainer Edge agent, vector shipper into MinIO (see [`upssnap-power-monitoring.md`](upssnap-power-monitoring.md)) | Add a new host entry in `provisioning/ansible/inventory.ini` under `[compute]`, register it in UPSNap with its own control/data-plane NIC rows, add its vLLM :8000 + metrics :9005 to whatever Prometheus scrape config Shannon runs — same pattern as spark-902f's existing entries |
+
+## Bring-up checklist for the second node
+
+1. **Hardware/network sanity**
+   - Confirm GPU generation and driver/CUDA version match what the pinned image (`vllm/vllm-openai:latest-aarch64-cu130-ubuntu2404`) expects; if not, find/verify an equivalent tag before proceeding (do not assume `latest` works across arches — see SETUP.md "VLLM image pin" note).
+   - Assign a management IP + at least one data-plane NIC in the shared L2 domain with Fermi (.148/.149), same as spark's `.163` mgmt / `.164`+`.165` data split.
+
+2. **Fermi-side ACL update** *(one-time, on Fermi)*
+   - The current NFS exports (`/volume1/model-mgr`, `/volume1/dataset-mgr`) are explicitly ACL'd to `192.168.0.164,192.168.0.165` — add the new node's data-plane IP(s) to both export lines and reload/restart the NFS service so it takes effect. Without this step the mount will simply fail with permission denied; nothing else in this list depends on or hides that failure.
+
+3. **Local setup (mirrors spark-902f)**
+   - Copy/adapt `hosts/spark-902f/` as a starting point for a new `hosts/<new-host>/` directory: same `docker-compose.yml`, same `vllm-entrypoint.sh`, same `.env.template`. Adjust only host-specific values (IPs, NIC names, `VLLM_GPU_MEMORY_UTILIZATION` if memory differs).
+   - Recreate the route-pinning unit (`<host>-fermi-nfs-route.service`) with this node's own data-plane NIC/source IP — do not assume it transfers from another machine.
+   - Run the equivalent of spark's Phase 5 NFS mount setup and verify both exports are mounted read-only before touching anything else; confirm `mount | grep nfs4` shows the expected `clientaddr=` for this node specifically.
+
+4. **Weights**
+   - Nothing to pull or copy: whatever is already in Fermi's `/volume1/model-mgr/<name>/<version>/...` is immediately visible here once step 3's mounts succeed. If a model isn't present yet, use the existing dispatcher file-drop path (see [`hosts/fermi/services/dispatcher`](../hosts/fermi/) / SETUP.md) — it writes into the shared export exactly once regardless of how many nodes mount it.
+
+5. **Bring up and verify parity with node A before routing any real traffic at it**
+   ```bash
+   docker compose up -d --force-recreate vllm
+   curl http://<node-b-mgmt-ip>:8000/v1/models          # expect same served-name list as spark-902f
+   curl -sN http://<node-b-mgmt-ip>:8000/v1/chat/completions \
+     -H 'Content-Type: application/json' \
+     -d '{"model":"qwen3.8","messages":[{"role":"user","content":"ping"}],"max_tokens":4}'
+   ```
+   Compare token counts/latency against the identical request to `spark-902f` — they should be close (same weights, same image), not just "returns 200".
+
+6. **Register for observability/power management** so a failure on node B is visible in the same dashboards and UPSNap shutdown/wake sequences as node A, rather than silently dropping out of rotation.
+
+## Routing traffic between two nodes
+
+Tiered by effort vs. payoff; do these in order, don't skip ahead:
+
+1. **Static per-model base URLs (do this first).** Point each agent/client config at whichever node serves that model today — e.g., if both nodes serve `qwen3.8`, pick one as primary and leave the other warm/standby or assign it different models via its own `.env` (`VLLM_MODEL_NAME` / `VLLM_EXTRA_MODELS`). This is zero new infrastructure: just edit client-side `base_url`s. It's enough to prove multi-node serving works end-to-end before any proxy work starts.
+2. **Shannon L7 proxy selecting upstream by `model`.** Once more than ~1-2 clients need "just give me a URL" rather than knowing which box has what, put Shannon (already the lab gateway) in front with an OpenAI-API-aware rule that inspects the request body's `model` field and forwards to node A or B accordingly. This centralizes failover logic in one place instead of every agent config needing to know topology.
+3. **Load-aware routing from `/metrics` (:9005).** vLLM exposes queue depth, running/waiting requests, prefix-cache hit rate, KV utilization — scrape both nodes into Prometheus (Shannon already scrapes spark's :9005 today; add node B the same way), then have the tier-2 proxy pick upstream by current load rather than static assignment. Only worth building once tiers 1-2 are proven stable and traffic is actually uneven enough that it matters.
+
+## What this design does NOT do (yet)
+
+- No shared/replicated KV cache across the two nodes — each engine builds its own prefix cache independently from whatever prompts arrive at it. If a given prompt hits node A first, node B still pays full prefill cost when the same prompt later lands there. This is fine for now (matches vLLM's single-node behavior exactly); cross-node cache sharing would require either sticky routing of identical conversation threads to one node (a tier-2 proxy policy choice, not new infra) or waiting for upstream vLLM/distributed-serving features — out of scope until needed.
+- No automatic failover: if node A dies mid-request, in-flight requests on that node are lost; clients retry against whichever URL they're pointed at next. Acceptable for this lab's current usage profile; revisit only if a client actually depends on zero-dropped-turn semantics.
