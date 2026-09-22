@@ -26,6 +26,10 @@ certs/*.key
 # Auto-generated Portainer Edge agent credentials — regenerate via gateway role or scripts/portainer-edge-setup.sh (idempotent, same node name → same key)
 provisioning/ansible/host_vars/
 
+# Cached portable CPython release tarballs for Python-less nodes (Fermi/Asustor).
+# Downloaded on demand by scripts/seed-host-python.sh; never commit the binary blob.
+provisioning/ansible/static/
+
 # Fail-Safe Container Storage Anchor: Block Data Plane Leakage
 **/data/*
 **/db/*
