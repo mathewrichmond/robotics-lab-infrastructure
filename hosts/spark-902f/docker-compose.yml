@@ -150,6 +150,11 @@ services:
       - "3001:3000"
     volumes:
       - /var/infra-data/openhands:/home/user/.openhands  # Persistent agent workspace & config
+      # FILE_STORE_PATH — server-side user settings, conversations, JWT.
+      # Pre-seeded with settings.json pointing at local vLLM (skips the
+      # first-run "AI Provider" wizard): llm_model=openai/qwen3.8,
+      # llm_base_url=http://vllm:8000/v1. Persists across container recreates.
+      - /home/labadmin/.local/state/openhands-store:/.openhands
       # NFS mount of Fermi's dataset-mgr export (/volume1/dataset-mgr @ .148), pinned to the 10GbE data NIC via spark-fermi-nfs-route.service. Tuned rsize/wsize=1M, noatime for high-throughput large-dataset transfers. See SETUP.md Phase 5 + Known Caveats (bandwidth ceiling).
       - type: bind
         source: /mnt/datasets
