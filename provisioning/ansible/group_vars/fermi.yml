@@ -1,0 +1,49 @@
+---
+# =============================================================================
+# Fermi (Asustor NAS) — central-management connection overrides
+# ----------------------------------------------------------------------------
+# Loaded for the [fermi] host group defined in mgmt-inventory.ini, so the SSH
+# key override below applies only to fermi. (A flat group_vars/<hostname>.yml
+# is NOT picked up by Ansible — per-node overrides must live under a group
+# named after the host.)
+#
+# The repo's canonical maintenance key (~/.ssh/labadmin-maintenance, from
+# vault_breakglass_public_key) is NOT registered on Fermi's ADM sshd — the NAS
+# was provisioned with a separately exported ADM keypair instead. The private
+# key lives at ~/.ssh/fermi-labadmin on the workstation (public key injected
+# into LabAdmin's authorized_keys by the mgmt-access role for self-healing).
+#
+# NOTE: provisioning/ansible/host_vars/ is gitignored (per-host generated
+# secrets like Portainer edge keys), which is why this override lives in
+# group_vars/ instead — it contains no secrets.
+# =============================================================================
+
+# Per-host SSH private key for the central-management mesh.
+ansible_ssh_private_key_file: "{{ lookup('env', 'HOME') + '/.ssh/fermi-labadmin' }}"
+
+# Asustor ADM ships WITHOUT a Python interpreter, which Ansible modules
+# require on the target. scripts/seed-host-python.sh seeds a pinned portable
+# CPython (python-build-standalone) into the account's home dir; point
+# Ansible at the real binary (Asustor's 7z mangles the python3 symlink).
+# Re-run the seeder after a NAS reimage.
+ansible_python_interpreter: /home/LabAdmin/.lab-python/python/bin/python3.12
+
+# Asustor's sshd has no sftp subsystem, so Ansible's sftp/scp transfer
+# attempts fail before falling back. Use the in-line (shell) transfer method
+# directly to avoid the two warning rounds on every task.
+ansible_transfer_method: in_line
+
+# Fermi's admin account is spelled `LabAdmin` (home /home/LabAdmin) — override
+# the lab-wide `labadmin` so role logic (home dirs, authorized_keys targets)
+# addresses the real account.
+labadmin_user: "LabAdmin"
+
+# LabAdmin is not (yet) in the docker group on Asustor; the mgmt roles run
+# docker/compose through `sudo` on this host until group membership takes
+# effect (membership is added by the mgmt-access role and applies after the
+# next login).
+mgmt_docker_needs_sudo: true
+
+# --- Repo-driven stack convergence (mgmt-stack role) ------------------------
+mgmt_repo_clone_dir: /home/LabAdmin/robotics-lab-infrastructure
+mgmt_stack_dir: hosts/fermi

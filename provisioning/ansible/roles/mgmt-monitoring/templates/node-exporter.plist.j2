@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>{{ node_exporter_label }}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{{ node_exporter_binary }}</string>
+        <string>--web.listen-address=:{{ node_exporter_port }}</string>
+        <!-- Platform-inapplicable collectors are auto-skipped by node_exporter -->
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>UserName</key>
+    <string>{{ labadmin_user }}</string>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>StandardOutPath</key>
+    <string>{{ node_exporter_log_dir }}/node-exporter.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>{{ node_exporter_log_dir }}/node-exporter.err.log</string>
+</dict>
+</plist>

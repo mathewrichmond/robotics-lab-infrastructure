@@ -1,0 +1,99 @@
+---
+# =============================================================================
+# mgmt-converge.yml — Central Management Convergence (non-interactive)
+# ----------------------------------------------------------------------------
+# Run FROM the workstation after bootstrap (or on any reimaged node after a
+# fresh bootstrap):
+#
+#   ./scripts/manage.sh converge                 # everything
+#   ./scripts/manage.sh converge --limit gateway # one group
+#   ./scripts/manage.sh converge --skip-stack    # access + monitoring only
+#
+# Play 1 (all lab nodes): access baseline — passwordless sudoers, key
+#   self-healing, docker group. Cheap and idempotent; safe to run always.
+# Play 2 (gateway):      the EXISTING gateway role (Colima, LaunchDaemons,
+#   gateway-stack file deployment, docker compose up, Portainer bootstrap) —
+#   now driven over SSH from the workstation instead of locally on Shannon.
+#   Secret-bearing templates (.env) are skipped when the local Ansible Vault
+#   passphrase is unavailable, so a passphrase-less workstation can never
+#   clobber Shannon's live .env with placeholders.
+# Play 3 (compute):      mgmt-stack — repo clone → origin/main → compose up.
+# Play 4 (storage):      mgmt-stack (same, Asustor specifics in group_vars).
+# Play 5 (all lab):      mgmt-monitoring — macOS node_exporter (Shannon only).
+#
+# Secret loading: vars/vault.yml is included only when the local
+# .vault_pass.txt contains a real passphrase (same sentinel check as the
+# legacy playbook.yml). Without it the run degrades gracefully:
+#   - .env / sssd.conf template deploys are skipped (guarded)
+#   - maintenance key falls back to the workstation's .pub file
+# =============================================================================
+
+# Decrypts vars/vault.yml for the whole run when a real passphrase exists in
+# .vault_pass.txt (sentinel-checked, same rule as the legacy playbook.yml).
+# Without it, runs degrade gracefully: secret-bearing template deploys are
+# skipped (guarded by `vault_* is defined` checks) and the maintenance key
+# falls back to the workstation's .pub file. Vars loaded here persist across
+# the plays that follow in this run.
+- name: Load lab secrets when a usable local Vault passphrase exists
+  hosts: lab
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Check whether the committed inert .vault_pass.txt placeholder has been replaced
+      ansible.builtin.stat:
+        path: "{{ playbook_dir }}/.vault_pass.txt"
+      delegate_to: localhost
+      become: false
+      run_once: true
+      register: vault_password_file_present
+
+    - name: Load encrypted lab secrets (vars/vault.yml) when a usable passphrase is configured locally
+      ansible.builtin.include_vars: "{{ playbook_dir }}/vars/vault.yml"
+      when: >-
+        vault_password_file_present.stat.exists | default(false)
+        and 'REPLACE_WITH_STRONG_VAULT_PASSPHRASE_AT_LEAST_32_CHARACTERS_LONG' not in lookup('ansible.builtin.file', '{{ playbook_dir }}/.vault_pass.txt') | trim
+
+- name: Access baseline on all lab nodes (idempotent, non-interactive)
+  hosts: lab
+  become: true
+  gather_facts: true
+  roles:
+    - role: mgmt-access
+      tags: [access]
+
+# The existing gateway role, now driven over SSH from the workstation. The
+# explicit PATH keeps brew/colima/launchctl resolvable under `sudo -H` on
+# macOS regardless of the invoking shell.
+- name: Converge gateway node (Shannon) to repo source of truth
+  hosts: gateway
+  become: true
+  gather_facts: true
+  environment:
+    PATH: /opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+  roles:
+    - role: gateway
+      tags: [gateway]
+
+- name: Converge compute node stacks (Spark) to repo source of truth
+  hosts: compute
+  become: true
+  gather_facts: true
+  roles:
+    - role: mgmt-stack
+      tags: [stack]
+
+- name: Converge storage node stack (Fermi) to repo source of truth
+  hosts: storage
+  become: true
+  gather_facts: true
+  roles:
+    - role: mgmt-stack
+      tags: [stack]
+
+- name: Host monitoring for the central Prometheus (macOS node_exporter on Shannon)
+  hosts: lab
+  become: true
+  gather_facts: true
+  roles:
+    - role: mgmt-monitoring
+      tags: [monitoring]
