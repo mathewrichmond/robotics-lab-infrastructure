@@ -1,0 +1,117 @@
+---
+# =============================================================================
+# mgmt-monitoring — Host Metrics for the Central Prometheus (Shannon gateway)
+# ----------------------------------------------------------------------------
+# Shannon (macOS) has no netdata/container exporter for the host itself, so
+# this role installs a pinned node_exporter binary under a LaunchDaemon and
+# publishes it on :19999 — the same port Prometheus already expects for
+# per-host exporters (fermi/spark expose their netdata there).
+#
+# Linux nodes are NOT touched by this role — they are covered by the
+# netdata containers in their compose stacks (hosts/*/docker-compose.yml).
+#
+# Toggle off per run:  -e mgmt_monitoring_enabled=false
+# =============================================================================
+
+# Role vars live in vars/main.yml (node_exporter_* etc.).
+- block:
+    - name: Set node_exporter release architecture for this Mac
+      ansible.builtin.set_fact:
+        ne_arch: "{{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}"
+
+    - name: Check current node_exporter version (if installed)
+      ansible.builtin.command: "{{ node_exporter_binary }} --version"
+      register: ne_version
+      changed_when: false
+      failed_when: false
+
+    - name: Determine whether node_exporter needs (re)install
+      ansible.builtin.set_fact:
+        ne_install_needed: >-
+          {{ (ne_version.rc | default(1) != 0)
+             or (node_exporter_version not in (ne_version.stdout | default(''))) }}
+
+    - name: Download node_exporter release checksum (pinned)
+      ansible.builtin.get_url:
+        url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}/{{ node_exporter_release }}.tar.gz.sha256"
+        dest: "/tmp/node_exporter-{{ node_exporter_version }}.sha256"
+        mode: "0644"
+      when: ne_install_needed | bool
+
+    - name: Read the published checksum
+      ansible.builtin.slurp:
+        src: "/tmp/node_exporter-{{ node_exporter_version }}.sha256"
+      register: ne_sha_file
+      when: ne_install_needed | bool
+
+    - name: Download node_exporter release tarball (checksum-verified)
+      ansible.builtin.get_url:
+        url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}/{{ node_exporter_release }}.tar.gz"
+        dest: "/tmp/{{ node_exporter_release }}.tar.gz"
+        mode: "0644"
+        checksum: "sha256:{{ ne_sha_file.content | b64decode | trim | split(' ') | first }}"
+      when: ne_install_needed | bool
+
+    - name: Install node_exporter to /usr/local/bin
+      ansible.builtin.unarchive:
+        src: "/tmp/{{ node_exporter_release }}.tar.gz"
+        dest: /usr/local/bin
+        remote_src: true
+        includes:
+          - "{{ node_exporter_release }}/node_exporter"
+        extra_opts:
+          - "--strip-components=1"
+      when: ne_install_needed | bool
+
+    - name: Ensure log directory exists
+      ansible.builtin.file:
+        path: "{{ node_exporter_log_dir }}"
+        state: directory
+        owner: "{{ labadmin_user }}"
+        group: staff
+        mode: "0755"
+
+    - name: Deploy node_exporter LaunchDaemon
+      ansible.builtin.template:
+        src: node-exporter.plist.j2
+        dest: "/Library/LaunchDaemons/{{ node_exporter_label }}.plist"
+        owner: root
+        group: wheel
+        mode: "0644"
+      register: ne_plist
+
+    - name: (Re)load node_exporter LaunchDaemon when binary or plist changed
+      ansible.builtin.shell: |
+        set -o pipefail
+        launchctl bootout system/{{ node_exporter_label }} 2>/dev/null || true
+        launchctl bootstrap system /Library/LaunchDaemons/{{ node_exporter_label }}.plist
+      when: ne_install_needed | bool or ne_plist.changed | bool
+
+    - name: Ensure node_exporter is loaded (first run / service lost)
+      ansible.builtin.shell: |
+        launchctl print system/{{ node_exporter_label }} >/dev/null 2>&1 || \
+          launchctl bootstrap system /Library/LaunchDaemons/{{ node_exporter_label }}.plist
+      changed_when: false
+
+    - name: Wait for the metrics port
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ node_exporter_port }}"
+        state: started
+        timeout: 30
+
+    - name: Verify /metrics endpoint responds
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ node_exporter_port }}/metrics"
+        status_code: 200
+      changed_when: false
+  when:
+    - mgmt_monitoring_enabled | bool
+    - ansible_system == 'Darwin'
+
+- name: Monitoring role not applicable here
+  ansible.builtin.debug:
+    msg: >-
+      mgmt-monitoring: nothing to do on {{ inventory_hostname }}
+      ({{ 'disabled via mgmt_monitoring_enabled=false' if not (mgmt_monitoring_enabled | bool) else 'non-Darwin host — netdata containers cover Linux nodes' }})
+  when: (mgmt_monitoring_enabled | bool and ansible_system != 'Darwin') or (not (mgmt_monitoring_enabled | bool))

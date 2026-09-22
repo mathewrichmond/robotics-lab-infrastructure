@@ -214,7 +214,14 @@
     owner: labadmin
     group: staff
     mode: '0666'
+  notify: Restart prometheus
 
+# SAFETY: env.j2 renders live secrets (authentik, NPM DB, homebridge, Portainer
+# edge key) straight from vars/vault.yml. When the workstation has no usable
+# Vault passphrase the vault is NOT loaded and this template would render
+# EMPTY values — overwriting Shannon's working .env and breaking the whole
+# gateway stack. So the deploy is strictly gated on the vault being present;
+# a passphrase-less run leaves the live .env untouched.
 - name: Deploy .env file with real secrets to gateway stack
   ansible.builtin.template:
     src: env.j2
@@ -222,6 +229,16 @@
     owner: labadmin
     group: staff
     mode: '0600'
+  when: vault_authentik_secret_key is defined
+
+- name: Note that .env deploy was skipped (no usable Vault passphrase on this workstation)
+  ansible.builtin.debug:
+    msg: >-
+      Skipped .env render on {{ inventory_hostname }} (vars/vault.yml not loaded —
+      .vault_pass.txt still holds the inert sentinel or is missing). The live
+      .env was left untouched. Set a real passphrase to re-enable .env
+      convergence.
+  when: vault_authentik_secret_key is not defined
 
 - name: Deploy docker-compose.yml to gateway stack
   ansible.builtin.copy:
