@@ -12,7 +12,7 @@ This guide covers the complete first-time provisioning of **Spark** (`spark-902f
 | ✅ | Ollama retirement | **DONE** | Bare-metal daemon disabled; compose service and active `OLLAMA_*` runtime settings removed. The old GGUF store and images remain only as rollback/archive assets. |
 | ✅ | vLLM standalone LLM server (Qwen3.8) | **SERVING — qwen3.8 on :8000** | Image pinned to the verified arm64/cu129 v0.29.0 line. Weights load from Fermi NAS HF safetensors; `/v1/models` exposes `qwen3.8` with max_model_len 131072. |
 | ✅ | Open Web UI (:3000) / OpenHands (:3001) / Netdata (:19999) | **RUNNING** | WebUI and OpenHands route through the internal vLLM OpenAI API. Netdata is exposed on the host for monitoring. |
-| 🟡 | Telemetry persistence + boot unit | **PRIVILEGED HANDOFF** | Run the handoff block below to activate `/mnt/datasets`, create `/var/log/telemetry`, and enable `spark-stack.service`. |
+| ✅ | Telemetry persistence + boot unit | **DONE (hardened 2026-09-22)** | `spark-stack.service` + `boot-check-images.sh` guard installed; unit force-mounts NFS then `up -d --force-recreate` (heals stale binds), retries transient failures. See Phase 8. |
 | ⬜ | Triton bring-up (`--profile triton`) | **TODO — verify before enabling** | Discovery update: recent tags now ship linux/arm64 manifests (`25.03-py3` shows both amd64+arm64), so the old "no arm64 manifest" blocker is gone for newer releases. Still required before enablement: bump pin in `.env`, start via profile, then prove GB10 tensor-core use (same staged parity discipline as Ollama) — an arm64 manifest ≠ Blackwell runtime support. Ports re-homed to 9000/9001/9002 (vLLM owns :8000); UPSnap Spark record updated accordingly. See [Triton section](#triton-opt-in-on-this-host-profiles). |
 | ✅ | Portainer Edge Agent → Shannon | **DONE — verified live** | Resolved 2026-09-15: admin credential reset on Shannon's instance; edge endpoint created and agent registered over the newly-published `:8000` tunnel port (`192.168.0.15:8000`). Confirmed connected from both sides — visible in Shannon's Portainer UI, plus a live ESTABLISHED TCP session between `192.168.0.15:8000` ↔ `192.168.0.163` (Spark control IP) observed on the host socket table at verification time. |
 | ✅ | UPSnap registration → Shannon dashboard | **DONE — verified live** | All three Spark NIC records present in UPSnap (`p11wghbgr6yfbfu`) with correct IDs/ports: SSH 22 + Ollama 11434 online; OpenWebUI 3000, Netdata 19999, Triton offline (accurate current state). Break-glass key `/keys/maint` is now mounted into the upsnap container via `upsnap_keys` named volume (recreated 2026-09-15), so remote poweroff will work once labadmin's authorized_keys on Spark includes the matching public key from vault. Re-sync if services change: `scripts/upsnap-register-stack.sh`. |
@@ -288,6 +288,28 @@ echo "Netdata available at http://spark-902f.local:19999"
 ls /mnt/datasets/              # on Spark host — should show dataset files
 docker exec spark_webui ls /datasets/   # inside the container
 ```
+
+### Phase 8: Install the Boot Unit — full reboot recovery (DONE — hardened 2026-09-22)
+
+`spark-stack.service` guarantees the full default-profile stack is up after every boot. It defends against the three failure modes observed in the 2026-09-22 hard reboot:
+
+1. **Stale NFS binds** — the docker daemon auto-starts containers before the NFS automounts are active; 4 of 6 services (vllm weights, open-webui, openhands, vector-shipper) then run bound to an empty local dir. The unit force-mounts both Fermi exports in `ExecStartPre` and uses `up -d --force-recreate` so every NFS-bound container is re-created with the mounts active.
+2. **Bad image pins** — a non-local tag makes `up -d` pull; a failed pull aborts *after* compose has already stopped+recreated the affected services (half-dead stack, no retry). `boot-check-images.sh` preflight aborts before touching any container if a pinned image is missing locally. **Rule: every tag in `.env` must exist locally (`docker compose config --images` + `docker image inspect`).**
+3. **Transient boot failures** (NAS/route not ready) — `Restart=on-failure` + `RestartSec=30` with a 20-attempt/30-minute budget instead of dying once.
+
+```bash
+# Privileged handoff (run as root on Spark):
+sudo install -m 0644 /home/labadmin/robotics-lab-infrastructure/hosts/spark-902f/systemd/spark-stack.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl reset-failed spark-stack.service mnt-datasets.mount mnt-datasets.automount mnt-nas-model_weights.mount mnt-nas-model_weights.automount
+sudo systemctl enable --now spark-stack.service
+systemctl status spark-stack.service --no-pager   # expect "active (exited)"
+docker ps --format 'table {{.Names}}\t{{.Status}}'
+```
+
+> ⚠ The unit's `ExecStartPre` calls the **repo copy** of `boot-check-images.sh` (`hosts/spark-902f/boot-check-images.sh`, must be executable: `chmod +x`) so repo edits are picked up without re-installing the unit. The repo checkout lives at that path on Spark, so the unit depends on the repo staying in place.
+>
+> **If the unit is stuck `failed` after a NAS outage:** `sudo systemctl reset-failed spark-stack.service && sudo systemctl start spark-stack.service` — it re-runs mounts, the image guard, and force-recreate.
 
 ## Dev Host Connection
 
