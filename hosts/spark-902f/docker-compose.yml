@@ -118,7 +118,7 @@ services:
   # ──────────────────────────────────────────────────────────────────────────
 
   open-webui:
-    image: ${OPEN_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:v0.11.3}  # Pinned tag (verified in registry 2026-09-20) — override via .env
+    image: ${OPEN_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:v0.11.4}  # Pinned tag (verified in registry 2026-09-22) — override via .env
     container_name: spark_webui
     ports:
       - "3000:8080"
@@ -195,7 +195,7 @@ services:
       - lab_network_10g
 
   netdata:
-    image: ${NETDATA_IMAGE:-netdata/netdata:v2.0.3}  # Pinned stable tag — override via .env
+    image: ${NETDATA_IMAGE:-netdata/netdata:v2.11.1}  # Pinned stable tag — override via .env
     container_name: spark_netdata
     ports:
       - "19999:19999"
