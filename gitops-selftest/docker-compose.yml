@@ -2,7 +2,7 @@
 # Safe to delete after testing.
 services:
   gitops-selftest:
-    image: alpine:3.20
+    image: alpine:3.21
     container_name: gitops-selftest
     command: sh -c "while true; do echo gitops-selftest up; sleep 15; done"
     restart: unless-stopped
