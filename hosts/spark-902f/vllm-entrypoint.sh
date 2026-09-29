@@ -79,12 +79,24 @@ fi
 #   Set VLLM_LINEAR_BACKEND=auto to re-test the default selection once a fixed image lands.
 BACKEND_ARGS=(--linear-backend "${VLLM_LINEAR_BACKEND:-b12x}")
 
+# Optional native MTP speculative decoding (perf audit 2026-09-25): the Qwen3.5
+# family ships mtp_num_hidden_layers=1 in the checkpoint, and vLLM v0.29.0 has
+# `qwen3_5_mtp` registered as a speculative method — the MTP module is loaded
+# from the TARGET checkpoint, no separate draft model needed. Expected ~1.3-1.7x
+# decode throughput. Empty (unset) = disabled.
+SPEC_ARGS=()
+if [ -n "${VLLM_SPECULATIVE_CONFIG:-}" ]; then
+    SPEC_ARGS+=(--speculative-config "${VLLM_SPECULATIVE_CONFIG}")
+fi
+
 exec vllm serve \
     "${MODELS[@]}" \
     "${SERVED_ARGS[@]}" \
     "${BACKEND_ARGS[@]}" \
+    "${SPEC_ARGS[@]}" \
     --max-model-len "${VLLM_MAX_MODEL_LEN:-131072}" \
-    --gpu-memory-utilization "${VLLM_GPU_MEMORY_UTILIZATION:-0.75}" \
+    --gpu-memory-utilization "${VLLM_GPU_MEMORY_UTILIZATION:-0.78}" \
+    --kv-cache-dtype "${VLLM_KV_CACHE_DTYPE:-auto}" \
     --enable-auto-tool-choice \
     --tool-call-parser "${VLLM_TOOL_PARSER:-qwen3_xml}" \
     --reasoning-parser "${VLLM_REASONING_PARSER:-qwen3}" \

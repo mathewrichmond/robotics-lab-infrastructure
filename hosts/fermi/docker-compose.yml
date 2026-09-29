@@ -197,7 +197,6 @@ services:
       # primary value on a NAS node is Docker container telemetry via docker.sock above — that works
       # fine without any procfs/sysfs access, so we drop both mounts rather than grant SYS_ADMIN.
       - netdata_data:/etc/netdata  # Persistent alarm config and state
-
   # =========================================================================
   # PORTAINER EDGE AGENT (Self-register with Shannon's Portainer)
   # =========================================================================

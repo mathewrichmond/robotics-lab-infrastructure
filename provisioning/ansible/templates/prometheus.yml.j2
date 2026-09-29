@@ -12,10 +12,21 @@ scrape_configs:
   - job_name: "shannon"
     static_configs:
       - targets: ["192.168.0.15:19999"]
+  # Netdata note (verified 2026-09-28): the pinned netdata images (v2.11.1 on
+  # spark, v2.0.3 on fermi) do NOT route the bare /metrics path — it returns the
+  # HTML dashboard, which is why these jobs sat "down" with 'unsupported
+  # Content-Type text/html'. The working Prometheus endpoint in those versions
+  # is /api/v1/allmetrics?format=prometheus (text/plain; version=0.0.4).
   - job_name: "fermi"
+    metrics_path: /api/v1/allmetrics
+    params:
+      format: [prometheus]
     static_configs:
       - targets: ["192.168.0.148:19999"]
   - job_name: "spark"
+    metrics_path: /api/v1/allmetrics
+    params:
+      format: [prometheus]
     static_configs:
       - targets: ["192.168.0.163:19999"]
   - job_name: "prometheus"
