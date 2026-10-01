@@ -94,7 +94,7 @@ exec vllm serve \
     "${SERVED_ARGS[@]}" \
     "${BACKEND_ARGS[@]}" \
     "${SPEC_ARGS[@]}" \
-    --max-model-len "${VLLM_MAX_MODEL_LEN:-131072}" \
+    --max-model-len "${VLLM_MAX_MODEL_LEN:-262144}" \
     --gpu-memory-utilization "${VLLM_GPU_MEMORY_UTILIZATION:-0.78}" \
     --kv-cache-dtype "${VLLM_KV_CACHE_DTYPE:-auto}" \
     --enable-auto-tool-choice \
