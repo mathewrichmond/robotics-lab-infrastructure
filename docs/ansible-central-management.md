@@ -85,10 +85,9 @@ ansible-playbook -i mgmt-inventory.ini mgmt-converge.yml
 | Shannon `:15` | `labadmin` / 504 | `~/.ssh/labadmin-maintenance` | Containers live inside the Colima VM (`DOCKER_HOST=unix:///Users/labadmin/.colima/...`). Host metrics via `node_exporter` LaunchDaemon on `:19999`. |
 | Fermi `:148` | `LabAdmin` / 1000 | `~/.ssh/fermi-labadmin` (NAS keypair, **not** the lab key) | Asustor ADM ships **without Python** — `seed-host-python.sh` installs a pinned portable CPython to `/home/LabAdmin/.lab-python` (wired via `ansible_python_interpreter` in `group_vars/fermi.yml`) and the sshd lacks the sftp subsystem (`ansible_transfer_method: in_line`). Re-run the seeder after a NAS reimage. |
 | Spark-902f `:163` | `labadmin` / 1001 | `~/.ssh/labadmin-maintenance` | DGX Spark (aarch64). 10GbE data path `.165` is used by NFS mounts and the `lab_network_10g` bridge — converge never touches NIC config. |
+| Oppy `:17` | `labadmin` / 1001 | `~/.ssh/labadmin-maintenance` | Ubuntu x86_64 inference workstation (RTX 5090 + A2000) — re-imaged from Windows 2026-10-01, so it is now a regular Linux compute node in the mesh. 100GbE data path `.156` is down (Mellanox switch overheating) — converge never touches NIC config. |
 
-Oppy (`:108`, Windows) is **out of scope** for the SSH mesh — it is managed
-via PowerShell (`hosts/oppy/`) and Portainer; WinRM automation is a future
-extension (inventory placeholder in `mgmt-inventory.ini`).
+(Oppy used to be a Windows workstation and out of scope for the SSH mesh; after the Ubuntu re-image it follows the same SSH-mesh + converge pattern as the other compute nodes.)
 
 ## Safety model
 
@@ -119,7 +118,7 @@ extension (inventory placeholder in `mgmt-inventory.ini`).
 
 ## Out of scope (for now)
 
-- Windows workstation (Oppy) management over WinRM
+- Managing Windows nodes over WinRM (no Windows hosts remain after oppy's 2026-10-01 re-image)
 - Running the mesh from a second control node (single-writer model; the repo
   clone on the workstation is the only place `.vault_pass.txt` is set)
 - Per-user RBAC on the mesh — the maintenance key is the access gate

@@ -52,10 +52,14 @@ nfs_server_ip: "192.168.0.148"        # Fermi NAS control-plane IP
 dataset_library_export_path: "/volume1/dataset-library"   # HDD pool — ML datasets
 model_registry_export_path: "/volume1/model-registry"      # HDD pool — model weights
 
-# Hosts whose /mnt/datasets mount is managed by setup-nfs-mount.sh (tuned 10GbE spec)
-# rather than Ansible's nfs-fstab.j2 template. Prevents fstab entry conflicts.
+# Hosts that SELF-MANAGE their Fermi NFS mounts rather than the generic Ansible
+# nfs-fstab.j2 lines — excludes them from the fstab/mount tasks in roles/common
+# to prevent duplicate/conflicting entries. (spark: setup-nfs-mount.sh 10GbE
+# route-pinned spec; oppy: manual 2.5GbE /mnt/nas/model_weights in
+# hosts/oppy/SETUP.md — the 100GbE data-path cutover is still pending.)
 spark_hosts:
   - spark-902f.local
+  - oppy.local
 
 # Per-host labadmin home directory — /home on Linux, /Users on macOS (Shannon gateway)
 labadmin_home_dir: "{{ '/Users/' + labadmin_user if ansible_system == 'Darwin' else '/home/' + labadmin_user }}"
