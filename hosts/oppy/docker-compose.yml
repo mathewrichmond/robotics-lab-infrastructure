@@ -1,22 +1,256 @@
 # =============================================================================
-# OPPY — Simulation & Physics Workstation (Windows 11 Pro / Docker Desktop)
+# OPPY — Inference Workstation (Ubuntu 26.04 / x86_64)
 # ----------------------------------------------------------------------------
-# Control plane:   192.168.0.108 (Intel iNIC, VLAN .0/24)
-# Data path:       192.168.0.156 (Mellanox ConnectX-6 SFP+/10GbE uplink)
-# Provisioning:    hosts/oppy/setup.ps1 (OpenSSH Server + break-glass parity),
-#                  then this compose file for the container stack via Docker Desktop.
+# Formerly a Windows 11 Pro / Docker Desktop "Simulation & Physics" box; re-imaged
+# to Ubuntu and brought up as the lab's SECOND vLLM inference node (alongside
+# spark-902f, the GB10/aarch64 primary). See docs/scaling-inference-nodes.md for
+# the multi-node routing design and hosts/oppy/SETUP.md for first-boot steps.
+#
+# GPU TOPOLOGY (discrete VRAM — fundamentally different from spark's 121 GiB
+# GB10 unified pool; re-run `nvidia-smi -L` to confirm indices after any PCIe
+# re-seat):
+#   index 0: NVIDIA RTX A2000 12GB   sm_86  (Ampere)   -> optional small-model GPU
+#   index 1: NVIDIA GeForce RTX 5090 32GB sm_120 (Blackwell) -> PRIMARY vLLM GPU
+#
+# NETWORK (2026-10-01 state):
+#   Control plane: 192.168.0.17 (enp1s0, 2.5 GbE) — SSH, Portainer Edge, vLLM API.
+#     NOTE: the bringup plan's earlier .108/.156 assignments are STALE after the
+#     Ubuntu re-image; .17 is the live control IP (verified via `ip -brief addr`).
+#   Data plane (100 GbE Mellanox ConnectX, target .156): IN PLACE but DOWN — the
+#     two Mellanox leaf switches are crashing from overheating; a replacement
+#     fan is ordered and not yet installed. The 100 GbE link between oppy and
+#     spark is therefore NOT usable for inference traffic yet. Request-level
+#     routing (LiteLLM) needs only the 2.5 GbE control path (requests are
+#     small), so the down 100 GbE link does NOT block bringing vLLM up. The 100
+#     GbE path becomes important only for high-bandwidth inter-node data/weight
+#     transfer later — see SETUP.md "100 GbE data path (pending)".
 # =============================================================================
 
 services:
   # ===========================================================================
-  # PORTAINER EDGE AGENT (Self-register with Shannon's Portainer — same pattern as fermi/spark)
-  # EDGE_ID must match "oppy-edge-node-01" in roles/gateway/tasks/portainer.yml;
-  # keys are written to .env by scripts/portainer-edge-setup.sh during gateway bringup.
+  # VLLM — PRIMARY LLM INFERENCE (RTX 5090, 32 GB, GPU index 1)
+  # ---------------------------------------------------------------------------
+  # Same service shape as spark-902f's `vllm` (OpenAI API on :8000, metrics on
+  # host :9005), but sized for a DISCRETE 32 GB GPU instead of spark's 121 GiB
+  # GB10 unified pool. Two consequences of that:
+  #   * VLLM_GPU_MEMORY_UTILIZATION can be high (~0.85) — there is no GB10-style
+  #     unified-memory lockup risk here; headroom is left only for the desktop
+  #     display surface + OS.
+  #   * VLLM_MAX_MODEL_LEN must be sized to what actually fits in 32 GB. Spark
+  #     runs the full native 262144 (256 K) context because it has ~121 GiB; on
+  #     32 GB that almost certainly does NOT fit for this model class, so this
+  #     node ships a conservative default and documents how to push it up.
+  #     See the VLLM_MAX_MODEL_LEN comment in .env.template before "fixing" it.
+  #
+  # IMAGE PIN (x86_64, verified 2026-10-01 via registry config blob — no pull):
+  #   vllm/vllm-openai:v0.29.0 -> arch=linux/amd64, CUDA_VERSION=13.0.2,
+  #   TORCH_CUDA_ARCH_LIST="7.5 8.0 8.6 8.9 9.0 10.0 12.0" (covers BOTH the
+  #   5090 sm_120 and the A2000 sm_86). This is the SAME vLLM line as spark's
+  #   aarch64 build (v0.29.0) — cluster parity, arch-appropriate variant. Driver
+  #   595.91.07 satisfies the image's NVIDIA_REQUIRE_CUDA (cuda>=13.0). v0.30.0
+  #   (also cuda 13.0.2) is available if you want to bump BOTH nodes together.
+  vllm:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.29.0}   # ⚠ x86_64: plain versioned tags ARE amd64 (the OPPOSITE of spark's GB10, where plain tags are amd64-only). Do not "upgrade" to an aarch64 tag here.
+    container_name: oppy_vllm
+    ports:
+      - "${VLLM_HOST_PORT:-8000}:8000"   # OpenAI-compatible HTTP API (matches client config verbatim)
+      - "${VLLM_METRICS_PORT:-9005}:8005"  # Prometheus metrics (external scrapers)
+    volumes:
+      # HF-format weights from Fermi NAS — same export + dispatcher file-drop as
+      # spark. Read-only inside the container. NFS is mounted at
+      # /mnt/nas/model_weights on the host (sudo — see SETUP.md "NFS weights").
+      # Until the Fermi export ACL includes oppy's source IP, this bind resolves
+      # to an empty local dir and vllm-entrypoint.sh fails fast with a clear
+      # "no weight dir found" message rather than silently serving nothing.
+      - type: bind
+        source: ${VLLM_WEIGHTS_DIR:-/mnt/nas/model_weights}
+        target: /models
+        read_only: true
+      # Multi-model entrypoint (identical to spark's): resolves VLLM_MODEL_NAME
+      # (+ optional VLLM_EXTRA_MODELS) to local weight dirs and serves them in
+      # ONE engine process with a shared KV pool + continuous batching.
+      - ./vllm-entrypoint.sh:/usr/local/bin/vllm-entrypoint.sh:ro
+    # Pin to the RTX 5090 (32 GB) only. Confirmed by nvidia-smi on 2026-10-01:
+    # index 0 = A2000 12GB, index 1 = RTX 5090 32GB. If a PCIe re-seat swaps the
+    # order, re-run `nvidia-smi -L` and update VLLM_GPU_ID / the A2000 service.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${VLLM_GPU_ID:-1}"]
+              capabilities: [gpu]
+    environment:
+      - CUDA_VISIBLE_DEVICES=${VLLM_GPU_ID:-1}
+      - HF_HOME=/hf-cache                       # tokenizer/config cache (in-container); weights come from the NFS mount
+      - TOKENIZERS_PARALLELISM=false
+      - VLLM_LOGGING_LEVEL=${VLLM_LOGGING_LEVEL:-INFO}
+      - VLLM_WEIGHTS_PATH=${VLLM_WEIGHTS_PATH:-/models/weights}   # Fermi's /volume1/model-mgr export has a top-level weights/ dir; the entrypoint scans HERE, not /models directly
+      - VLLM_MODEL_NAME=${VLLM_MODEL_NAME:-qwen3.8}
+      - VLLM_EXTRA_MODELS=${VLLM_EXTRA_MODELS:-}
+      - VLLM_SERVED_NAMES=${VLLM_SERVED_NAMES:-${VLLM_SERVED_MODEL_NAME:-qwen3.8}}
+      # These MUST be injected via `environment:` (compose only passes listed
+      # vars into the container); the entrypoint reads them with fallbacks.
+      - VLLM_MAX_MODEL_LEN=${VLLM_MAX_MODEL_LEN:-32768}
+      - VLLM_GPU_MEMORY_UTILIZATION=${VLLM_GPU_MEMORY_UTILIZATION:-0.85}
+      # CUTLASS W8A8-FP8 block-scaled GEMM crash was observed on sm_120 (GB10)
+      # with spark's aarch64 build. The 5090 is ALSO sm_120, so ship the known
+      # workaround (triton linear backend) by default to avoid a first-boot
+      # crash-loop; switch to `auto` for max perf only after confirming the
+      # amd64 build's CUTLASS FP8 path is clean on this GPU.
+      - VLLM_LINEAR_BACKEND=${VLLM_LINEAR_BACKEND:-triton}
+      - VLLM_TOOL_PARSER=${VLLM_TOOL_PARSER:-qwen3_xml}
+      - VLLM_REASONING_PARSER=${VLLM_REASONING_PARSER:-qwen3}
+    entrypoint: ["bash", "/usr/local/bin/vllm-entrypoint.sh"]   # MUST override image ENTRYPOINT (["vllm","serve"])
+    healthcheck:
+      # ⚠ image ships `python3` (no bare `python`) — same as spark's fix.
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; r=urllib.request.urlopen('http://localhost:8000/v1/models', timeout=5); sys.exit(0 if r.status==200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s   # first-time weight load from NFS + CUDA graph capture
+    restart: unless-stopped
+    networks:
+      - lab_network
+
   # ===========================================================================
-  portainer_edge_agent:
-    image: portainer/agent:2.21.5
-    container_name: oppy_portainer_edge_agent
+  # VLLM — OPTIONAL SECONDARY ENGINE (RTX A2000 12GB, GPU index 0)
+  # ---------------------------------------------------------------------------
+  # OFF by default (compose profile "a2000"). Bring it up to serve a smaller
+  # model (or embeddings/reranker) on the A2000 in a SEPARATE engine process,
+  # e.g.:   docker compose --profile a2000 up -d
+  # Its served-name is distinct from the 5090 engine so the LiteLLM router can
+  # route by model. Weights must exist under the same NFS weights root.
+  vllm-a2000:
+    profiles:
+      - "a2000"
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.29.0}
+    container_name: oppy_vllm_a2000
+    ports:
+      - "${VLLM_A2000_HOST_PORT:-8001}:8000"   # distinct host port (container :8000 in both)
+    volumes:
+      - type: bind
+        source: ${VLLM_WEIGHTS_DIR:-/mnt/nas/model_weights}
+        target: /models
+        read_only: true
+      - ./vllm-entrypoint.sh:/usr/local/bin/vllm-entrypoint.sh:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${VLLM_A2000_GPU_ID:-0}"]
+              capabilities: [gpu]
+    environment:
+      - CUDA_VISIBLE_DEVICES=${VLLM_A2000_GPU_ID:-0}
+      - HF_HOME=/hf-cache
+      - TOKENIZERS_PARALLELISM=false
+      - VLLM_LOGGING_LEVEL=${VLLM_LOGGING_LEVEL:-INFO}
+      - VLLM_WEIGHTS_PATH=${VLLM_WEIGHTS_PATH:-/models/weights}
+      - VLLM_MODEL_NAME=${VLLM_A2000_MODEL_NAME:-}   # e.g. a small chat/embedding model
+      - VLLM_EXTRA_MODELS=
+      - VLLM_SERVED_NAMES=${VLLM_A2000_SERVED_NAMES:-}
+      - VLLM_MAX_MODEL_LEN=${VLLM_A2000_MAX_MODEL_LEN:-8192}
+      - VLLM_GPU_MEMORY_UTILIZATION=${VLLM_A2000_GPU_MEMORY_UTILIZATION:-0.90}
+      - VLLM_LINEAR_BACKEND=${VLLM_A2000_LINEAR_BACKEND:-auto}   # sm_86 (Ampere): `auto` is fine (no sm_120 CUTLASS FP8 bug)
+      - VLLM_TOOL_PARSER=${VLLM_TOOL_PARSER:-qwen3_xml}
+      - VLLM_REASONING_PARSER=${VLLM_REASONING_PARSER:-qwen3}
+    entrypoint: ["bash", "/usr/local/bin/vllm-entrypoint.sh"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; r=urllib.request.urlopen('http://localhost:8000/v1/models', timeout=5); sys.exit(0 if r.status==200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    restart: unless-stopped
+    networks:
+      - lab_network
+
+  # ===========================================================================
+  # LITELLM — OpenAI-compatible ROUTER across spark-902f + oppy (final design)
+  # ---------------------------------------------------------------------------
+  # OFF by default (compose profile "router"). This is the stated end-state
+  # entry point: clients send OpenAI requests to the router, which fans out to
+  # spark-902f:8000 (GB10, 121 GiB, big-context primary) and oppy:8000 (5090,
+  # 32 GB) with load balancing / failover. Both endpoints must be reachable on
+  # the control-plane LAN (the 100 GbE oppy<->spark link is DOWN for now — not
+  # needed for request routing, see header).
+  #
+  # Placement note: it lives on oppy here for bring-up convenience (self-contained
+  # + direct future 100 GbE path to spark). For production resiliency the router
+  # should move to shannon.local (the always-on gateway) — see
+  # docs/scaling-inference-nodes.md "Routing traffic between two nodes". The
+  # config + image are location-agnostic; only the compose home changes.
+  #
+  # Config is plain YAML at ./config/litellm-config.yaml (override via
+  # LITELLM_CONFIG). Bring up:  docker compose --profile router up -d
+  litellm:
+    profiles:
+      - "router"
+    image: ${LITELLM_IMAGE:-ghcr.io/berriai/litellm:main-latest}   # rolling tag; PIN a specific release (e.g. v1.x.y) before production — see .env.template
+    container_name: oppy_litellm
+    ports:
+      - "${LITELLM_HOST_PORT:-4000}:4000"   # router's OpenAI-compatible API
+    volumes:
+      - ./config/litellm-config.yaml:/app/config/litellm-config.yaml:ro
+    environment:
+      - LITELLM_CONFIG_FILE=/app/config/litellm-config.yaml
+      # Master key for clients hitting the router. REQUIRED so the router does
+      # not open an unauthenticated endpoint. Set LITELLM_MASTER_KEY in .env.
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-change-me-router-key}
+      - DETAILED_DEBUG=${LITELLM_DETAILED_DEBUG:-false}
+    command: ["--config", "/app/config/litellm-config.yaml"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; r=urllib.request.urlopen('http://localhost:4000/health/liveliness', timeout=5); sys.exit(0 if r.status==200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - lab_network
+
+  # ===========================================================================
+  # NETDATA — per-host telemetry exporter (parity with spark/fermi)
+  # ---------------------------------------------------------------------------
+  # Prometheus on shannon scrapes oppy's :19999 exporter. Image HEALTHCHECK
+  # fails with /proc:/proc:ro (apparmor transition needs /proc write) so it is
+  # disabled; liveness is observable via HTTP :19999. Same pattern as spark.
+  netdata:
+    image: ${NETDATA_IMAGE:-netdata/netdata:v2.11.1}
+    container_name: oppy_netdata
+    ports:
+      - "19999:19999"
+    environment:
+      - TZ=${TZ:-America/Los_Angeles}
+      - PGID=${PGID:-1001}
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - apparmor:unconfined
+    healthcheck:
+      disable: true
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /proc:/proc:ro
+      - /sys:/sys:ro
+      - /etc/os-release:/etc/os-release:ro
+      - netdata_data:/etc/netdata
     restart: always
+    networks:
+      - lab_network
+
+  # ===========================================================================
+  # PORTAINER EDGE AGENT (Self-register with Shannon's Portainer)
+  # ---------------------------------------------------------------------------
+  # EDGE_ID must match "oppy-edge-node-01"; the real EDGE_KEY is written to .env
+  # by scripts/portainer-edge-setup.sh during gateway bringup (deploy-stack.sh
+  # auto-provisions it if still the placeholder). Outbound-only tunnel; no
+  # inbound ports. extra_hosts maps bare `portainer` -> shannon's LAN IP.
+  portainer_edge_agent:
+    image: ${PORTAINER_EDGE_AGENT_IMAGE:-portainer/agent:2.21.5}
+    container_name: oppy_portainer_edge_agent
+    restart: unless-stopped
     environment:
       EDGE: "1"
       AGENT_CLUSTER_ADDR: "unix:///var/run/docker.sock"
@@ -25,22 +259,15 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - /var/lib/docker/volumes:/var/lib/docker/volumes
-      - oppy_edge_data:/data
+      - /var/infra-data/portainer/edge-agent:/data
     networks:
       - lab_network
-
-  # ===========================================================================
-  # SIMULATION & PHYSICS STACK — TO BE DEFINED (user decision pending)
-  # Planned candidates per docs/full-lab-bringup-plan.md role assignment:
-  #   Isaac Sim / Mujoco / PyBullet physics workloads, MuJoCo headless renders.
-  # Add services here once the stack is chosen; each new service should also be
-  # registered in docs/service-registry.md and Upsnap's ports table so it shows
-  # up on the monitoring dashboard as soon as it comes online.
-  # ===========================================================================
-
-volumes:
-  oppy_edge_data:
+    extra_hosts:
+      - "portainer:192.168.0.15"
 
 networks:
   lab_network:
     driver: bridge
+
+volumes:
+  netdata_data:

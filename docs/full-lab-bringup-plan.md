@@ -13,7 +13,7 @@
 | **shannon.local** | 192.168.0.15 | Gateway / Identity / Secrets | macOS / Colima Runtime | ✅ Portainer, NPM Proxy, Prometheus (Vault recovering) | [Recovery Plan](./gateway-stack-recovery-plan.md) |
 | **fermi.local** | 192.168.0.148 | Storage / Training NAS | Asustor ADM Linux | ⬜ Not yet deployed — needs setup.sh | PostgreSQL, pgAdmin, MariaDB, MinIO S3, MLflow, FiftyOne, Model Dispatcher |
 | **spark-902f.local** | 192.168.0.163/.165 | Inference / Compute (DGX Spark) | Ubuntu Server Linux | ⬜ Not yet deployed — needs setup.sh | Triton, Ollama, Open WebUI, OpenHands, Vector Shipper, Netdata |
-| **oppy.local** | 192.168.0.108 / .156 data | Simulation & Physics Workstation | Windows 11 Pro / Docker Desktop | ⬜ Scaffolded — first boot via `hosts/oppy/setup.ps1` (OpenSSH Server + break-glass parity), then Portainer Edge agent; sim stack TBD | OpenSSH :22, Portainer Edge (`oppy-edge-node-01`) |
+| **oppy.local** | 192.168.0.17 (2.5GbE) / .156 100GbE data (DOWN — switches overheating, fan pending) | Second vLLM Inference Workstation (RTX 5090 32GB + A2000 12GB) | Ubuntu 26.04 (x86_64) — re-imaged from Windows 2026-10-01 | 🔄 First bring-up in progress (2026-10-01): NVIDIA driver + Docker done; sudo prereqs (nvidia docker runtime, docker group, Fermi NFS mount) + `hosts/oppy/setup.sh` pending; LiteLLM router (`--profile router`) + 100GbE link deferred | vLLM :8000 / metrics :9005 (5090), Netdata :19999, LiteLLM router :4000 (opt-in), OpenSSH :22, Portainer Edge (`oppy-edge-node-01`) |
 
 ### Pipeline Flow
 ```mermaid

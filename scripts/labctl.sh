@@ -3,7 +3,7 @@
 # labctl — Unified Lab Infrastructure Lifecycle Manager
 # -----------------------------------------------------------------------------
 # Provides consistent bringup, teardown, update, and cleanup operations across
-# all nodes (shannon gateway, fermi storage NAS, spark DGX compute, oppy Windows workstation) to prevent
+# all nodes (shannon gateway, fermi storage NAS, spark DGX compute, oppy Ubuntu inference workstation) to prevent
 # stale container/volume issues that cause authentication failures and port bind
 # conflicts after version upgrades or crashes.
 #
@@ -62,7 +62,7 @@ get_node_config() {
         shannon|shannon.local)   echo "compose=$HOSTS_DIR/shannon/docker-compose.yml;data_dir=/var/gateway-data/portainer/data;ssh_target=labadmin@192.168.0.15" ;;
         fermi|fermi.local)      echo "compose=$HOSTS_DIR/fermi/docker-compose.yml;data_dir=/volume2/postgres-data;ssh_target=labadmin@192.168.0.148" ;;
         spark-902f|spark)       echo "compose=$HOSTS_DIR/spark-902f/docker-compose.yml;data_dir=/var/infra-data;ssh_target=labadmin@192.168.0.163" ;;
-        oppy|oppy.local)        echo "compose=$HOSTS_DIR/oppy/docker-compose.yml;data_dir=/var/lib/docker/volumes;ssh_target=labadmin@192.168.0.108" ;;  # Windows workstation — Docker Desktop provides the same docker/compose CLI surface
+        oppy|oppy.local)        echo "compose=$HOSTS_DIR/oppy/docker-compose.yml;data_dir=/var/infra-data;ssh_target=labadmin@192.168.0.17" ;;  # Ubuntu x86_64 inference node (re-imaged from Windows 2026-10-01); vLLM 5090 :8000, Netdata :19999, router :4000 (profile)
         all)                    echo "all" ;;
         *)                      log_error "Unknown node: $NODE"; exit 1 ;;
     esac
@@ -127,7 +127,7 @@ cmd_bringup() {
         shannon|shannon.local) ansible-playbook -i inventory.ini playbook.yml --limit gateway ;;
         fermi|fermi.local)     ansible-playbook -i inventory.ini playbook.yml --limit storage ;;
         spark-902f|spark)      ansible-playbook -i inventory.ini playbook.yml --limit compute --tags compute ;;
-        oppy|oppy.local)       log_info "  Windows node — Ansible Linux roles do not apply; platform setup is hosts/oppy/setup.ps1" ;;
+        oppy|oppy.local)       ansible-playbook -i inventory.ini playbook.yml --limit compute --tags compute ;;  # Ubuntu compute node (re-imaged 2026-10-01) — same Linux roles as spark-902f
     esac
 
     # 3. Start Docker Compose stack (use docker-compose v1 — Colima doesn't have the v2 plugin)  
@@ -264,8 +264,9 @@ cmd_verify_auth() {
     curl -s http://localhost:8000/v2/health/ready 2>/dev/null | head -c 100 || log_warn "Triton unreachable on spark"
 
     echo "" && echo -e "${BOLD}[oppy.local]${NC}"
-    # Windows workstation — verify OpenSSH Server is listening (break-glass parity with Linux nodes)
-    if (exec 3<>"/dev/tcp/oppy.local/22") 2>/dev/null; then exec 3>&- 3<&-; log_ok "OpenSSH Server reachable on oppy.local:22"; else log_warn "OpenSSH not reachable on oppy.local:22 — run hosts/oppy/setup.ps1 first"; fi
+    # Ubuntu inference node — verify vLLM OpenAI API + SSH (break-glass parity with Linux nodes)
+    if (exec 3<>"/dev/tcp/oppy.local/22") 2>/dev/null; then exec 3>&- 3<&-; log_ok "OpenSSH reachable on oppy.local:22"; else log_warn "OpenSSH not reachable on oppy.local:22 — run hosts/oppy/setup.sh first"; fi
+    if curl -fsS --max-time 5 http://192.168.0.17:8000/v1/models >/dev/null 2>&1; then log_ok "vLLM responding on oppy.local:8000"; else log_warn "vLLM not responding on oppy.local:8000 (may still be cold-starting)"; fi
 
     echo "" && log_ok "Auth verification complete."
 }

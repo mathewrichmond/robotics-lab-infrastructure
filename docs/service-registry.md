@@ -1,6 +1,6 @@
 # Service Registry & Port Mapping
 
-**Last verified against code on 2026-08-30**
+**Last verified against code on 2026-10-01** (oppy re-imaged Windows → Ubuntu and registered as the second vLLM inference node)
 <!-- Sources checked: hosts/*/docker-compose.yml, networks/lab-dns-mapping.json -->
 
 The table below consolidates all service ports with exposure classification for Nginx Proxy Manager routing decisions. All external services terminate TLS at the Nginx layer on shannon.local (192.168.0.15). Use subfilter to rewrite internal `http://` references in MinIO Console and Open WebUI responses. Every row here is also registered as a monitored port in Upsnap so it flips offline→online automatically when the host/service comes up — keep both in sync.
@@ -35,7 +35,7 @@ Internal-only or already-covered platform services, registered in Upsnap as moni
 | shannon.local | Portainer CE | 9000 / 9443 | Public via `portainer.robotics-lab.org` | Container cluster controller + Edge endpoint management |
 | shannon.local | Authentik Server | 9002 | Public via `authentik.robotics-lab.org` | Identity provider; LDAP Outpost publishes the directory on :389/:6636 for SSSD/ADM clients |
 | shannon.local | Nginx Proxy Manager UI | 81 | Direct LAN only (admin) | Proxy rule administration — intentionally not DNS-proxied to itself |
-| shannon.local | Prometheus | 9090 | Internal only | Scrapes Netdata exporters: fermi `.148:19999`, spark `.163:19999` (see `templates/prometheus.yml.j2`) |
+| shannon.local | Prometheus | 9090 | Internal only | Scrapes Netdata exporters: fermi `.148:19999`, spark `.163:19999`, oppy `.17:19999`, plus both vLLM engines' `/metrics` on `.163:9005`/`.17:9005` (see `templates/prometheus.yml.j2`) |
 | shannon.local | Upsnap | host networking | Local dashboard | Power + service status monitor; WoL broadcast via host net, remote shutdown via mounted maintenance key |
 | shannon.local | Lab MCP server (`lab_mcp`) | 9100 | Internal LAN (bearer-token auth) | Canonical Model Context Protocol endpoint exposing Vault/Portainer/authentik/UPSnap/Prometheus as tools — lets agents on any host operate gateway services without SSH. Read-only by default (`MCP_ALLOW_WRITES=0`); see `.claude/skills/lab-services-mcp/SKILL.md`. Source: `mcp/mcp_server.py`, deploy: `hosts/shannon/deploy-mcp.sh` |
 | fermi.local | PostgreSQL | 5432 | Internal only | MLflow tracking backend (`/volume2/postgres-data`) |
@@ -45,11 +45,16 @@ Internal-only or already-covered platform services, registered in Upsnap as moni
 | spark-902f.local | vLLM OpenAI API | 8000 | Internal LAN | Local LLM inference engine consumed by Open WebUI / OpenHands / VS Code (`/v1/models`, `/v1/chat/completions`) |
 | spark-902f.local | Netdata | 19999 | Internal only | Compute node telemetry exporter for Prometheus |
 
-## Oppy (oppy.local — Windows workstation)
+## Oppy (oppy.local — Ubuntu inference workstation, second vLLM node)
 
-Stack pending definition; platform baseline already registered in Upsnap:
+Re-imaged from Windows 11 Pro / Docker Desktop (2026-10-01) to Ubuntu 26.04 (x86_64) and brought up as the lab's **second vLLM inference node** (RTX 5090 32 GB + RTX A2000 12 GB). Control plane is now `192.168.0.17` (the old `.108` assignment is stale); the 100 GbE Mellanox data link (`.156`) is in place but **DOWN** (switches overheating — replacement fan on order). Full bring-up: [`hosts/oppy/SETUP.md`](../hosts/oppy/SETUP.md) · multi-node routing design: [`scaling-inference-nodes.md`](scaling-inference-nodes.md).
 
 | Host | Service | Port | Exposure | Purpose |
 | :--- | :--- | :--- | :--- | :---- |
-| oppy.local | OpenSSH Server | 22 | Break-glass key auth only | `labadmin` admin parity with Linux nodes (`hosts/oppy/setup.ps1`) |
-| oppy.local | Portainer Edge agent | outbound-only | Registers to shannon's Portainer CE as `oppy-edge-node-01` | Remote container management of the Docker Desktop stack |
+| oppy.local | vLLM OpenAI API | 8000 | Internal LAN | Standalone vLLM server on the RTX 5090 (32 GB **discrete** VRAM) — second inference node alongside spark-902f; multi-model via `vllm-entrypoint.sh` (shared KV pool). Context window sized to fit 32 GB (SETUP.md "vLLM sizing") — long-context traffic routes to spark instead |
+| oppy.local | vLLM Prometheus metrics | 9005 | Internal only | Per-request/queue/prefix-cache/KV metrics — scraped by Shannon's Prometheus (`vllm` job) for future load-aware routing via the LiteLLM router |
+| oppy.local | LiteLLM router (opt-in, profile `router`) | 4000 | Internal LAN | Final-design entry point: OpenAI-compatible router fanning out to spark-902f:8000 + oppy:8000 (failover; `qwen3.8` balanced, `qwen3.8-long` → GB10 only). Planned to move to shannon.local for production resiliency |
+| oppy.local | vLLM A2000 engine (opt-in, profile `a2000`) | 8001 | Internal LAN | Optional second engine on the RTX A2000 12 GB (smaller models / embeddings) |
+| oppy.local | OpenSSH Server | 22 | Break-glass key auth only | `labadmin` admin parity with Linux nodes (Ubuntu; `hosts/oppy/setup.sh`) |
+| oppy.local | Netdata | 19999 | Internal only | Compute node telemetry exporter for Prometheus (`oppy` job at `.17:19999`) |
+| oppy.local | Portainer Edge agent | outbound-only | Registers to shannon's Portainer CE as `oppy-edge-node-01` | Remote container management of the compose stack |
