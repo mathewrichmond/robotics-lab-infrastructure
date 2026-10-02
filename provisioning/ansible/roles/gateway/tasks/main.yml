@@ -248,6 +248,14 @@
     group: staff
     mode: '0644'
 
+- name: Deploy code-server.Dockerfile to gateway stack (dev-plane image build context)
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../hosts/shannon/code-server.Dockerfile"
+    dest: "{{ gateway_stack_dir }}/code-server.Dockerfile"
+    owner: labadmin
+    group: staff
+    mode: '0644'
+
 - name: Deploy portainer-bootstrap.yml to gateway stack
   ansible.builtin.copy:
     src: "{{ playbook_dir }}/../../hosts/shannon/portainer-bootstrap.yml"

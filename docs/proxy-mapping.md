@@ -42,6 +42,8 @@ flowchart TB
 | vLLM (OpenAI API) | 192.168.0.163 | 8000 | `vllm.robotics-lab.org` *(new)* | HTTP proxy | OpenAI-compatible `/v1/chat/completions`, `/v1/models`; concurrent streaming for Cline/OpenHands/VS Code — **owns :8000 after Triton re-home**; metrics on 9005 (internal, Prometheus scrape only) |
 | Authentik | 192.168.0.15 | 9000 | `authentik.robotics-lab.org` | HTTP proxy | SSO login portal, backed by local PostgreSQL |
 | Vault | 192.168.0.15 | 8200 | `vault.robotics-lab.org` | HTTP proxy | KV secret store, requires token auth after initial setup |
+| code-server (Web IDE) | 192.168.0.15 | 8443 | `code.robotics-lab.org` | HTTP proxy | Self-hosted VS Code + agent extensions — **must enable Websockets Support in NPM** (VS Code relies on persistent WebSocket streams; `allow_websocket_upgrade=true`) |
+| Dockge (stack UI) | 192.168.0.15 | 5001 | `docker.robotics-lab.org` | HTTP proxy | Mobile-friendly compose stack manager (iPad PWA); Portainer stays at `portainer.robotics-lab.org` (9443) |
 
 ## Internal-Only Services (No Proxy Rule Needed)
 
