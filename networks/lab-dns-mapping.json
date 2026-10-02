@@ -33,6 +33,8 @@
     "vault.robotics-lab.org": "192.168.0.15:8200",
     "portainer.robotics-lab.org": "192.168.0.15:9000",
     "authentik.robotics-lab.org": "192.168.0.15:9000",
+    "code.robotics-lab.org": "192.168.0.15:8443 (code-server Web IDE — NPM rule requires websocket upgrade enabled)",
+    "docker.robotics-lab.org": "192.168.0.15:5001 (Dockge compose-stack manager)",
     "nginx.robotics-lab.org": "192.168.0.15:81",
     "spark-admin.robotics-lab.org": "192.168.0.163:3000",
     "openhands.spark.lab": "192.168.0.163:3001",

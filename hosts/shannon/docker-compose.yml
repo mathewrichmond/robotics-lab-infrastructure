@@ -104,6 +104,12 @@ services:
       - "9000:9000"
       - "9443:9443"
       - "8000:8000"   # Edge agent tunnel — LAN-reachable for remote agents (Spark/Fermi)
+    # First-run admin bootstrap (only honored when /data is empty). The original
+    # admin password was lost; the data dir was wiped 2026-09-16 and re-initialized
+    # with these known credentials. Backup of old data: backups/portainer-data-backup-*.tar.gz
+    environment:
+      - PORTAINER_ADMIN_USERNAME=${PORTAINER_USERNAME:-admin@robotics-lab.org}
+      - PORTAINER_ADMIN_PASSWORD=${PORTAINER_PASSWORD:?set in .env}
     volumes:
       # Docker socket — inside Colima's Linux VM, dockerd listens at /var/run/docker.sock.
       # The previous ${DOCKER_HOST_SOCKET:-/run/docker.sock} resolved to /run/docker.sock which
@@ -308,7 +314,7 @@ services:
       - VAULT_TOKEN=${VAULT_TOKEN:-}
       - PORTAINER_BASE_URL=http://localhost:9000
       - PORTAINER_API_KEY=${PORTAINER_API_KEY:-}         # preferred; falls back to user/pass below
-      - PORTAINER_USERNAME=${PORTAINER_USERNAME:-admin@robotics-lab.org}
+      - PORTAINER_USERNAME=${PORTAINER_USERNAME:-admin}   # real account on this Portainer instance (2026-09-16 reset)
       - PORTAINER_PASSWORD=${PORTAINER_PASSWORD:-}
       - AUTHENTIK_BASE_URL=http://localhost:${AUTHENTIK_PORT_HTTP:-9002}
       - AUTHENTIK_API_TOKEN=${AUTHENTIK_API_TOKEN:-}     # authentik Admin → Tokens (internal API v2)
@@ -316,6 +322,65 @@ services:
       - UPSNAP_SUPERUSER_EMAIL=${UPSNAP_SUPERUSER_EMAIL:-labadmin@robotics-lab.org}
       - UPSNAP_SUPERUSER_PASSWORD=${UPSNAP_SUPERUSER_PASSWORD:-}
       - PROMETHEUS_BASE_URL=http://localhost:9090
+      # NPM (nginx-proxy-manager 2.15) REST API — no tokens UI section exists, so mint via:
+      #   POST /api/tokens {"identity","secret"}  -> short JWT, then
+      #   GET  /api/tokens?expiry=365d&scope=user with that Bearer -> long-lived JWT.
+      # Set below from ~/gateway-stack/.env; npm_* tools return a setup hint while empty.
+      - NPM_BASE_URL=http://localhost:81
+      - NPM_API_TOKEN=${NPM_API_TOKEN:-}
+      # LDAP outpost (goauthentik) for POST /login user/password auth — published on localhost:389, verified reachable from lab_mcp.
+      - LDAP_BASE_URL=${LDAP_BASE_URL:-http://localhost:389}
+      # Group→role mapping (values are comma-separated group-name substrings matched against memberOf DNs).
+      # Real groups in goauthentik today: "lab-admins" (members: labadmin, matr); mcp-operators/mcp-users not yet created.
+      - MCP_GROUP_USER=${MCP_GROUP_USER:-mcp-users}
+      - MCP_GROUP_OPERATOR=${MCP_GROUP_OPERATOR:-mcp-operators}
+      - MCP_GROUP_ADMIN=${MCP_GROUP_ADMIN:-lab-admins,mcp-admins}
+
+  # --- DEV PLANE (code-server web IDE + Dockge) ---
+  # Self-hosted VS Code for iPad/iPhone (code.robotics-lab.org — NPM websocket upgrade ON).
+  # Single agent host: Cline/Roo Code/Continue run inside the IDE against the lab's local
+  # LLM endpoints; SSH keys + Colima docker socket are mounted so the in-IDE terminal/agent
+  # can reach every node. Ops notes: docs/gateway-manual.md "Dev Plane".
+  # Image = linuxserver/code-server + docker CLI (local build, see code-server.Dockerfile).
+  code-server:
+    image: lab-code-server:latest
+    build:
+      context: .
+      dockerfile: code-server.Dockerfile
+    container_name: dev_code_server
+    restart: unless-stopped
+    ports:
+      - "8443:8443"
+    environment:
+      PUID: ${PUID:-504}
+      PGID: ${PGID:-20}
+      TZ: America/Los_Angeles
+      # Web IDE login password — lives in .env (rendered by Ansible from vars/vault.yml).
+      PASSWORD: ${CODE_SERVER_PASSWORD:?set in .env}
+      DEFAULT_WORKSPACE: /config/workspace
+    volumes:
+      - ./services/code-server/config:/config                             # app state + pre-seeded agent extensions (persistent)
+      - /Users/labadmin/gateway-stack:/config/workspace/gateway-stack     # live stack tree — the agent's primary edit target
+      - /Users/labadmin/.ssh:/config/.ssh:ro                              # labadmin's SSH keys -> spark/fermi/oppy from the in-IDE terminal
+      - /var/run/docker.sock:/var/run/docker.sock                         # local Colima daemon control (docker contexts / ps / logs)
+    networks:
+      - lab_network
+
+  # Dockge — mobile-friendly compose-stack manager for Safari (docker.robotics-lab.org).
+  # Portainer stays at portainer.robotics-lab.org; Dockge is the touch-first stack editor.
+  dockge:
+    image: louislam/dockge:1
+    container_name: core_dockge
+    restart: unless-stopped
+    ports:
+      - "5001:5001"
+    environment:
+      DOCKGE_STACKS_DIR: /Users/labadmin/gateway-stack
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./services/dockge/data:/app/data
+    networks:
+      - lab_network
 
 volumes:
   # Named volumes managed by Docker internally — avoids Colima SSHFS permission issues
