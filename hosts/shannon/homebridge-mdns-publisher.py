@@ -10,8 +10,7 @@ Bridges advertised (must match /var/gateway-data/homebridge/config.json):
   - main bridge        : name "Homebridge",            ID CC:22:3D:E3:CE:30, port 8581
   - Shelly NG child    : name "Homebridge Shelly Ng",  ID 0E:CC:E8:C3:9B:DD, port 8582
 
-Started by boot-bringup.sh (step 4) under the com.shannon.gateway-stack system
-daemon — runs headless as labadmin at every boot, no GUI login required.
+Run under launchd agent com.shannon.homebridge-mdns (see ~/Library/LaunchAgents).
 """
 
 import base64

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- ========================================================================
+     com.shannon.homebridge-mdns — User LaunchAgent (labadmin)
+     Publishes _hap._tcp mDNS records for the two HomeKit bridges served by
+     core_homebridge in Colima, so Apple Home can discover them on the LAN:
+       - Homebridge            -> 192.168.0.15:8581  (ID CC:22:3D:E3:CE:30)
+       - Homebridge Shelly Ng  -> 192.168.0.15:8582  (ID 0E:CC:E8:C3:9B:DD)
+     Publisher script: /Users/labadmin/gateway-stack/homebridge-mdns-publisher.py
+     Log: ~/gateway-stack/logs/mdns.log
+     Manage: launchctl bootout gui/$(id -u)/com.shannon.homebridge-mdns   (stop)
+             launchctl bootstrap gui/$(id -u) <this file>                 (start)
+     ======================================================================= -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.shannon.homebridge-mdns</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/labadmin/Library/Python/homebridge-mdns-venv/bin/python3</string>
+        <string>/Users/labadmin/gateway-stack/homebridge-mdns-publisher.py</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>15</integer>
+    <key>StandardOutPath</key>
+    <string>/Users/labadmin/gateway-stack/logs/mdns.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/labadmin/gateway-stack/logs/mdns.err.log</string>
+</dict>
+</plist>

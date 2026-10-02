@@ -1,0 +1,8 @@
+# Ignore everything in the data directories
+**/services/*/data/**
+**/services/*/logs/**
+**/services/*/tmp/**
+
+# Ignore secrets
+.env
+.DS_Store
