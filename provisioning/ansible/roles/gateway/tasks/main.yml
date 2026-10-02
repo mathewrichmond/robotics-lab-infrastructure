@@ -57,18 +57,21 @@
   loop:
     - { name: "boot-bringup.sh", mode: '0755' }
     - { name: "auto_unseal.py",  mode: '0644' }
-    # HomeKit mDNS publisher — step 4 of boot-bringup.sh advertises the two HAP
-    # bridges on _hap._tcp.local. from the host LAN interface (the container's
-    # ciao advertiser only reaches Docker bridge multicast, so Apple Home can't
-    # find them otherwise). Needs the zeroconf venv created just below.
+    # HomeKit mDNS publisher — advertises the two HAP bridges on
+    # _hap._tcp.local. from the host LAN interface (the container's ciao
+    # advertiser only reaches Docker bridge multicast, so Apple Home can't
+    # find them otherwise). Runs under the dedicated user LaunchAgent
+    # deployed below (NOT from boot-bringup.sh — KeepAlive semantics).
+    # Needs the zeroconf venv created just below.
     - { name: "homebridge-mdns-publisher.py", mode: '0644' }
 
 # --- HomeKit mDNS publisher runtime ------------------------------------------
 # Dedicated venv with `zeroconf` for homebridge-mdns-publisher.py. Kept out of
-# system Python to avoid PEP 668 conflicts; boot-bringup.sh step 4 launches it
-# headless at every boot via nohup (idempotent — skips if already running).
-# Runs as labadmin so the venv ends up owned by that user, and only creates /
-# installs when missing or stale so re-runs are cheap no-ops.
+# system Python to avoid PEP 668 conflicts. The user LaunchAgent
+# com.shannon.homebridge-mdns (deployed just below) runs it with KeepAlive +
+# ThrottleInterval — a nohup one-shot from boot-bringup.sh had no restart
+# semantics. Runs as labadmin so the venv ends up owned by that user, and only
+# creates / installs when missing or stale so re-runs are cheap no-ops.
 - name: Ensure HomeKit mDNS publisher virtualenv exists
   tags: [autostart]
   become: true
@@ -107,6 +110,22 @@
   loop:
     - "{{ labadmin_home_dir }}/Library/LaunchAgents/com.labadmin.colima.plist"
     - "{{ labadmin_home_dir }}/Library/LaunchAgents/homebrew.mxcl.colima.plist"
+
+# User LaunchAgents DO require a GUI session — acceptable here: Apple Home
+# mDNS advertising is only useful while someone is using the lab, and this
+# gives KeepAlive restart semantics that a nohup one-shot (the old
+# boot-bringup.sh step 4) never had.
+- name: Deploy HomeKit mDNS publisher LaunchAgent (per-user, labadmin GUI session)
+  tags: [autostart]
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../hosts/shannon/launchagents/com.shannon.homebridge-mdns.plist"
+    dest: "{{ labadmin_home_dir }}/Library/LaunchAgents/com.shannon.homebridge-mdns.plist"
+    owner: "{{ labadmin_user }}"
+    group: staff
+    mode: '0644'
+  become: true
+  become_user: "{{ labadmin_user }}"
+  notify: Load homebridge-mdns LaunchAgent
 
 - name: Deploy Colima boot LaunchDaemon (system-level, runs as {{ labadmin_user }})
   tags: [autostart]
