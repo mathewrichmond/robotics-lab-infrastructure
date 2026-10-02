@@ -74,9 +74,14 @@ register_device "p11wghbgr6yfbfu" - "ssh $SSH_OPTS labadmin@192.168.0.163 sudo s
 register_device "2uow6y91ocf3qn2" "timeout 3 nc -z 192.168.0.164 22" -
 register_device "aev80greddj78vg" "timeout 3 nc -z 192.168.0.165 22" -
 
-# ---- Oppy (.108 control / .156 data uplink) — Windows; sim stack ports added later ----
-register_device "ngmbu1mhbpzijqu" "timeout 3 nc -z 192.168.0.108 22" "ssh $SSH_OPTS labadmin@192.168.0.108 shutdown /s /t 60 /f" \
-    SSH:22
+# ---- Oppy (.17 control / .156 data uplink) — Ubuntu inference node (re-imaged from
+#      Windows 2026-10-01). NOTE: the stored UPSNap device rows for oppy still hold the
+#      Windows-era .108 address; if the device ROW IP itself must change, update it in
+#      the UPSNap UI/API first — this script updates ports/ping/shutdown on the EXISTING
+#      rows (ids below) only. The .156 data NIC is DOWN (Mellanox switches overheating;
+#      replacement fan pending) so its ping check will read down until then. ----
+register_device "ngmbu1mhbpzijqu" "timeout 3 nc -z 192.168.0.17 22" "ssh $SSH_OPTS labadmin@192.168.0.17 sudo systemctl poweroff" \
+    SSH:22 VLLM-http:8000 VLLM-metrics:9005 LiteLLM-router:4000 Netdata:19999
 register_device "n255m479kbt6j0t" "timeout 3 nc -z 192.168.0.156 22" -
 
 SQL_LINES+=("COMMIT;")

@@ -23,10 +23,11 @@
       "os": "Ubuntu Server Linux"
     },
     "oppy": {
-      "ip": "192.168.0.108",
+      "ip": "192.168.0.17",
       "data_ip": "192.168.0.156",
-      "role": "Simulation & Physics Workstation (Dual-NIC: iNIC control + SFP+/10GbE data uplink)",
-      "os": "Windows 11 Pro / Docker Desktop"
+      "role": "Second vLLM Inference Workstation (RTX 5090 32GB + RTX A2000 12GB; 2.5GbE control .17 + 100GbE Mellanox data .156)",
+      "os": "Ubuntu 26.04 (x86_64)",
+      "_note": "Re-imaged Windows -> Ubuntu 2026-10-01 (was .108, now stale). Data 100GbE link DOWN (Mellanox switches overheating; replacement fan pending). See hosts/oppy/SETUP.md."
     }
   },
   "subdomains": {

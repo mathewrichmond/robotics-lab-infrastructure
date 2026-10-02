@@ -6,9 +6,7 @@
 #   gateway : self-scrape (Prometheus container's own /metrics)
 #   fermi   : netdata container (hosts/fermi/docker-compose.yml)
 #   spark   : netdata container (hosts/spark-902f/docker-compose.yml)
-# NOTE (2026-09-29): no shannon node_exporter job — the live config self-scrapes
-# under job_name "gateway" instead; a node_exporter binary is not deployed on the
-# gateway Mac today. Re-add a "shannon" job if one is installed later.
+#   oppy    : netdata container (hosts/oppy/docker-compose.yml)
 global:
   scrape_interval: 15s
 scrape_configs:
@@ -32,3 +30,21 @@ scrape_configs:
       format: [prometheus]
     static_configs:
       - targets: ["192.168.0.163:19999"]
+  - job_name: "oppy"
+    metrics_path: /api/v1/allmetrics
+    params:
+      format: [prometheus]
+    static_configs:
+      - targets: ["192.168.0.17:19999"]
+  # vLLM per-engine /metrics (host :9005) for both inference nodes — feeds the
+  # LiteLLM router's future load-aware (tier-3) routing: queue depth, running/
+  # waiting requests, prefix-cache hit rate, KV utilization.
+  - job_name: "vllm"
+    static_configs:
+      - targets: ["192.168.0.163:9005"]
+        labels: { node: "spark-902f" }
+      - targets: ["192.168.0.17:9005"]
+        labels: { node: "oppy" }
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]
