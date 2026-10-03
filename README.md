@@ -193,26 +193,33 @@ Once these local snapshots are dropped onto your host filesystems, you can confi
 | LDAP Outpost | 389, 6636 | Authentik LDAP service for authentication |
 | Portainer Edge Agent | 9001 | Agent for remote host management |
 
-## Deployment via Portainer GitOps
+## Deployment via Portainer GitOps (merge-to-main)
 
-1. Ensure Portainer Agents are deployed on all remote hosts:
-   ```bash
-   docker run -d \
-     -p 9001:9001 \
-     --name portainer_agent \
-     -v /var/run/docker.sock:/var/run/docker.sock \
-     -v /opt/portainer/agent:/data \
-     portainer/agent
-   ```
+Workload stacks deploy automatically from `main` using Portainer CE's native
+GitOps feature (no webhooks, no extra controller):
 
-2. In Portainer UI, create a new stack using "Git repository" deployment:
-   - Repository URL: This repo's Git URL
-   - Build path: `hosts/<hostname>/` (e.g., `hosts/shannon/`)
-   - Enable automatic update checks
+- **Source** `lab-infra`: Portainer polls this repo on a 60 s interval.
+- **Workflow per host** (name = `<host>-stack`, e.g. `spark-stack`): deploys
+  `hosts/<hostdir>/docker-compose.yml` at `main` to that host's edge endpoint.
+  A canary workflow `gitops-selftest` runs an alpine container on shannon
+  itself as the always-on end-to-end probe.
+- **Env model**: GitOps deploys carry no `.env` — every `${VAR}` in a workload
+  compose has a git-safe default (the production value); true secrets come from
+  a per-service `env_file:` at the canonical host path
+  `/var/lab/gitops/<hostname>.env` (see plan doc D3).
+- **Edge agent is not in the workload compose** (`agent-compose.yml`,
+  ansible-managed) — the deploy vehicle must never be deployed by its own stack.
+- **Debugging**: MCP tools `gitops_sources` / `gitops_workflows` /
+  `gitops_workflow` (+ `portainer_endpoints`, `portainer_containers`,
+  `portainer_container_logs`) on `http://shannon.local:9100/mcp` — see the
+  `lab-gitops` skill in `.claude/skills/`.
 
-3. Copy `.env.template` to `.env` on each host and fill in actual values
+Design, per-phase rollout, and the cutover/rollback runbook:
+[docs/gitops-central-ops-plan.md](docs/gitops-central-ops-plan.md).
 
-4. Deploy the stack
+New host onboarding: `scripts/gitops-setup.sh <node>` (on shannon) creates the
+workflow and seeds the env file. The gateway stack on shannon itself remains
+ansible-driven (Colima path quirks) — it is not a GitOps workflow.
 
 ## Environment Variables
 

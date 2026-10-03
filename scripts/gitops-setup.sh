@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# =============================================================================
+# gitops-setup.sh — Idempotent Portainer GitOps wiring (run from SHANNON)
+# -----------------------------------------------------------------------------
+# Ensures, against the local Portainer CE instance (default http://localhost:9000):
+#   1. A GitOps source "lab-infra" pointing at the lab repo (created only if
+#      missing — creation requires GITOPS_GITHUB_TOKEN, a fine-grained PAT with
+#      Contents: Read on the repo; an existing healthy source needs no token).
+#   2. One Edge endpoint per requested node (delegates to portainer-edge-setup.sh).
+#   3. One GitOps workflow per requested node:
+#        artifact = hosts/<hostdir>/docker-compose.yml @ main in source lab-infra
+#        target   = the node's edge endpoint
+#
+# ⚠ CUTOVER CONTRACT (docs/gitops-central-ops-plan.md §6): creating the workflow
+# ARMS auto-deploy (60 s source sync). Before a node's workflow is created, that
+# node must already have: (a) its edge agent refreshed with the printed
+# EDGE_KEY, (b) the canonical env file seeded (gitops-env-seed.sh), (c) its old
+# compose project stopped. Order matters — this script prints the checklist.
+#
+# Usage:
+#   ./scripts/gitops-setup.sh <node> [<node> ...]     # nodes: spark fermi oppy
+#   ./scripts/gitops-setup.sh --status                # list sources/workflows/endpoints
+#
+# Env overrides: PORTAINER_URL, PORTAINER_ADMIN_USER, PORTAINER_ADMIN_PASSWORD
+# (otherwise read from ~/gateway-stack/.env on the gateway).
+# =============================================================================
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GATEWAY_ENV="${GATEWAY_ENV:-$HOME/gateway-stack/.env}"
+
+log() { echo "[gitops-setup] $*" >&2; }
+die() { log "ERROR: $*"; exit 1; }
+
+command -v curl >/dev/null || die "curl required"
+command -v python3 >/dev/null || die "python3 required"
+
+# --- Load Portainer credentials ---------------------------------------------
+if [[ -f "$GATEWAY_ENV" ]]; then
+    while IFS='=' read -r k v; do
+        case "$k" in
+            PORTAINER_URL|PORTAINER_ADMIN_USER|PORTAINER_ADMIN_PASSWORD)
+                export "$k=${v%\"}" ;;
+        esac
+    done < <(grep -E '^(PORTAINER_URL|PORTAINER_ADMIN_USER|PORTAINER_ADMIN_PASSWORD)=' "$GATEWAY_ENV" 2>/dev/null || true)
+fi
+# .env holds PORTAINER_USERNAME/PORTAINER_PASSWORD — map to the vars the edge script expects
+if [[ -z "${PORTAINER_ADMIN_USER:-}" && -f "$GATEWAY_ENV" ]] && grep -q '^PORTAINER_USERNAME=' "$GATEWAY_ENV"; then
+    export PORTAINER_ADMIN_USER="$(grep -E '^PORTAINER_USERNAME=' "$GATEWAY_ENV" | cut -d= -f2- | tr -d '"')"
+    export PORTAINER_ADMIN_PASSWORD="${PORTAINER_ADMIN_PASSWORD:-$(grep -E '^PORTAINER_PASSWORD=' "$GATEWAY_ENV" | cut -d= -f2- | tr -d '"')}"
+fi
+BASE_URL="${PORTAINER_URL:-http://localhost:9000%/}"; BASE_URL="${BASE_URL%/}"
+export BASE_URL
+
+# --- Node table ---------------------------------------------------------------
+declare -A NODE_EP NODE_PATH NODE_WF
+NODE_EP[spark]="spark-edge-node-01";  NODE_PATH[spark]="hosts/spark-902f/docker-compose.yml"; NODE_WF[spark]="spark-stack"
+NODE_EP[fermi]="fermi-edge-node-01";  NODE_PATH[fermi]="hosts/fermi/docker-compose.yml";      NODE_WF[fermi]="fermi-stack"
+NODE_EP[oppy]="oppy-edge-node-01";    NODE_PATH[oppy]="hosts/oppy/docker-compose.yml";       NODE_WF[oppy]="oppy-stack"
+
+# --- Tiny API helper (python, prints JSON or exits 1) --------------------------
+api() { # api <method> <path> [json-body]
+    python3 - "$1" "$2" "${3:-}" <<'PY'
+import json, os, sys, urllib.request, urllib.error
+method, path, body = sys.argv[1], sys.argv[2], sys.argv[3]
+base = os.environ["BASE_URL"]
+tok = os.environ.get("PORTAINER_TOKEN", "")
+req = urllib.request.Request(base + path, method=method,
+                             data=json.dumps(json.loads(body)).encode() if body else None)
+req.add_header("Content-Type", "application/json")
+if tok: req.add_header("Authorization", "Bearer " + tok)
+try:
+    with urllib.request.urlopen(req, timeout=20) as r:
+        print(r.read().decode())
+except urllib.error.HTTPError as e:
+    sys.stderr.write("HTTP %s: %s\n" % (e.code, e.read().decode()[:500]))
+    sys.exit(1)
+except Exception as e:
+    sys.stderr.write("ERR %s\n" % e)
+    sys.exit(1)
+PY
+}
+
+# --- Login ---------------------------------------------------------------------
+login() {
+    local resp
+    resp=$(curl -s -m 10 -X POST "$BASE_URL/api/auth" -H 'Content-Type: application/json' \
+        -d "{\"username\":\"${PORTAINER_ADMIN_USER:-admin}\",\"password\":\"${PORTAINER_ADMIN_PASSWORD}\"}") \
+        || die "Portainer API at $BASE_URL unreachable"
+    local tok
+    tok=$(python3 -c 'import sys,json;print(json.load(sys.stdin).get("jwt",""))' <<<"$resp" 2>/dev/null || true)
+    [[ -n "$tok" ]] || die "Portainer login failed as ${PORTAINER_ADMIN_USER:-admin}. Set PORTAINER_ADMIN_USER/PASSWORD or fix $GATEWAY_ENV."
+    export PORTAINER_TOKEN="$tok"
+}
+
+# --- --status -------------------------------------------------------------------
+if [[ "${1:-}" == "--status" ]]; then
+    login
+    echo "== GitOps sources =="
+    api GET "/api/gitops/sources" | python3 -c 'import sys,json
+for s in json.load(sys.stdin): print(f"  id={s[\"id\"]} name={s[\"name\"]!r} status={s[\"status\"]} interval={s[\"interval\"]} usedBy={s.get(\"usedBy\")}")'
+    echo "== GitOps workflows =="
+    api GET "/api/gitops/workflows" | python3 -c 'import sys,json
+for w in json.load(sys.stdin):
+    st = w.get("status", {})
+    print(f"  id={w[\"id\"]} name={w[\"name\"]!r} src={st.get(\"source\",{}).get(\"status\")} art={st.get(\"artifact\",{}).get(\"status\")} tgt={st.get(\"target\",{}).get(\"status\")}")
+    for a in w.get("artifacts", []):
+        t = a.get("target", {})
+        for f in a.get("files", []):
+            print(f"      artifact {a[\"name\"]!r} -> endpointId={t.get(\"endpointId\")} {f[\"path\"]} @ {f[\"ref\"]} (pathStatus={f.get(\"pathStatus\")})")'
+    echo "== Endpoints =="
+    api GET "/api/endpoints?unrestricted=true" | python3 -c 'import sys,json
+for e in json.load(sys.stdin): print(f"  Id={e[\"Id\"]} Name={e[\"Name\"]!r} Type={e[\"Type\"]} Status={e[\"Status\"]}")'
+    exit 0
+fi
+
+[[ $# -ge 1 ]] || die "usage: $0 <node>... | --status   (nodes: spark fermi oppy)"
+
+login
+
+# --- Step 1: source ----------------------------------------------------------------
+SOURCE_JSON=$(api GET "/api/gitops/sources")
+SOURCE_ID=$(python3 -c 'import sys,json
+srcs = json.load(sys.stdin)
+s = next((x for x in srcs if x["name"] == "lab-infra"), None)
+print(s["id"] if s else "")')
+if [[ -z "$SOURCE_ID" ]]; then
+    : "${GITOPS_GITHUB_TOKEN:?create the lab-infra source needs GITOPS_GITHUB_TOKEN (fine-grained PAT, Contents:Read on the lab repo)}"
+    log "Creating GitOps source lab-infra ..."
+    api POST "/api/gitops/sources/git" "$(python3 - <<PY
+import json, os
+print(json.dumps({"name": "lab-infra",
+  "url": "https://github.com/mathewrichmond/robotics-lab-infrastructure",
+  "interval": "60s",
+  "connection": {"tlsSkipVerify": False,
+                 "authentication": {"username": "x-access-token",
+                                    "password": os.environ["GITOPS_GITHUB_TOKEN"]}},
+  "access": {}}))
+PY
+)" >/dev/null
+    SOURCE_JSON=$(api GET "/api/gitops/sources")
+    SOURCE_ID=$(python3 -c 'import sys,json
+srcs = json.load(sys.stdin)
+s = next((x for x in srcs if x["name"] == "lab-infra"), None)
+print(s["id"] if s else "")')
+    [[ -n "$SOURCE_ID" ]] || die "source creation failed"
+    log "Created source lab-infra (id=$SOURCE_ID)."
+else
+    log "Source lab-infra already present (id=$SOURCE_ID)."
+fi
+
+# --- Steps 2+3 per node --------------------------------------------------------------
+FAIL=0
+for NODE in "$@"; do
+    [[ -n "${NODE_PATH[$NODE]:-}" ]] || die "unknown node '$NODE' (known: spark fermi oppy)"
+    EP="${NODE_EP[$NODE]}"; WF="${NODE_WF[$NODE]}"; PATH_IN_REPO="${NODE_PATH[$NODE]}"
+    log "=== node: $NODE (endpoint=$EP workflow=$WF) ==="
+
+    # Edge endpoint (delegates to the battle-tested provisioning script)
+    EDGE_KEY=""
+    if [[ -x "$SCRIPT_DIR/portainer-edge-setup.sh" ]]; then
+        EDGE_KEY=$("$SCRIPT_DIR/portainer-edge-setup.sh" "$EP" 2>/dev/null | awk -F'\t' -v n="$EP" '$1==n{print $2}')
+    fi
+    [[ -n "$EDGE_KEY" ]] || { log "FAILED: could not provision/resolve edge endpoint '$EP'"; FAIL=1; continue; }
+
+    EP_ID=$(api GET "/api/endpoints?unrestricted=true" | python3 -c 'import sys,json
+eps = json.load(sys.stdin)
+e = next((x for x in eps if x["Name"] == "'"$EP"'"), None)
+print(e["Id"] if e else "")')
+    [[ -n "$EP_ID" ]] || { log "FAILED: endpoint '$EP' not found after provisioning"; FAIL=1; continue; }
+
+    # Workflow (idempotent by name)
+    WF_EXISTS=$(api GET "/api/gitops/workflows" | python3 -c 'import sys,json
+ws = json.load(sys.stdin)
+w = next((x for x in ws if x["name"] == "'"$WF"'"), None)
+print(w["id"] if w else "")')
+    if [[ -n "$WF_EXISTS" ]]; then
+        log "Workflow $WF already present (id=$WF_EXISTS) — leaving as-is."
+    else
+        log "Creating workflow $WF (artifact $PATH_IN_REPO @ main -> endpointId $EP_ID) ..."
+        if ! api POST "/api/gitops/workflows" "$(python3 - <<PY
+import json
+print(json.dumps({"name": "$WF",
+  "artifacts": [{"type": "stack", "name": "$WF", "platform": "dockerStandalone",
+                 "target": {"endpointId": $EP_ID},
+                 "files": [{"sourceId": $SOURCE_ID, "path": "$PATH_IN_REPO", "ref": "main"}]}]}))
+PY
+)" >/dev/null; then
+            log "FAILED: workflow creation for $WF — see error above (field validation errors are printed verbatim; adjust payload and re-run)."
+            FAIL=1
+            continue
+        fi
+        log "Created workflow $WF."
+    fi
+
+    echo
+    echo "=============================================================================="
+    echo " CUTOVER CHECKLIST for $NODE (docs/gitops-central-ops-plan.md §6):"
+    echo "   1. In the node's repo clone at $PATH_IN_REPO/.env set:"
+    echo "        PORTAINER_EDGE_AGENT_ID=$EP"
+    echo "        PORTAINER_EDGE_KEY=$EDGE_KEY"
+    echo "   2. On the node: docker compose -f agent-compose.yml up -d   (refresh agent)"
+    echo "   3. On the node: verify endpoint connected (portainer_endpoints / UI)"
+    echo "   4. On the node: ./scripts/gitops-env-seed.sh   (seed /var/lab/gitops/...env)"
+    echo "   5. On the node: docker compose version  (must be >= 2.24)"
+    echo "   6. On the node: docker compose -p <OLD-PROJECT> down   (stop pre-GitOps project)"
+    echo "   7. Within ~60s the GitOps workflow deploys the stack. Verify via"
+    echo "      the gitops_workflows MCP tool / Portainer UI / docker ps."
+    echo "=============================================================================="
+done
+
+exit "$FAIL"

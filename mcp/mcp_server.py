@@ -662,6 +662,102 @@ async def portainer_endpoints() -> list[dict[str, Any]]:
     return slim
 
 
+def _gitops_workflow_slim(w: dict[str, Any]) -> dict[str, Any]:
+    """Reduce a GitOps workflow payload to the fields agents need (no secrets in responses)."""
+    st = w.get("status") or {}
+    arts = []
+    for a in w.get("artifacts") or []:
+        ast = a.get("status") or {}
+        arts.append(
+            {
+                "id": a.get("id"),
+                "type": a.get("type"),
+                "name": a.get("name"),
+                "platform": a.get("platform"),
+                "status": {k: (v or {}).get("status") for k, v in ast.items() if isinstance(v, dict)},
+                "targetEndpointId": (a.get("target") or {}).get("endpointId"),
+                "lastSyncDate": a.get("lastSyncDate"),
+                "files": [
+                    {
+                        "path": f.get("path"),
+                        "ref": f.get("ref"),
+                        "hash": (f.get("hash") or "")[:12],
+                        "refStatus": f.get("refStatus"),
+                        "pathStatus": f.get("pathStatus"),
+                    }
+                    for f in (a.get("files") or [])
+                ],
+            }
+        )
+    return {
+        "id": w.get("id"),
+        "name": w.get("name"),
+        "status": {k: (v or {}).get("status") for k, v in st.items() if isinstance(v, dict)},
+        "creationDate": w.get("creationDate"),
+        "lastSyncDate": w.get("lastSyncDate"),
+        "artifacts": arts,
+    }
+
+
+@mcp.tool
+async def gitops_sources() -> list[dict[str, Any]]:
+    """List Portainer GitOps sources (git repo connections) with sync status.
+
+    Each source is a repo Portainer polls (interval, e.g. 60s); workflows deploy
+    files from a source to endpoints. A source whose status is not 'healthy' is
+    usually an auth/connection problem (expired GitHub token).
+    """
+    headers = await _portainer_headers()
+    code, payload = await request("GET", PORTAINER_BASE_URL, "api/gitops/sources", headers=headers)
+    if code != 200 or not isinstance(payload, list):
+        raise RuntimeError(err(code, payload))
+    # Note: the LIST endpoint omits `connection` (auth method etc.); only the
+    # single-source endpoint (/api/gitops/sources/{id}) includes it — so no
+    # auth detail is surfaced here, by design (no secrets in responses).
+    return [
+        {
+            "id": s.get("id"),
+            "name": s.get("name"),
+            "url": s.get("url"),
+            "status": s.get("status"),
+            "lastSync": s.get("lastSync"),
+            "interval": s.get("interval"),
+            "usedBy": s.get("usedBy"),
+        }
+        for s in payload
+    ]
+
+
+@mcp.tool
+async def gitops_workflows(name: str | None = Field(default=None, description="Optional exact workflow-name filter (e.g. 'spark-stack').")) -> list[dict[str, Any]]:
+    """List Portainer GitOps workflows — the merge-to-main deploy pipelines.
+
+    One workflow per host: artifact = the host's docker-compose.yml at `main` in
+    source lab-infra, target = that host's edge endpoint. Status is layered:
+    source (repo reachable + synced), artifact (file exists at ref+path), target
+    (endpoint connected + deploy succeeded). Any 'error'/'unknown' layer is
+    where you start debugging a failed deploy.
+    """
+    headers = await _portainer_headers()
+    code, payload = await request("GET", PORTAINER_BASE_URL, "api/gitops/workflows", headers=headers)
+    if code != 200 or not isinstance(payload, list):
+        raise RuntimeError(err(code, payload))
+    ws = [_gitops_workflow_slim(w) for w in payload]
+    if name is not None:
+        ws = [w for w in ws if w.get("name") == name]
+    return ws
+
+
+@mcp.tool
+async def gitops_workflow(id: int) -> dict[str, Any]:
+    """Inspect a single Portainer GitOps workflow by id (detail view)."""
+    headers = await _portainer_headers()
+    code, payload = await request("GET", PORTAINER_BASE_URL, f"api/gitops/workflows/{int(id)}", headers=headers)
+    if code != 200 or not isinstance(payload, dict):
+        raise RuntimeError(err(code, payload))
+    return _gitops_workflow_slim(payload)
+
+
 @mcp.tool
 async def portainer_containers(endpoint_id: int | None = Field(default=None, description="Portainer endpoint ID; omit to use the local Docker endpoint.")) -> list[dict[str, Any]]:
     """List containers on a Portainer endpoint with state + image."""

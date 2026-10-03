@@ -1,0 +1,39 @@
+# =============================================================================
+# SPARK PORTAINER EDGE AGENT — deploy vehicle, NOT part of the GitOps workload stack
+# -----------------------------------------------------------------------------
+# docs/gitops-central-ops-plan.md D4: the agent must never be deployed by the
+# stack it deploys (chicken-and-egg: the workflow's first deploy would have no
+# way to (re)create its own agent, and EDGE_KEY is a per-endpoint secret that
+# never goes into git).
+#
+# Managed by Ansible (roles/mgmt-stack), which `docker compose -f agent-compose.yml
+# up -d`s this file whenever the clone converges. EDGE_ID/EDGE_KEY come from the
+# adjacent .env (auto-loaded by compose for var interpolation) — refresh them
+# from `scripts/gitops-setup.sh` output whenever Portainer endpoints are recreated.
+#
+# Outbound-only tunnel to Shannon's Portainer edge endpoint server (:8000).
+# extra_hosts maps bare `portainer` -> Shannon's LAN IP (no DNS zone resolves it).
+# =============================================================================
+name: spark-agent
+services:
+  portainer_edge_agent:
+    image: ${PORTAINER_EDGE_AGENT_IMAGE:-portainer/agent:2.21.5}
+    container_name: spark-portainer-edge-agent
+    restart: unless-stopped
+    environment:
+      EDGE: "1"
+      AGENT_CLUSTER_ADDR: "unix:///var/run/docker.sock"
+      EDGE_ID: ${PORTAINER_EDGE_AGENT_ID}
+      EDGE_KEY: ${PORTAINER_EDGE_KEY}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/lib/docker/volumes:/var/lib/docker/volumes
+      - /var/infra-data/portainer/edge-agent:/data
+    networks:
+      - lab_network
+    extra_hosts:
+      - "portainer:192.168.0.15"
+
+networks:
+  lab_network:
+    driver: bridge
