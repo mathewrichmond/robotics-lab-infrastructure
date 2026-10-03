@@ -1,0 +1,376 @@
+# Central GitOps & Identity Architecture — Plan
+
+**Status:** Phase 1 in progress (repo-side done 2026-10-02; live cutover pending)
+**Scope:** Replace per-host SSH + manual `git pull && docker compose up` with a
+centrally managed lab: GitOps deploys from `main` via Portainer, centralized
+authentication (authentik), centralized secrets (Vault), a user onboarding
+flow + landing portal, and full agent-driven development/ops through MCP +
+skills — with the maintenance SSH key retained as break-glass only.
+
+---
+
+## 1. Goals
+
+1. **Merge to `main` → automatic deploy** to the affected host(s), trackable and
+   debuggable from the gateway (no SSH).
+2. **Centralized auth:** every user onboarded through authentik; per-service
+   access from centralized group permissions; no per-service local accounts.
+3. **Self-service onboarding:** a user creates an account, lands on a portal,
+   requests/joins services; provisioning is automated.
+4. **No-SSH development:** web IDE / agent IDEs (code-server, OpenHands,
+   OpenWebUI) pre-loaded with the lab's MCP endpoints + skills.
+5. **Centralized admin tooling** (remote sudo-equivalent for host-level changes)
+   runnable from the gateway and from agents.
+6. **Break-glass preserved:** `labadmin` + maintenance key stay for emergencies
+   (including UPSNap remote power-off).
+
+Non-goals (for now): Windows hosts, multi-gateway HA, Kubernetes, public
+internet exposure of anything beyond NPM TLS-fronted services.
+
+## 2. Current-state audit (verified 2026-10-02)
+
+| Area | State | Evidence / notes |
+|---|---|---|
+| Repo | `mathewrichmond/robotics-lab-infrastructure`, branch `main`. Repo == live for Shannon (29/29 `.env` keys render-match). | memory: GitOps drift reconciliation 2026-10-02 |
+| Hosts | shannon `.15` (gateway, Mac mini + Colima VM), fermi `.148` (Asustor NAS), spark-902f `.163` (DGX Spark aarch64), oppy `.17` (x86_64 vLLM node) | `provisioning/ansible/inventory.ini`, `mgmt-inventory.ini` |
+| Deploy today | Manual SSH + `setup.sh` / `manage.sh converge` (ansible over SSH from the **laptop**). `mgmt-stack` role: clone → `reset --hard origin/main` → `docker compose up -d` when compose changed. | `docs/ansible-central-management.md`, `roles/mgmt-stack/` |
+| Portainer | CE 2.45.1 on shannon `:9000` (edge tunnel `:8000`). **Native GitOps feature present and working:** source `lab-infra` (id 2) → this repo, token auth, 60 s sync, healthy; workflow `gitops-selftest` (id 8) → alpine canary container on `local` endpoint, 8 days up. **Edge endpoints for spark/fermi/oppy DO NOT EXIST** (Portainer data dir was wiped 2026-09-16; agents on hosts still hold stale keys). | live API probe 2026-10-02 |
+| Ansible mesh | `manage.sh` (bootstrap/converge/status/health) + roles `mgmt-access`, `mgmt-stack`, `gateway`, `mgmt-monitoring`. Runs from the laptop; `.vault_pass.txt` is still the **inert sentinel** on shannon → vault-gated deploys skip here. | `mgmt-converge.yml`, recon |
+| Authentik | 2026.8.2 server+worker+postgres+redis + LDAP outpost `:389`. Users `matr`, `labadmin`; group `lab-admins`. **No apps, providers, outposts (besides LDAP), self-signup, or flows.** | `docs/mcp-auth-model.md`, live |
+| Vault | 2.0.3 single-node, auto-unseal (`auto_unseal.py`), KV v2 `secret/`. All **gateway** secrets live in `vars/vault.yml` (ansible-encrypted) → `env.j2` → `~/gateway-stack/.env`. **Compute-host secrets (fermi/spark `.env`) are NOT in Vault** — they sit in hand-filled `.env` files on each node. | `hosts/shannon/docker-compose.yml`, `.env.template`s |
+| MCP / agents | `lab_mcp` `:9100` (19 tools: Vault/Portainer/authentik/UPSnap/Prometheus/NPM + `lab_http_get`), bearer token + LDAP login, group→role env mapping (`mcp-users/mcp-operators/lab-admins`). Skills in `.claude/skills/`. Copilot Chat registered. | memory: lab-mcp-server |
+| Web UIs | NPM fronts `*.robotics-lab.org`: `code` (code-server `:8443`, password), `docker` (Dockge `:5001`), `authentik`, `portainer`, `vault`, … Spark: OpenWebUI `:3000` (local auth), OpenHands `:3001`, netdata `:19999`, vLLM `:8000` (no auth). Fermi: pgAdmin `:8080`, MinIO console `:9001`, MLflow. **No SSO anywhere yet.** | `docs/proxy-mapping.md`, composes |
+| Agent tooling | OpenHands 0.59 + OpenWebUI v0.11.4 already on **spark** (not shannon), talking to vLLM (qwen3.8, 256k). code-server on shannon (admin IDE, Cline/Roo/Continue pre-seeded). MCP/skills not yet pre-loaded into OpenHands/OpenWebUI. | `hosts/spark-902f/docker-compose.yml` |
+| Monitoring | Prometheus `:9090` (scrapes netdata on fermi/spark, self). No Grafana. UPSNap for power (28 devices; `wake_cmd` still unconfigured). | live |
+| Access keys | Laptop holds the canonical `labadmin-maintenance` keypair; **shannon's copy of the maintenance key does NOT authenticate to spark** (stale/divergent keypair). `known_hosts` on shannon lacked spark (fixed 2026-10-02 via accept-new). | recon |
+
+### Gaps this plan closes
+
+1. No automated deploy on merge (manual converge today).
+2. Edge endpoints lost → remote container management of spark/fermi/oppy via Portainer is currently dead.
+3. No centralized auth for any service; no onboarding; no portal.
+4. Compute-host secrets duplicated in local `.env` files, not in Vault.
+5. Control plane (ansible + vault passphrase) lives on the laptop, not the gateway.
+6. Agents (OpenHands/OpenWebUI/Copilot/code-server) have no standardized lab tooling (MCP+skills) preload.
+
+## 3. Target architecture
+
+```
+                         ┌────────────────────────────── GitHub ──────────────────────────────┐
+                         │  repo: robotics-lab-infrastructure  (branch: main = deployable)     │
+                         └───────────────┬────────────────────────────────────────────────────┘
+                                          │ poll every 60 s (native Portainer GitOps source, token-auth)
+┌────────────────────────────── SHANNON (gateway, 192.168.0.15) ───────────────────────────────┐
+│  ┌────────────────────┐   ┌──────────────────────────────┐   ┌───────────────────────────┐   │
+│  │ Portainer CE :9000 │◄──┤  GitOps: source lab-infra +  │──►│  Workflows (one per host) │   │
+│  │  edge tunnel :8000 │   │  per-host stack workflows    │   │  spark-stack, fermi-…,    │   │
+│  └───────▲────────────┘   └──────────────────────────────┘   │  oppy-…, (canary on local)│   │
+│          │ edge agent tunnels (outbound)                     └───────────────────────────┘   │
+│  ┌───────┴────────────┐  ┌──────────────────┐  ┌─────────────┐  ┌────────────────────────┐   │
+│  │ lab-mcp :9100      │  │ authentik :9002  │  │ Vault :8200 │  │ NPM :443 (public edge) │   │
+│  │ + skills (agents)  │  │ SSO, groups,     │  │ per-service │  │ portal.gitops code…    │   │
+│  └────────────────────┘  │ flows, outposts  │  │ AppRole KV  │  └────────────────────────┘   │
+│  ┌─────────────────────────────────────────────────────────────────────────────────────┐    │
+│  │ ansible control plane (manage.sh + mgmt-converge) — runs HERE (Phase 7)              │    │
+│  │ /var/lab/gitops/<host>.env rendered from Vault (Phase 4)                             │    │
+│  └─────────────────────────────────────────────────────────────────────────────────────┘    │
+└──────────────┬──────────────────────┬──────────────────────┬────────────────────────────────┘
+               │ edge deploy          │ edge deploy          │ edge deploy
+        ┌──────▼──────┐         ┌─────▼─────┐          ┌─────▼─────┐
+        │ SPARK .163  │         │ FERMI .148│          │ OPPY .17  │
+        │ agent-compose│        │ agent-…   │          │ agent-…   │
+        │ spark-stack │         │ fermi-…   │          │ oppy-…    │
+        │ (vllm, webui│         │ (db, minio│          │ (vllm …)  │
+        │  openhands) │         │  mlflow)  │          │           │
+        └─────────────┘         └───────────┘          └───────────┘
+   (gateway stack stays ansible-driven for now — Colima path quirks)
+```
+
+## 4. Key design decisions
+
+**D1 — Deploy engine: Portainer *native* GitOps (verified in CE 2.45.1).**
+Portainer 2.45 ships first-class GitOps: **sources** (repo connection, token auth,
+sync interval) + **workflows** (artifact = compose file(s) at path+ref in a source;
+target = endpoint; per-artifact status source/artifact/target). A 60 s sync on the
+source means "merged to main" deploys within ~1 minute with zero webhook plumbing.
+The `gitops-selftest` canary (alpine container on the `local` endpoint) has proven
+the full loop end-to-end for 8 days.
+*Rejected alternative:* custom webhook receiver on shannon → Portainer update API.
+More moving parts; native sync covers it. Revisit only if sub-minute deploy or
+conditional/rollback automation is needed (the Portainer API still allows programmatic
+workflow control).
+
+**D2 — Gateway stack is not a GitOps workflow (yet).**
+`hosts/shannon/docker-compose.yml` has Colima/Mac-specific absolute paths
+(build context `/Users/labadmin/mcp`, volumes under `/Users/labadmin/gateway-stack`,
+host-network services, LaunchAgents). It stays on the ansible-driven path
+(`manage.sh converge` → `gateway` role). A later phase can port it by making paths
+env-driven. Everything else (spark/fermi/oppy workload stacks) goes GitOps.
+
+**D3 — Secrets never enter git; every `${VAR}` in a GitOps stack has a git-safe default.**
+Portainer GitOps fetches only the compose file(s) — no `.env` travels with it — so a
+deploy must be reproducible from git alone. Rules:
+- Every `${VAR}` in a workload compose carries `${VAR:-<production value>}` (the
+default IS the production value; overrides happen by editing git, the GitOps way).
+- The compose spec has **no top-level `env_file`** (verified against v5.1.3 + spec),
+  so true secrets use a **per-service `env_file:`** pointing at a canonical host
+  path (`/var/lab/gitops/<hostname>.env`, mode 600; absolute paths resolve on the
+  host FS whatever runs compose). Caveat: compose `environment:` entries OVERRIDE
+  env_file values — a variable fed by env_file must not also be declared in
+  `environment:`. Spark's only such secret is `MINIO_ROOT_PASSWORD` (vector-shipper).
+- The canonical file is (a) seeded once from the existing `.env` (Phase 1),
+  (b) rendered by ansible from `vars/vault.yml` (Phase 4), (c) later by a vault
+  render step (a compose `pre_start` hook or `vault-agent-template` sidecar in the
+  agent compose, Phase 4b).
+
+**D4 — The edge agent is never part of a GitOps stack.**
+Chicken-and-egg: the agent that deploys a stack must not be deployed by that stack
+(it also needs the per-endpoint `EDGE_KEY`, a secret not in git). Each host gets a
+tiny `agent-compose.yml` (only `portainer_edge_agent`), deployed by ansible
+(`mgmt-stack`), reading `EDGE_ID`/`EDGE_KEY` from the host `.env`. Workload stacks
+referenced by GitOps workflows contain only services.
+
+**D5 — One workflow per host, named `<host>-stack`, artifact path `hosts/<host>/docker-compose.yml`, ref `main`.**
+Stable project naming: each workload compose gets a top-level `name:` equal to the
+workflow name so local/manual deploys and Portainer deploys manage the *same*
+compose project (avoids duplicate containers on re-cutover).
+
+**D6 — Authentik is the only IdP; access = groups.**
+Group model: `lab-admins` (exists) ⊃ `lab-devs` ⊃ `lab-users` (base, granted by
+onboarding approval). Per-service authorization via **app group policies** (no
+per-service groups). Service strategy:
+
+| Service | Auth model | Mechanism |
+|---|---|---|
+| OpenWebUI (spark) | native OIDC | authentik OIDC provider + app; env via stack env file (Phase 3) |
+| OpenHands (spark) | SSO gate now, native later | authentik **proxy outpost** in front; revisit native OIDC if supported in pinned version |
+| code-server (shannon) | admin-only for now | keep password (lab-admins); optional outpost gate |
+| Portainer UI | SSO gate, lab-admins | authentik **proxy outpost** (no native OIDC in CE) |
+| Dockge, MinIO console, MLflow, pgAdmin, netdata, Prometheus | SSO gate, tiered groups | **proxy outpost** per service (admin vs users) |
+| NPM UI, Vault UI, authentik admin | lab-admins only | outpost (admin group) |
+| lab-mcp (agents) | OIDC per-user | fastmcp OAuth2 vs authentik provider; group→role mapping already wired (`MCP_GROUP_*`) |
+| vLLM / internal APIs | no user auth | network-scoped + NPM not exposed; keep internal |
+
+Outposts are code-managed (tokens in Vault, rendered into gateway `.env` like the
+existing `AUTHENTIK_LDAP_TOKEN`).
+
+**D7 — Vault is the only secret store; per-service AppRoles.**
+Phase 4 moves every compute-host secret into `secret/<host>/<service>` with a KV
+policy + AppRole per service (or per host). `vault-agent-template` (in the agent
+compose) renders `/var/lab/gitops/<host>.env` at boot + on secret change; ansible
+rendering is the bridge until AppRoles exist. Gateway keeps the existing
+`env.j2` path initially, migrates to the same pattern later.
+
+**D8 — Onboarding flow (authentik-native).**
+1. Self-signup (built-in CE flow) with email confirmation → user created in
+   `lab-users-pending` (not in `lab-users`).
+2. Admin approves (authentik admin UI or portal) → flow actions:
+   move to `lab-users`, provision service identities: Portainer user (API),
+   OpenWebUI admin API user, Vault AppRole credentials, (later) host-level LDAP
+   bind for service logins.
+3. Provisioning actions are **HTTP calls to lab-mcp tools** (add `portainer_user_create`
+   + `lab_http_post`-style write tools, gated by `MCP_ALLOW_WRITES` + confirm) —
+   the IdP and the ops plane share one automation surface.
+4. **Portal** (`lab-portal`, tiny Flask app, gateway stack, behind an authentik
+   proxy outpost): service catalog filtered by the user's groups (outpost injects
+   `AK-User`/`AK-Group-Names` headers), pending-approval status, links to each
+   service, "request access" (creates an authentik approval request).
+
+**D9 — Agent tooling standard.**
+`mcp/` + `.claude/skills/` are the canonical agent interfaces. A `skills/` copy is
+shipped to: Copilot (`.copilot/mcp.json` + skills dir), code-server (extensions +
+`.claude`), OpenHands (MCP config + skills dir via its env mounts), OpenWebUI
+(functions/MCP). All agents authenticate to lab-mcp **as the end user** (OIDC token
+passthrough) so RBAC applies per user.
+
+**D10 — Control plane moves to shannon.**
+`manage.sh` + ansible + `.vault_pass.txt` run from the gateway (Colima VM or a
+container). shannon's maintenance key is re-distributed to all nodes (one
+`manage.sh bootstrap` pass) so the gateway — not the laptop — is the writer. The
+laptop becomes a dev host like any other. The *original* maintenance keypair stays
+on the laptop as **break-glass** (and the UPSNap copy for remote power-off).
+Normal admin actions flow through the mesh as `labadmin` (bound to the `matr`
+authentik identity for audit).
+
+## 5. Phases
+
+### Phase 1 — GitOps deploy pipeline, pilot = spark (THIS SESSION, repo-side done)
+
+Done (repo):
+- `hosts/spark-902f/agent-compose.yml` — edge agent split out (D4).
+- `hosts/spark-902f/docker-compose.yml` — top-level `name: spark-stack` (D5);
+  git-safe defaults on every `${VAR}`; the only secret fed by a per-service
+  `env_file: /var/lab/gitops/spark-902f.env` (vector-shipper, D3). Validated with
+  `docker compose config` (v5.1.3).
+- `roles/mgmt-stack` — also converges `agent-compose.yml` when present; seeds the
+  canonical env file once (never overwrites).
+- `scripts/gitops-setup.sh` — idempotent Portainer wiring: source → edge endpoints
+  → workflows; prints EDGE_KEY lines for `.env` + cutover checklist.
+- `scripts/gitops-env-seed.sh` — one-time per host: copy existing `.env` →
+  `/var/lab/gitops/<hostname>.env` (600).
+- MCP: read-only tools `gitops_sources`, `gitops_workflows`, `gitops_workflow`
+  (in `mcp/mcp_server.py`) + `lab-gitops` skill in `.claude/skills/` (+ entry in
+  `lab-services-mcp` tool table) for tracking/debugging.
+- This document + updated README section.
+
+Pending (live, needs operator — see §6 runbook):
+- Endpoint recreation + agent key refresh + cutover on spark.
+- GitHub token for the Portainer source already exists (source `lab-infra` healthy).
+
+Verification: `gitops_workflows` MCP tool shows `healthy/healthy/healthy` for
+`spark-stack`; `docker ps` on spark shows project `spark-stack`; vLLM `/v1/models`
+200; OpenWebUI + OpenHands reachable; canary `gitops-selftest` still up on shannon.
+
+### Phase 2 — Extend GitOps to fermi + oppy
+Same treatment as spark (agent split, `name:` + `env_file`, workflow, cutover).
+Fermi notes: Asustor docker quirks (seeded python for ansible, in-line file
+transfer), `mlflow` local build in git → verify Portainer agent-side build works
+on Asustor; if not, keep `mlflow` out of the workflow (separate compose) or
+pre-build + registry-local tag. Oppy: plain x86_64, same pattern.
+Deliverable: all four hosts converge from `main` automatically; rollback = revert
+in git (next sync redeploys) or `workflow pause` + local `compose up` from clone.
+
+### Phase 3 — Centralized auth (authentik)
+- Enable self-signup + approval flow (D8.1–2); create `lab-users`/`lab-devs`
+  groups; keep `lab-admins`.
+- OIDC provider + apps for native-OIDC services (OpenWebUI first).
+- Proxy outposts (code-managed, tokens in Vault): Portainer, Dockge, MinIO, MLflow,
+  pgAdmin, netdata, Prometheus, NPM UI, Vault UI, code-server (admin), OpenHands.
+- lab-mcp: OIDC login (fastmcp OAuth2) replacing static bearer; keep LDAP login as
+  fallback during transition; verify group→role mapping end-to-end
+  (note: authentik LDAP cache gotcha — restart `authentik_server` after group changes).
+- NPM: all user-facing rules behind SSO; direct LAN access to raw ports tightened
+  (UCG-Max firewall rules per host — new).
+Verification: user in `lab-users` can log into portal + OpenWebUI with authentik
+credentials only; `lab-admins` can reach Portainer UI via outpost; agents work with
+user-scoped MCP tokens.
+
+### Phase 4 — Secrets in Vault
+- Inventory compute secrets → `vars/vault.yml` (real passphrase; set
+  `.vault_pass.txt` on the control host — Phase 7 ordering: do this once the
+  control plane is on shannon).
+- `secret/<host>/stack` KV + per-host AppRole; `stack-env.j2` template in
+  `mgmt-stack` renders `/var/lab/gitops/<host>.env` (replaces the seeded file).
+- `vault-agent-template` sidecar in each `agent-compose.yml` for continuous
+  refresh (no compose restart needed: env is read at container start — refresh
+  triggers a workflow redeploy via MCP when needed).
+- Remove secrets from all `.env` files; `.env` becomes a non-secret override file.
+Verification: delete a seeded env file, run converge, stack comes up from Vault.
+
+### Phase 5 — Portal + onboarding
+- `lab-portal` service (gateway stack) + NPM rule `portal.robotics-lab.org`.
+- Catalog data file in repo (`services/catalog.json`: name, url, group, mcp tools,
+  blurb) — the repo remains source of truth; portal renders from it.
+- Approval UX: pending users see status; admin approves from portal or authentik.
+- Write tools in lab-mcp: `portainer_user_create`, `openwebui_user_create`
+  (`MCP_ALLOW_WRITES` + `confirm=true`, admin role only).
+Verification: end-to-end signup → approval → user reaches 2 services.
+
+### Phase 6 — Web dev portal (no-SSH development)
+- Pre-load MCP + skills into OpenHands (MCP server config + `skills/` mount),
+  OpenWebUI (MCP/functions), code-server (already partial).
+- Per-user agent identity: OpenHands/OpenWebUI pass the user's OIDC token to
+  lab-mcp so agent actions are attributed + RBAC-scoped.
+- code-server stays the admin IDE; extend to `lab-devs` via outpost + per-user
+  workspaces when needed.
+- Repo edit→merge→deploy loop demonstrated fully from the browser (agent does it).
+Verification: a `lab-devs` user changes a compose file in OpenHands, agent opens PR,
+merge → auto-deploy, user sees new version via portal/MCP — zero SSH.
+
+### Phase 7 — Control plane on shannon + remote admin
+- Install ansible in Colima VM (or container); set real `.vault_pass.txt` on
+  shannon (`git update-index --skip-worktree`); re-run `manage.sh bootstrap`
+  **from shannon** so shannon's maintenance key lands on all nodes (one-time sudo
+  prompts).
+- `manage.sh converge` becomes the non-container path (systemd, NFS, host files,
+  LaunchAgents) — triggered manually, by agents via a new read/gated MCP tool
+  (`lab_ansible_converge`), or on a schedule for drift (daily).
+- Optional later: Ansible Semaphore (UI+API+RBAC) on shannon if humans want a web
+  job runner; MCP tool stays the agent path.
+- Break-glass doc: `BREAKGLASS.md` updated — who holds what (laptop keypair =
+  break-glass; shannon keypair = control plane; UPSNap keys = power).
+Verification: full `converge` from shannon with laptop asleep.
+
+### Phase 8 — Observability + hardening
+- Prometheus: Portainer/workflow status exporter (tiny scraper of the GitOps API)
+  + alerts: workflow not-healthy > 5 min, edge endpoint offline, container
+  restart-loop; authentik + UPSNap scrapes.
+- Grafana (optional) behind outpost for dashboards.
+- Tighten: UCG-Max firewall (LAN-only raw ports; public only NPM 80/443),
+  NPM rate-limiting, Portainer admin 2FA via authentik, Vault audit log on.
+- Decommission: laptop-side ansible as control plane, static MCP bearer token,
+  per-service local passwords.
+
+## 6. Phase 1 cutover runbook (spark)
+
+Prereqs: repo pushed to `main` (contains agent split + `name:` + `env_file`),
+shannon can reach Portainer `127.0.0.1:9000`, a host that can SSH to spark
+(laptop has the working maintenance key).
+
+1. **Wire Portainer** (on shannon, from repo checkout):
+   ```
+   ./scripts/gitops-setup.sh spark        # idempotent; prints EDGE_ID/EDGE_KEY
+   ```
+   - Recreates the `spark-edge-node-01` endpoint (the old one was lost in the
+     2026-09-16 data wipe), ensures source `lab-infra`, ensures workflow
+     `spark-stack` (artifact `hosts/spark-902f/docker-compose.yml` @ `main`,
+     target = spark endpoint). **Creating the workflow arms the auto-deploy** —
+     the cutover order below matters.
+2. **Refresh the agent** (on spark, via SSH):
+   - In `hosts/spark-902f/.env` (on the node's repo clone): set
+     `PORTAINER_EDGE_AGENT_ID` / `PORTAINER_EDGE_KEY` from step 1 output.
+   - `git pull` the clone (gets `agent-compose.yml`).
+   - `docker compose -f agent-compose.yml up -d` (recreates the agent; watch
+     `docker logs spark-portainer-edge-agent` for successful poll).
+   - Verify endpoint Status=1 via `portainer_endpoints` MCP tool / Portainer UI.
+3. **Seed the env file** (on spark): `./scripts/gitops-env-seed.sh`
+   → copies current `hosts/spark-902f/.env` to `/var/lab/gitops/spark.env` (600).
+4. **Sanity** (on spark): `docker compose -f docker-compose.yml config --quiet` exits 0
+   (needs the env file from step 3 to exist).
+5. **Stop the old project** (on spark) — required because `container_name`s are
+   pinned and the new project is named `spark-stack`:
+   ```
+   cd /home/labadmin/robotics-lab-infrastructure/hosts/spark-902f
+   docker compose -p spark-902f down        # keeps volumes (netdata_data, etc.)
+   ```
+   ⚠️ vLLM restart = weight reload from NFS (several minutes).
+6. **Let GitOps deploy**: within ~60 s the workflow sync recreates the stack
+   under project `spark-stack`. Watch: Portainer UI (GitOps → workflows) or
+   `gitops_workflows` MCP tool; on spark `docker ps --filter name=spark_`.
+7. **Verify**: vLLM `:8000/v1/models` → 200 with qwen3.8; OpenWebUI `:3000`;
+   OpenHands `:3001`; netdata `:19999`; vector-shipper using seeded MinIO creds;
+   canary `gitops-selftest` on shannon unaffected.
+8. **Drill a merge**: change a comment in `hosts/spark-902f/docker-compose.yml`
+   on a branch → PR → merge to `main` → confirm redeploy without any SSH.
+
+**Rollback** (any step after 5): pause/delete workflow `spark-stack` (Portainer UI
+or API), then on spark: `docker compose -p spark-902f up -d` from the clone
+(pre-cutover compose is still in `main`'s parent commit if needed:
+`git checkout <pre-cutover-sha> -- hosts/spark-902f/docker-compose.yml`).
+
+## 7. Risks & mitigations
+
+| Risk | Mitigation |
+|---|---|
+| Portainer deploys with a different compose project → duplicate/orphan containers | D5 stable `name:`; cutover stops old project first; canary workflow validates behavior first |
+| Compose version < 2.24 on a host (top-level `env_file` unsupported) | Runbook step 4; fallback = per-service `env_file` |
+| Edge endpoint keys lost again (data volume issues) | `gitops-setup.sh` is idempotent; keys regenerable in seconds; endpoint state in Portainer UI |
+| 60 s sync window = brief dual-state after a bad merge | Rollback = git revert (auto-redeploys) or workflow pause; Prometheus alert in Phase 8 catches not-healthy workflows |
+| Fermi (Asustor) build-from-git for `mlflow` | Verify in Phase 2; fallback: pre-built local image, service excluded from workflow |
+| Vault passphrase currently laptop-only; control plane move requires it | Phase 4/7 ordering: passphrase moves with the control plane; until then vault-gated deploys skip (existing guard) |
+| shannon's maintenance key stale on nodes | Phase 7 bootstrap pass re-injects shannon's key; laptop keypair stays break-glass |
+| OpenHands/OpenWebUI per-user OIDC token passthrough maturity | Phase 3 ships outpost-gate (works with pinned versions); per-user passthrough in Phase 6 after testing pinned builds |
+| authentik LDAP cache staleness after group changes | Documented: `docker restart authentik_server` (~30 s) after group writes (existing gotcha) |
+
+## 8. Repo change map
+
+| Phase | Add | Modify |
+|---|---|---|
+| 1 | `hosts/spark-902f/agent-compose.yml`, `scripts/gitops-setup.sh`, `scripts/gitops-env-seed.sh`, `.claude/skills/lab-gitops/`, this doc | `hosts/spark-902f/docker-compose.yml`, `roles/mgmt-stack/tasks/main.yml`, `mcp/mcp_server.py`, `.claude/skills/lab-services-mcp/SKILL.md`, `README.md` |
+| 2 | `hosts/fermi/agent-compose.yml`, `hosts/oppy/agent-compose.yml`, workflows for fermi/oppy | `hosts/fermi/docker-compose.yml`, `hosts/oppy/docker-compose.yml` |
+| 3 | outpost manifests (new `provisioning/authentik/` dir or flow JSON), `services/catalog.json` seed | `hosts/shannon/docker-compose.yml` (outpost env), `env.j2`, `mcp_server.py` (OIDC) |
+| 4 | `templates/stack-env.j2`, vault roles/policies script | `roles/mgmt-stack/`, `agent-compose.yml`s (vault-agent sidecar) |
+| 5 | `services/portal/` (Flask app), NPM rule | `hosts/shannon/docker-compose.yml`, `mcp_server.py` (write tools) |
+| 6 | agent preload configs (openhands/openwebui MCP + skills mounts) | `hosts/spark-902f/docker-compose.yml` |
+| 7 | `roles/control-plane/` (ansible-in-VM), updated `BREAKGLASS.md` | `manage.sh`, `mgmt-inventory.ini` |
+| 8 | prometheus exporter container, alert rules | `templates/prometheus.yml.j2` |

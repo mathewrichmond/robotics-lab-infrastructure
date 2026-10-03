@@ -1,3 +1,28 @@
+# =============================================================================
+# SPARK WORKLOAD STACK — GitOps-managed via Portainer (docs/gitops-central-ops-plan.md)
+# ------------------------------------------------------------------------------
+# - `name:` pins the compose project so local/ansible deploys and Portainer
+#   GitOps deploys manage the SAME project (container_names are pinned; two
+#   projects would collide). Cutover/rollback: stop the old project first.
+# - ENV MODEL FOR GITOPS (D3): Portainer deploys this file straight from git,
+#   so NO .env travels with it. Therefore every ${VAR} in this file carries a
+#   safe git-default (`${VAR:-...}`) that IS the production value — a GitOps
+#   deploy must not depend on host state. The one exception is a true secret
+#   (MINIO_ROOT_PASSWORD for vector-shipper): it uses a per-service env_file
+#   pointing at the canonical host file /var/lab/gitops/spark-902f.env
+#   (seeded once by scripts/gitops-env-seed.sh; rendered from Vault in Phase 4).
+#   NOTE: the compose spec has no top-level env_file — only per-service.
+#   (Local/ansible deploys from the repo clone still auto-load the clone's .env
+#   for interpolation; Phase 4 converges both paths onto the Vault render.)
+# - The Portainer edge agent is NOT in this file: it is the deploy vehicle and
+#   must never be deployed by the stack it deploys (D4). It lives in
+#   agent-compose.yml, managed by Ansible (roles/mgmt-stack).
+# - Repo-relative binds (vllm entrypoint, vector config) use absolute paths
+#   under the lab repo clone, because Portainer fetches only the compose file
+#   into a temp dir — `./file` binds would resolve to nothing there.
+# =============================================================================
+name: spark-stack
+
 services:
 
   # =========================================================================
@@ -79,7 +104,9 @@ services:
       # VLLM_EXTRA_MODELS) to local weight dirs under /models and serves them all in
       # ONE engine process — vLLM's continuous-batching scheduler then shares the KV
       # pool across every model's requests (the "many agents, few models" design goal).
-      - ./vllm-entrypoint.sh:/usr/local/bin/vllm-entrypoint.sh:ro
+      # ABSOLUTE path (not ./): Portainer GitOps deploys the compose from a temp dir
+      # where relative binds would not exist; the repo clone stays fresh via mgmt-stack.
+      - ${LAB_REPO_DIR:-/home/labadmin/robotics-lab-infrastructure}/hosts/spark-902f/vllm-entrypoint.sh:/usr/local/bin/vllm-entrypoint.sh:ro
     runtime: nvidia          # GPU passthrough (same registration discipline as ollama service)
     environment:
       - HF_HOME=/hf-cache                       # tokenizer/config cache lives inside container; weights come from the mount below
@@ -263,44 +290,28 @@ services:
       # Persistent file-source checkpoints (data_dir) — prevents re-ingesting
       # (and duplicating) already-shipped events after a shipper restart.
       - /home/labadmin/.local/state/vector-checkpoints:/var/lib/vector/checkpoints:rw
-      # Vector configuration file
-      - ./config/vector.toml:/etc/vector/vector.toml:ro
+      # Vector configuration file — ABSOLUTE path for the same GitOps reason as the vLLM entrypoint above.
+      - ${LAB_REPO_DIR:-/home/labadmin/robotics-lab-infrastructure}/hosts/spark-902f/config/vector.toml:/etc/vector/vector.toml:ro
+    # The ONLY GitOps-era env_file in this stack (D3): the MinIO password is a
+    # real secret that must not live in git. Absolute path => resolved on the
+    # host filesystem by whatever runs compose (Portainer agent or local CLI).
+    # The file is seeded by scripts/gitops-env-seed.sh and kept by roles/mgmt-stack.
+    env_file:
+      - /var/lab/gitops/spark-902f.env
     environment:
-      # MinIO S3 credentials for Fermi NAS (192.168.0.148)
+      # MinIO S3 credentials for Fermi NAS (192.168.0.148).
+      # ⚠ MINIO_ROOT_PASSWORD is deliberately NOT declared here: per the compose
+      # spec, values in `environment:` OVERRIDE env_file values (even empty ones).
+      # The password comes from the env_file above, which vector.toml consumes at
+      # vector runtime (a missing env file fails compose up fast, as intended).
       - MINIO_ROOT_USER=${MINIO_ROOT_USER:-labadmin}
-      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD:-changeme}
     command: ["--config", "/etc/vector/vector.toml"]
     networks:
       - lab_network
 
-  # =========================================================================
-  # PORTAINER EDGE AGENT (Remote Management — Shannon Portainer CE)
-  # -------------------------------------------------------------------------
-  # Outbound-only tunnel to Shannon's Portainer Edge endpoint server. No inbound
-  # ports needed on this node; the agent dials out using the tunnel address baked
-  # into EDGE_KEY (part #2 of the decoded key). Requires settings.EnforceEdgeID=false
-  # in Portainer so the stable EDGE_ID below is honored as-is rather than overridden.
-  # extra_hosts maps bare `portainer` -> Shannon's LAN IP locally, since no DNS zone
-  # resolves that name for us and we don't want a system-wide /etc/hosts change just
-  # for one container.
-  # =========================================================================
-  portainer_edge_agent:
-    image: ${PORTAINER_EDGE_AGENT_IMAGE:-portainer/agent:2.21.5}
-    container_name: spark-portainer-edge-agent
-    restart: unless-stopped
-    environment:
-      EDGE: "1"
-      AGENT_CLUSTER_ADDR: "unix:///var/run/docker.sock"
-      EDGE_ID: ${PORTAINER_EDGE_AGENT_ID}
-      EDGE_KEY: ${PORTAINER_EDGE_KEY}
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-      - /var/lib/docker/volumes:/var/lib/docker/volumes
-      - /var/infra-data/portainer/edge-agent:/data
-    networks:
-      - lab_network
-    extra_hosts:
-      - "portainer:192.168.0.15"
+  # NOTE: the Portainer edge agent moved to agent-compose.yml (same directory) on
+  # 2026-10-02 as part of the GitOps cutover — see docs/gitops-central-ops-plan.md D4.
+  # It is deployed by Ansible (roles/mgmt-stack), not by this (GitOps-managed) file.
 
 networks:
   lab_network:

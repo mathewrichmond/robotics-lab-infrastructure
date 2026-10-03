@@ -95,6 +95,49 @@
               and compose_before.stdout.split()[0] != compose_after.stdout.split()[0])
              or ((compose_before.stdout | length > 0) != (compose_after.stdout | length > 0)) }}
 
+    # --- 3b. Canonical GitOps env file (D3 in docs/gitops-central-ops-plan.md) --
+    # Workload compose files feed their true secrets via per-service `env_file:`
+    # pointing at a canonical host path (secrets never go into git; the compose
+    # spec has no top-level env_file). Seed it ONCE from the node's existing .env
+    # so GitOps deploys never fail on a missing file; Phase 4 replaces this with
+    # a Vault render. Never overwrites an existing canonical file (it may have
+    # been Vault-rendered or hand-adjusted). Owner is the local labadmin user
+    # because the compose CLI (run as labadmin) must read it.
+    - name: Check for canonical GitOps env file
+      ansible.builtin.stat:
+        path: "{{ mgmt_stack_env_path }}"
+      register: gitops_env_file
+
+    - name: Check for node .env to seed the canonical file from
+      ansible.builtin.stat:
+        path: "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/.env"
+      register: gitops_seed_env
+
+    - name: Seed canonical GitOps env file from node .env (first time only)
+      ansible.builtin.copy:
+        src: "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/.env"
+        dest: "{{ mgmt_stack_env_path }}"
+        mode: "0600"
+        owner: "{{ labadmin_uid | default(1000) }}"
+        group: "{{ labadmin_gid | default(1000) }}"
+        remote_src: true
+        set_dir_permissions: true
+      become: true
+      when:
+        - not gitops_env_file.stat.exists
+        - gitops_seed_env.stat.exists
+
+    - name: Note missing canonical GitOps env file (nothing to seed from)
+      ansible.builtin.debug:
+        msg: >-
+          {{ mgmt_stack_env_path }} is missing on {{ inventory_hostname }} and
+          there is no .env at {{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/.env
+          to seed from. If this host's stack compose uses a top-level env_file,
+          its deploy will fail compose parsing until the file exists.
+      when:
+        - not gitops_env_file.stat.exists
+        - not gitops_seed_env.stat.exists
+
     # --- 4. .env guard (create from template only if missing) ------------------
     - name: Check for host .env file
       ansible.builtin.stat:
@@ -126,6 +169,36 @@
       when:
         - (compose_changed | bool) or (mgmt_stack_force | bool)
         - host_env.stat.exists or (mgmt_stack_force | bool)
+
+    # --- 5b. Portainer edge agent (agent-compose.yml, D4) -------------------------
+    # The edge agent is the deploy vehicle for GitOps workflows and must never be
+    # part of the GitOps-managed workload stack (chicken-and-egg + its EDGE_KEY
+    # is a secret that never goes into git). Converge it separately; it reads
+    # EDGE_ID/EDGE_KEY from the same .env (auto-loaded by compose).
+    - name: Check for agent compose file (Portainer edge agent)
+      ansible.builtin.stat:
+        path: "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/agent-compose.yml"
+      register: agent_compose_file
+
+    - name: Deploy/refresh the Portainer edge agent (agent-compose.yml)
+      ansible.builtin.shell: |
+        set -o pipefail
+        cd "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}"
+        docker compose -f agent-compose.yml up -d --remove-orphans
+      become: true
+      when:
+        - agent_compose_file.stat.exists
+        - host_env.stat.exists
+
+    - name: Note agent compose present but .env missing (agent not deployed)
+      ansible.builtin.debug:
+        msg: >-
+          {{ mgmt_stack_dir }}/agent-compose.yml exists but the host .env is
+          missing — the Portainer edge agent was NOT (re)deployed. Fill in the
+          .env (EDGE_ID/EDGE_KEY from scripts/gitops-setup.sh output) and re-run.
+      when:
+        - agent_compose_file.stat.exists
+        - not host_env.stat.exists
 
     # --- 6. Report ---------------------------------------------------------------
     - name: Report running containers after convergence
