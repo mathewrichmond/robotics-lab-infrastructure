@@ -5,3 +5,8 @@ mgmt_repo_branch: main
 mgmt_repo_remote: origin
 mgmt_stack_force: false
 mgmt_repo_url: "https://github.com/mathewrichmond/robotics-lab-infrastructure.git"
+# Canonical per-host env file for GitOps-managed stacks (docs/gitops-central-ops-plan.md D3):
+# workload compose files declare a top-level `env_file:` pointing here, because
+# Portainer deploys the compose straight from git (no .env travels with it).
+# Seeded once from the node's existing .env; rendered from Vault in Phase 4.
+mgmt_stack_env_path: "/var/lab/gitops/{{ inventory_hostname_short | default(inventory_hostname) }}.env"
