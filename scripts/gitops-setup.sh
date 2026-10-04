@@ -54,10 +54,32 @@ BASE_URL="${PORTAINER_URL:-http://localhost:9000%/}"; BASE_URL="${BASE_URL%/}"
 export BASE_URL
 
 # --- Node table ---------------------------------------------------------------
-declare -A NODE_EP NODE_PATH NODE_WF
-NODE_EP[spark]="spark-edge-node-01";  NODE_PATH[spark]="hosts/spark-902f/docker-compose.yml"; NODE_WF[spark]="spark-stack"
-NODE_EP[fermi]="fermi-edge-node-01";  NODE_PATH[fermi]="hosts/fermi/docker-compose.yml";      NODE_WF[fermi]="fermi-stack"
-NODE_EP[oppy]="oppy-edge-node-01";    NODE_PATH[oppy]="hosts/oppy/docker-compose.yml";       NODE_WF[oppy]="oppy-stack"
+# bash 3.2-compatible lookup functions (no associative arrays): this script must
+# run on shannon, where /usr/bin/env bash is Apple's bash 3.2 (declare -A needs 4+).
+node_endpoint() { # node -> Portainer edge endpoint name
+    case "$1" in
+        spark) echo "spark-edge-node-01" ;;
+        fermi) echo "fermi-edge-node-01" ;;
+        oppy)  echo "oppy-edge-node-01" ;;
+        *) return 1 ;;
+    esac
+}
+node_path() { # node -> compose artifact path in the repo
+    case "$1" in
+        spark) echo "hosts/spark-902f/docker-compose.yml" ;;
+        fermi) echo "hosts/fermi/docker-compose.yml" ;;
+        oppy)  echo "hosts/oppy/docker-compose.yml" ;;
+        *) return 1 ;;
+    esac
+}
+node_workflow() { # node -> GitOps workflow name
+    case "$1" in
+        spark) echo "spark-stack" ;;
+        fermi) echo "fermi-stack" ;;
+        oppy)  echo "oppy-stack" ;;
+        *) return 1 ;;
+    esac
+}
 
 # --- Tiny API helper (python, prints JSON or exits 1) --------------------------
 api() { # api <method> <path> [json-body]
@@ -153,8 +175,9 @@ fi
 # --- Steps 2+3 per node --------------------------------------------------------------
 FAIL=0
 for NODE in "$@"; do
-    [[ -n "${NODE_PATH[$NODE]:-}" ]] || die "unknown node '$NODE' (known: spark fermi oppy)"
-    EP="${NODE_EP[$NODE]}"; WF="${NODE_WF[$NODE]}"; PATH_IN_REPO="${NODE_PATH[$NODE]}"
+    EP=$(node_endpoint "$NODE") || die "unknown node '$NODE' (known: spark fermi oppy)"
+    WF=$(node_workflow "$NODE")
+    PATH_IN_REPO=$(node_path "$NODE")
     log "=== node: $NODE (endpoint=$EP workflow=$WF) ==="
 
     # Edge endpoint (delegates to the battle-tested provisioning script)
