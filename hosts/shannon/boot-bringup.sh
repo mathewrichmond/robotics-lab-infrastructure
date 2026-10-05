@@ -22,6 +22,20 @@ log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$LOG_FILE"; }
 
 log "=== boot-bringup started (pid $$) ==="
 
+# --- Step 0: Disk-space preflight ---------------------------------------------
+# 2026-10-04 incident: the Mac system volume filled up (100%) and the resulting
+# I/O pressure corrupted the Colima VM's virtual disk, destroying every VM-local
+# file (all NPM TLS material, /etc, ...) and forcing a full stack rebuild.
+# Warn loudly if headroom is low so the next boot catches it early.
+FREE_MB=$(df -k "$LABADMIN_HOME" | awk 'NR==2 {printf "%d", ($4*1024)/1024/1024}')
+if (( FREE_MB < 5120 )); then
+    log "WARN: only ${FREE_MB}MB free on the system volume (<5GB). This is the condition that corrupted the Colima VM disk on 2026-10-04 — free space NOW (see docs/backup-restore.md 'Disk hygiene')."
+elif (( FREE_MB < 10240 )); then
+    log "WARN: ${FREE_MB}MB free on the system volume (<10GB) — consider cleanup or running a backup (scripts/backup-gateway.sh) and old-run rotation."
+else
+    log "Disk preflight OK: ${FREE_MB}MB free on the system volume."
+fi
+
 # --- Step 1: Wait for Colima's Docker API (max ~5 minutes) -------------------
 docker_ready=0
 for i in $(seq 1 60); do

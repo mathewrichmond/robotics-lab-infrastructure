@@ -8,7 +8,9 @@
 # conflicts after version upgrades or crashes.
 #
 # Usage: ./labctl.sh <command> [options]
-#   Commands: bringup | teardown | update | cleanup | status | verify-auth
+#   Commands: bringup | teardown | update | cleanup | status | verify-auth | backup
+#   (backup is shannon-only: targeted gateway-stack backup to /Volumes/shannon-backup,
+#    see scripts/backup-gateway.sh and docs/backup-restore.md)
 # Options: --node shannon|fermi|spark-902f|oppy|all  (default: all)
 #          --yes    Skip interactive confirmation prompts
 # =============================================================================
@@ -47,7 +49,7 @@ confirm() {
 # Parse arguments
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        bringup|teardown|update|cleanup|status|verify-auth) COMMAND="$1"; shift ;;
+        bringup|teardown|update|cleanup|status|verify-auth|backup) COMMAND="$1"; shift ;;
         --node) NODE="$2"; shift 2 ;;
         --yes|-y) ASSUME_YES=true; shift ;;
         *) log_error "Unknown option: $1"; exit 1 ;;
@@ -141,6 +143,17 @@ cmd_bringup() {
     ./labctl.sh status --node "$NODE" ${ASSUME_YES:+--yes} || true
 
     echo "" && log_ok "Bringup complete for $NODE!"
+}
+
+cmd_backup() {
+    # shannon-only: the backup script is hardcoded for the gateway stack.
+    # --node is ignored (and 'all' is not an error).
+    if [[ "$NODE" != "shannon" && "$NODE" != "shannon.local" && "$NODE" != "all" ]]; then
+        log_error "backup is only defined for node 'shannon' (got: $NODE)"
+        exit 1
+    fi
+    log_info "Backing up shannon gateway stack -> /Volumes/shannon-backup (see docs/backup-restore.md)"
+    exec "$SCRIPT_DIR/backup-gateway.sh"
 }
 
 cmd_teardown() {
@@ -282,5 +295,6 @@ case "$COMMAND" in
     cleanup)      cmd_cleanup ;;
     status)       cmd_status ;;
     verify-auth)  cmd_verify_auth ;;
+    backup)       cmd_backup ;;
     *)            log_error "Unknown command: $COMMAND"; echo ""; exit 1 ;;
 esac
