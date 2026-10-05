@@ -220,6 +220,13 @@ The Portainer edge agent needs a registration key from the Portainer UI, which o
 - Check available RAM — the VM now requests **20 GB** (~two-thirds of Shannon's 32 GiB); confirm macOS still keeps ~a third free
 - Run `colima list` to confirm CPUS/MEMORY match `group_vars/gateway.yml` (`colima_cpus=4`, `colima_memory=20`)
 - If stuck, delete and recreate: `colima delete && colima start --cpu 4 --memory 20`
+  - **CRITICAL (learned 2026-10-04):** after `colima delete`, a bare `colima start` silently reverts to the 2CPU/2GiB template. ALWAYS pass the full spec: `colima start --cpu 4 --memory 20 --disk 100 --root-disk 20 --arch x86_64`. The spec is also backed up in `macstate/colima/colima.json` on the backup drive.
+- Before deleting a corrupted VM, **rescue its data disk first** if you haven't backed up — see `docs/backup-restore.md` §5.5 (Alpine ISO + qemu; kit lives at `/Volumes/shannon-backup/rescue-kit/`).
+
+### Disk full / VM disk corruption
+- Symptom: Colima ssh/ports misbehave, Mac unresponsive, `df -h /` near 100% free. Root cause of the 2026-10-04 incident: system volume filled → I/O pressure corrupted the VM's virtual disk.
+- `boot-bringup.sh` logs a WARN at every boot when free space is <10GB (critical <5GB) — check `~/gateway-stack/logs/boot.log`.
+- Recovery and disk-hygiene rules: `docs/backup-restore.md` §4 + §5.3.
 
 ### Docker socket not found after timeout
 - The playbook waits up to 60 seconds for `~/.colima/default/docker.sock`
@@ -254,4 +261,5 @@ The native macOS AirPlay→Sonos/Chromecast bridge (`airupnp` + `aircast`, forme
 | `portainer-bootstrap.yml` | Minimal bootstrap compose file for initial Portainer deployment before full stack is ready |
 | `.env.template` | Template showing all environment variables needed by docker-compose.yml (reference only — the playbook generates the real `.env`) |
 | `setup.sh` | Automated helper script that walks through secret setup, vault encryption, and dry-run validation |
-| `SETUP.md` | This document
+| `SETUP.md` | This document |
+| `launchagents/com.shannon.gateway-backup.plist` | Daily 03:30 LaunchDaemon running `scripts/backup-gateway.sh` (targeted stack backup to `/Volumes/shannon-backup`) |

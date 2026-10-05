@@ -1,0 +1,247 @@
+#!/usr/bin/env bash
+# =============================================================================
+# backup-gateway.sh — Targeted backup of the Shannon gateway stack to an
+# external drive.
+# -----------------------------------------------------------------------------
+# WHY NOT TIME MACHINE (see docs/backup-restore.md for the full rationale):
+#   * TM snapshots the whole system volume, including the ~100GB sparse Colima
+#     VM disk — on a disk-constrained Mac that wastes most of the external
+#     drive and adds slow APFS clone I/O to every backup.
+#   * TM snapshots of a RUNNING database (authentik Postgres inside the VM)
+#     are not consistent — we instead take live logical dumps + a Vault
+#     operator snapshot, which are actually restorable.
+#   * The durable state of this stack is small and well-known (~1GB);
+#     a targeted backup is faster, verifiable (checksums), and restorable.
+#
+# WHAT IS BACKED UP (one run = one timestamped directory):
+#   volumes.tar.gz        all named docker volumes (NPM MariaDB, Portainer,
+#                         Prometheus, UPSnap, ...) — same format as the
+#                         2026-10-04 rescue tar
+#   dumps/authentik.sql.gz   LIVE pg_dump (goauthentik)
+#   dumps/npm-mariadb.sql.gz LIVE mariadb-dump (NPM)
+#   dumps/vault.snapshot     consistent `vault operator snapshot` (raft)
+#   macstate/               rsync trees:
+#     var-gateway-data/     unseal keys (root token!) + homebridge-zp config
+#     gateway-stack/        .env, compose, boot-bringup.sh, code-server
+#                           config/workspaces, prometheus config, local backups
+#     mcp/                  lab-mcp-server source (image build context)
+#     repo/                 robotics-lab-infrastructure (also on GitHub)
+#     colima/               colima.json VM spec (4CPU/20G/100G!) + template
+#   SHA256SUMS            checksums of all artifacts
+#
+# LAYOUT on the drive (BACKUP_DEST default /Volumes/shannon-backup):
+#   shannon/
+#     manifest.json         run history + last ok/error
+#     20261005-103000/      ... one dir per run (see above)
+#   Retention: last 5 runs kept (KEEP_RUNS), older runs deleted.
+#
+# USAGE:
+#   scripts/backup-gateway.sh            # run now (shannon only)
+#   BACKUP_DEST=/other/mount KEEP_RUNS=7 scripts/backup-gateway.sh
+#
+# Exit codes: 0 = success OR skipped (drive absent), 1 = failure.
+# Safe to run from LaunchAgent: no interactivity, appends to
+# ~/gateway-stack/logs/backup.log.
+# =============================================================================
+set -euo pipefail
+
+# ---------------------------------------------------------------- config ----
+HOSTNAME_LBL="shannon"
+BACKUP_DEST="${BACKUP_DEST:-/Volumes/shannon-backup}"
+KEEP_RUNS="${KEEP_RUNS:-5}"
+LABADMIN_HOME="${HOME:-/Users/labadmin}"
+STACK_DIR="$LABADMIN_HOME/gateway-stack"
+REPO_DIR="$LABADMIN_HOME/robotics-lab-infrastructure"
+MCP_DIR="$LABADMIN_HOME/mcp"
+KEYS_FILE="/var/gateway-data/vault-unseal-keys.json"
+STAGE_DIR="$STACK_DIR/backups/.staging"
+LOG_FILE="$STACK_DIR/logs/backup.log"
+DRIVE_SUB="$BACKUP_DEST/$HOSTNAME_LBL"
+
+mkdir -p "$STACK_DIR/logs"
+say() { echo "$*"; echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "$LOG_FILE"; }
+
+die() { say "FATAL: $*"; exit 1; }
+
+# ------------------------------------------------------- preconditions ------
+if [[ ! -d "$BACKUP_DEST" ]]; then
+    say "SKIP: backup drive not found at $BACKUP_DEST — nothing to do."
+    exit 0
+fi
+if [[ ! -w "$BACKUP_DEST" ]]; then
+    die "backup drive $BACKUP_DEST is not writable"
+fi
+command -v docker >/dev/null 2>&1 || die "docker CLI not found"
+docker info >/dev/null 2>&1 || die "docker daemon not reachable (is Colima running?)"
+[[ -d "$STACK_DIR" ]] || die "stack dir $STACK_DIR missing"
+[[ -f "$KEYS_FILE" ]] || die "unseal keys file $KEYS_FILE missing — Vault restore would be impossible; aborting backup"
+
+# lock (one backup at a time)
+LOCK_DIR="$DRIVE_SUB/.lock"
+mkdir -p "$DRIVE_SUB" 2>/dev/null || die "cannot create $DRIVE_SUB"
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    # stale lock from a crash > 2h ago? clear it
+    if [[ -d "$LOCK_DIR" ]] && (( $(date +%s) - $(stat -f %m "$LOCK_DIR") > 7200 )); then
+        say "WARN: clearing stale lock (older than 2h)"
+        rm -rf "$LOCK_DIR"
+        mkdir "$LOCK_DIR" 2>/dev/null || die "another backup is running"
+    else
+        die "another backup is running (lock: $LOCK_DIR)"
+    fi
+fi
+echo $$ > "$LOCK_DIR/pid"
+cleanup() {
+    # remove lock only if it's ours (stale-lock takeover may have cleared our marker)
+    if [[ -d "$LOCK_DIR" && -f "$LOCK_DIR/pid" && "$(cat "$LOCK_DIR/pid" 2>/dev/null)" == "$$" ]]; then
+        rm -rf "$LOCK_DIR"
+    fi
+    rm -rf "$STAGE_DIR"
+}
+trap cleanup EXIT
+
+TS="$(date '+%Y%m%d-%H%M%S')"
+RUN_DIR="$DRIVE_SUB/$TS"
+mkdir -p "$RUN_DIR/dumps"
+chmod 700 "$RUN_DIR"
+
+say "=== backup-gateway: run $TS starting (dest=$BACKUP_DEST, keep=$KEEP_RUNS) ==="
+STARTED=$(date +%s)
+
+# ------------------------------------------------- 1. docker volumes --------
+say "step 1/5: docker volumes -> volumes.tar.gz"
+VOLUMES=$(docker volume ls --format '{{.Name}}' | grep -E '^(gateway-stack|gateway_stack)_' || true)
+[[ -n "$VOLUMES" ]] || die "no gateway-stack docker volumes found — refusing to back up an empty set"
+VOL_COUNT=$(echo "$VOLUMES" | wc -l | tr -d ' ')
+say "  volumes ($VOL_COUNT): $(echo $VOLUMES | tr '\n' ' ')"
+
+# image for the tar container: prefer a local alpine, fall back to the
+# alpine-based upsnap-sqlite helper, else pull a small alpine
+TAR_IMG=""
+for cand in alpine:3.21 alpine:3.20 alpine upsnap-sqlite:latest; do
+    if docker image inspect "$cand" >/dev/null 2>&1; then TAR_IMG="$cand"; break; fi
+done
+[[ -n "$TAR_IMG" ]] || { say "  pulling alpine:3.21 for tar container..."; docker pull alpine:3.21; TAR_IMG="alpine:3.21"; }
+say "  tar image: $TAR_IMG"
+
+mkdir -p "$STAGE_DIR"
+MOUNTS=()
+for v in $VOLUMES; do MOUNTS+=(-v "$v:/v/$v:ro"); done
+# the Mac home is virtiofs-mounted at the SAME path inside the Colima VM, so
+# staging on the Mac is visible from the tar container (and local staging is
+# only ~250MB, deleted before exit)
+docker run --rm --init "${MOUNTS[@]}" -v "$STAGE_DIR:/host" \
+    "$TAR_IMG" sh -c "tar czf /host/volumes.tar.gz -C /v ." \
+    || { rm -rf "$STAGE_DIR/volumes.tar.gz"; die "volume tar failed"; }
+
+gzip -t "$STAGE_DIR/volumes.tar.gz" || die "volumes.tar.gz failed gzip integrity check"
+mv "$STAGE_DIR/volumes.tar.gz" "$RUN_DIR/volumes.tar.gz"
+chmod 600 "$RUN_DIR/volumes.tar.gz"
+VOL_SIZE=$(du -h "$RUN_DIR/volumes.tar.gz" | cut -f1)
+say "  volumes.tar.gz OK ($VOL_SIZE)"
+
+# --------------------------------------------------- 2. live DB dumps -------
+say "step 2/5: live database dumps"
+if docker ps --format '{{.Names}}' | grep -qx 'authentik_postgres'; then
+    docker exec -i authentik_postgres pg_dump -U authentik -d authentik 2>>"$LOG_FILE" \
+        | gzip > "$RUN_DIR/dumps/authentik.sql.gz"
+    gzip -t "$RUN_DIR/dumps/authentik.sql.gz"
+    say "  authentik.sql.gz OK ($(du -h "$RUN_DIR/dumps/authentik.sql.gz" | cut -f1))"
+else
+    say "  WARN: authentik_postgres not running — skipped authentik dump"
+fi
+
+if docker ps --format '{{.Names}}' | grep -qx 'gateway_npm_db'; then
+    NPM_ROOT_PW=$(awk -F= '/^NPM_DB_ROOT_PASSWORD=/ {print $2}' "$STACK_DIR/.env")
+    [[ -n "${NPM_ROOT_PW:-}" ]] || die "NPM_DB_ROOT_PASSWORD missing from $STACK_DIR/.env"
+    NPM_ROOT_PW="${NPM_ROOT_PW%\"}"; NPM_ROOT_PW="${NPM_ROOT_PW#\"}"
+    docker exec -i gateway_npm_db sh -c \
+        "mariadb-dump -uroot -p'$NPM_ROOT_PW' --all-databases --single-transaction --routines --triggers --skip-lock-tables" \
+        2>>"$LOG_FILE" | gzip > "$RUN_DIR/dumps/npm-mariadb.sql.gz"
+    gzip -t "$RUN_DIR/dumps/npm-mariadb.sql.gz"
+    say "  npm-mariadb.sql.gz OK ($(du -h "$RUN_DIR/dumps/npm-mariadb.sql.gz" | cut -f1))"
+else
+    say "  WARN: gateway_npm_db not running — skipped NPM dump"
+fi
+
+# ------------------------------------------------------ 3. vault snapshot ---
+say "step 3/5: vault operator snapshot"
+if docker ps --format '{{.Names}}' | grep -qx 'core_vault'; then
+    VAULT_ROOT=$(python3 -c "import json;print(json.load(open('$KEYS_FILE'))['root_token'])")
+    # VAULT_ADDR required: vault CLI inside the container defaults to https://127.0.0.1:8200
+    # (v2 CLI rejects -addr before the subcommand, so use the env var)
+    docker exec -e VAULT_ADDR=http://127.0.0.1:8200 -e VAULT_TOKEN="$VAULT_ROOT" core_vault \
+        vault operator raft snapshot save /tmp/gateway.snapshot \
+        2>>"$LOG_FILE" || die "vault snapshot save failed"
+    docker cp core_vault:/tmp/gateway.snapshot "$RUN_DIR/dumps/vault.snapshot" >/dev/null
+    docker exec core_vault rm -f /tmp/gateway.snapshot
+    [[ -s "$RUN_DIR/dumps/vault.snapshot" ]] || die "vault.snapshot is empty"
+    say "  vault.snapshot OK ($(du -h "$RUN_DIR/dumps/vault.snapshot" | cut -f1))"
+else
+    say "  WARN: core_vault not running — skipped vault snapshot"
+fi
+
+# ------------------------------------------------------ 4. macstate rsync ---
+say "step 4/5: mac-state rsync"
+# NOTE: openrsync (macOS) fails with "mkstempsock: Invalid argument" if the
+# destination's parent dir does not exist — mkdir every dest first. It has also
+# been observed to fail transiently; retry up to 3x per tree.
+rsync_a() {
+    local attempt=1
+    until rsync -a "$@"; do
+        (( attempt >= 3 )) && return 1
+        say "  rsync failed (attempt $attempt) — retrying in 3s: $*"
+        sleep 3; (( attempt++ ))
+    done
+}
+mkdir -p "$RUN_DIR/macstate/var-gateway-data" "$RUN_DIR/macstate/gateway-stack" \
+         "$RUN_DIR/macstate/mcp" "$RUN_DIR/macstate/repo"
+# *.sock excluded: code-server's IPC socket lives under gateway-stack/services/
+# and openrsync fails with "mkstempsock: Invalid argument" on live socket files
+# (sockets carry no restorable content).
+rsync_a --exclude '__pycache__' --exclude '.staging' --exclude '*.sock' \
+    /var/gateway-data/ "$RUN_DIR/macstate/var-gateway-data/"
+rsync_a --exclude '__pycache__' --exclude '.staging' --exclude '*.sock' \
+    "$STACK_DIR/" "$RUN_DIR/macstate/gateway-stack/"
+[[ -d "$MCP_DIR" ]] && rsync_a --exclude '*.sock' "$MCP_DIR/" "$RUN_DIR/macstate/mcp/"
+[[ -d "$REPO_DIR" ]] && rsync_a --exclude '*.sock' "$REPO_DIR/" "$RUN_DIR/macstate/repo/"
+mkdir -p "$RUN_DIR/macstate/colima"
+cp "$LABADMIN_HOME/.colima/_store/colima.json" "$RUN_DIR/macstate/colima/colima.json" 2>/dev/null \
+    || say "  WARN: colima.json not found (VM spec!)"
+cp "$LABADMIN_HOME/.colima/_templates/default.yaml" "$RUN_DIR/macstate/colima/default.yaml" 2>/dev/null || true
+say "  macstate OK ($(du -sh "$RUN_DIR/macstate" | cut -f1))"
+
+# ------------------------------------------------------ 5. manifest/retain --
+say "step 5/5: checksums, manifest, retention"
+( cd "$RUN_DIR" && shasum -a 256 volumes.tar.gz dumps/* 2>/dev/null | grep -v ': *$' > SHA256SUMS )
+( cd "$RUN_DIR" && shasum -a 256 -c SHA256SUMS >/dev/null ) || die "checksum verification failed"
+
+RUN_BYTES=$(du -sk "$RUN_DIR" | cut -f1)
+python3 - "$DRIVE_SUB" "$TS" "$RUN_BYTES" "$HOSTNAME_LBL" "$KEEP_RUNS" <<'PY'
+import json, os, shutil, sys
+root, ts, run_kb, host, keep = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], int(sys.argv[5])
+mf = os.path.join(root, "manifest.json")
+try:
+    m = json.load(open(mf))
+except Exception:
+    m = {"host": host, "keep": keep, "runs": []}
+m["host"] = host
+m["keep"] = keep
+m["last_ok"] = ts
+m.pop("last_error", None)
+runs = [r for r in m.get("runs", []) if r.get("ts") != ts]
+runs.append({"ts": ts, "kb": run_kb})
+runs.sort(key=lambda r: r["ts"])
+m["runs"] = runs[-(keep + 2):]
+json.dump(m, open(mf, "w"), indent=2)
+# retention: keep newest `keep` run dirs
+keep_ts = {r["ts"] for r in runs[-keep:]}
+for d in sorted(os.listdir(root)):
+    p = os.path.join(root, d)
+    if d[0].isdigit() and os.path.isdir(p) and d not in keep_ts:
+        shutil.rmtree(p)
+        print(f"  retention: removed old run {d}")
+PY
+
+ELAPSED=$(( $(date +%s) - STARTED ))
+say "=== backup-gateway: run $TS COMPLETE in ${ELAPSED}s (run dir: $RUN_DIR) ==="
+exit 0
