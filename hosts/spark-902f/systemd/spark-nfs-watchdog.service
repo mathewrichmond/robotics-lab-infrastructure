@@ -1,0 +1,13 @@
+# =============================================================================
+# spark-nfs-watchdog.service — run the Fermi NFS reachability check.
+# -----------------------------------------------------------------------------
+# Triggered by spark-nfs-watchdog.timer (every 30s). See spark-nfs-watchdog.sh
+# for the full write-up (2026-10-06 hard-mount D-state incident).
+# =============================================================================
+[Unit]
+Description=Spark Fermi NFS watchdog (lazy-unmount on sustained path loss)
+Documentation=file:///home/labadmin/robotics-lab-infrastructure/hosts/spark-902f/SETUP.md
+
+[Service]
+Type=oneshot
+ExecStart=/home/labadmin/robotics-lab-infrastructure/hosts/spark-902f/systemd/spark-nfs-watchdog.sh
