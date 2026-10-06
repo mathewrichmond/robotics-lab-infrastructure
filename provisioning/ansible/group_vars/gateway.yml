@@ -7,17 +7,29 @@
 # ============================================================================
 
 gateway_user: "labadmin"
-gateway_data_dir: "/var/gateway-data"
+# Canonical durable gateway-data location: on the Mac system volume, shared into the
+# Colima VM via virtiofs (colima mounts /Users/labadmin rw). The 20GB VM root disk is
+# ephemeral (wiped on colima delete / I/O corruption), so all persistent bind-mounted
+# state (Vault raft, NPM config/data/letsencrypt, authentik pg/redis, homebridge, the
+# unseal-key file) lives here on the Mac. The old /var/gateway-data (Mac + VM) is DEPRECATED.
+gateway_data_dir: "/Users/labadmin/gateway-data"
 gateway_stack_dir: "/Users/labadmin/gateway-stack"
 
 # --- Colima Resource Limits --------------------------------------------------
 # Shannon is hardware-complete at 32 GiB host RAM (upgraded from 8 GiB). The
 # gateway stack (~13 containers incl. authentik server+worker, postgres, redis,
 # prometheus) was repeatedly OOM-killing services when capped low; now that the
-# box has real headroom we give the VM ALL its cores and ~two-thirds of system
-# RAM so nothing in the stack gets starved under peak load while macOS stays responsive.
+# box has real headroom we give the VM 4 cores + 20 GiB so nothing gets starved
+# under peak load while macOS stays responsive (~12 GiB headroom).
 colima_cpus: 4   # all physical/logical cores of the i3-8100B Mac mini (hardware max — no more exists to allocate)
 colima_memory: 20  # Gigabytes allocated to the Colima VM (leaves ~12 GiB for headless macOS)
+# Full VM spec. `colima delete` wipes ~/.colima/default/colima.yaml and a bare `colima start`
+# regenerates it with 2CPU/2GiB defaults, so EVERY `colima start` (LaunchDaemon + ansible)
+# must pass the complete spec as flags. disk = 100GB docker DATA disk (the durable one);
+# root-disk = 20GB VM root fs (ephemeral). arch pinned so a flag-less start can't change it.
+colima_disk: 100
+colima_root_disk: 20
+colima_arch: x86_64
 
 # --- Docker Memory Constraints -----------------------------------------------
 prometheus_memory_limit: "512m"

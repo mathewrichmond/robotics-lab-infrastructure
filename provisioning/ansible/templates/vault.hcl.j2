@@ -1,8 +1,9 @@
 # Vault Configuration — Shannon Gateway Node (CANONICAL durable design)
 # Rendered by Ansible from templates/vault.hcl.j2 into {{gateway_stack_dir}}/vault-config/vault.hcl.
-# Single-node raft backend; /vault/file is a Mac bind mount (/var/gateway-data/vault) so data survives VM recreation.
+# Single-node raft backend; /vault/file is a Mac bind mount (~/gateway-data/vault) on the
+# durable Mac system volume, shared into the VM via virtiofs — so data survives VM recreation.
 # MUST stay in sync with the `vault` service block in hosts/shannon/docker-compose.yml:
-#   image hashicorp/vault:2.0.3, user "0" (root needed for sshfs writes), VAULT_SKIP_CHOWN entrypoint,
+#   image hashicorp/vault:2.0.3, user "0" (root + VAULT_SKIP_CHOWN), 8200:8200,
 #   ports 8200:8200, api http://127.0.0.1:8200 + cluster http://127.0.0.1:8201 as below.
 
 storage "raft" {
