@@ -8,7 +8,19 @@
 #   * sets ping_cmd where ICMP is unreliable (data NICs / .108) using a TCP probe:
 #       timeout 3 nc -z <ip> 22        (upsnap container has nc + ssh, no bash);
 #   * sets shutdown_cmd so power-off works from the dashboard via the mounted
-#     break-glass key (/keys/maint — see hosts/shannon/docker-compose.yml upsnap svc).
+#     break-glass key (/keys/maint — see hosts/shannon/docker-compose.yml upsnap svc);
+#   * sets wake_cmd so WoL works from the dashboard. The UPSNap container runs in
+#     Colima's NAT (shared-mode) VM (broadcast domain 192.168.5.0/24) and CANNOT
+#     broadcast onto the lab VLAN, so wake_cmd shells out to /Users/labadmin/bin/lab-wol
+#     on the Mac (shannon .15 — the always-up host that IS on 192.168.0.0/24) over the
+#     mounted break-glass key; lab-wol sends the 102-byte magic packet to 192.168.0.255.
+#     See docs/upssnap-power-monitoring.md "WoL path (2026-10-05)".
+#
+# Device row identity (ip/mac/name/description) is set ONCE out-of-band via direct
+# SQLite edits (2026-10-05 migration: /Users/labadmin/tmp-ops/upsnap-wol-migrate-20261005.sql);
+# this script only keeps ports/ping_cmd/shutdown_cmd/wake_cmd converged — it never
+# resets ip/mac/name. Do not add ip/mac writes here.
+#
 # Direct SQLite writes are used because this custom PocketBase build returns
 # intermittent 403/404 on API updates. Safe to re-run after adding services.
 # Usage: scripts/upsnap-register-stack.sh [--dry-run]
@@ -31,9 +43,9 @@ q()      { sql_exec "$*"; }
 gen_id() { echo "r$(openssl rand -hex 7)"; }   # matches PocketBase id format ('r' + randomblob(7))
 sq()     { printf "%s" "$1"; }          # pass-through; avoid embedding single-quoted strings in SQL values (bash 3.2 mangles \-escapes)
 
-# register_device <device_id> [ping_cmd|-] [shutdown_cmd|-] [Name:port ...]
+# register_device <device_id> [ping_cmd|-] [shutdown_cmd|-] [wake_cmd|-] [Name:port ...]
 register_device() {
-    local dev="$1" ping="${2}" down="${3}"; shift 3 || true
+    local dev="$1" ping="${2}" down="${3}" wake="${4}"; shift 4 || true
     [[ "$dev" == "-" ]] && return 0
     # --- remove previously-synced port rows (only if not shared with other devices)
     local old_ids pid others
@@ -43,46 +55,63 @@ register_device() {
         [[ "${others:-0}" == "0" ]] && SQL_LINES+=("DELETE FROM ports WHERE id='$pid';")
     done
     # --- insert planned ports + relink
-    local links=() line name num
+    local links=() name num
     for spec in "$@"; do
         name="${spec%%:*}"; num="${spec##*:}"
         local newid; newid=$(gen_id)
         SQL_LINES+=("INSERT INTO ports (id,name,number,status,created,updated) VALUES ('$newid','$(sq "$name")',$num,FALSE,strftime('%Y-%m-%dT%H:%M:%SZ','now'),strftime('%Y-%m-%dT%H:%M:%SZ','now'));")
         links+=("\"$newid\"")
     done
-    local ping_sql="''" down_sql="''"
+    local ping_sql="''" down_sql="''" wake_sql="''"
     [[ -n "${ping:-}" && "$ping" != "-" ]]  && ping_sql="'$(sq "$ping")'"
     [[ -n "${down:-}" && "$down" != "-" ]]  && down_sql="'$(sq "$down")'"
-    SQL_LINES+=("UPDATE devices SET ports='[$(IFS=,; echo "${links[*]:-}")]', ping_cmd=$ping_sql, shutdown_cmd=$down_sql, updated=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id='$dev';")
+    [[ -n "${wake:-}" && "$wake" != "-" ]]  && wake_sql="'$(sq "$wake")'"
+    SQL_LINES+=("UPDATE devices SET ports='[$(IFS=,; echo "${links[*]:-}")]', ping_cmd=$ping_sql, shutdown_cmd=$down_sql, wake_cmd=$wake_sql, updated=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id='$dev';")
 }
 
+# --- Break-glass + WoL plumbing ------------------------------------------------
+# shutdown_cmd and wake_cmd both run inside the UPSNap container via /bin/sh and
+# authenticate to targets with the mounted break-glass key (/keys/maint, ro).
 SSH_OPTS="-i /keys/maint -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+# WoL: the UPSNap container (Colima NAT VM, 192.168.5.0/24) cannot broadcast onto
+# the lab VLAN, so wake_cmd SSHes to the Mac (shannon .15, on 192.168.0.0/24) and
+# runs lab-wol there, which broadcasts the 102-byte magic packet to 192.168.0.255.
+WOL_MAC_HOST="labadmin@192.168.0.15"
+WOL_BIN="/Users/labadmin/bin/lab-wol"
+WOL_BCAST="192.168.0.255"
+wol_cmd() { echo "ssh $SSH_OPTS $WOL_MAC_HOST $WOL_BIN $1 $WOL_BCAST"; }
+
 SQL_LINES=("BEGIN TRANSACTION;")
 
-# ---- Shannon (.15) — gateway core stack (no remote power control: it IS the host) ----
-register_device "eu4w365cquk6d3a" - - \
-    Nginx-proxy-TLS:80 NPM-admin-ui:81 Vault:8200 Prometheus:9090 Portainer-CE:9000 Portainer-TLS:9443 Authentik:9002 LDAP-outpost:389 Homebridge-HAP:8510
+# ---- Shannon (.15) — gateway core + dev plane (no remote power control: it IS the host) ----
+register_device "eu4w365cquk6d3a" - - - \
+    Nginx-proxy-TLS:80 NPM-admin-ui:81 Vault:8200 Prometheus:9090 Portainer-CE:9000 Portainer-TLS:9443 Portainer-Edge:8000 Authentik:9002 LDAP-outpost:389 Homebridge-HAP:8510 code-server:8443 Dockge:5001 lab-mcp:9100
 
-# ---- Fermi (.148 control / .149 data uplink) ----
-register_device "0yajgox3vmkol1j" - "ssh $SSH_OPTS labadmin@192.168.0.148 sudo systemctl poweroff" \
-    SSH:22 PostgreSQL:5432 pgAdmin:8080 MariaDB-NPM-db:3306 MinIO-API:9000 MinIO-console:9001 MLflow:5000 FiftyOne:5151 Model-dispatcher:5050 Netdata:19999 ADM-portal:8000 NFS:2049
-register_device "y26yvsitfrbe87j" "timeout 3 nc -z 192.168.0.149 22" -
+# ---- Fermi (.148 control bond; the .149 data row was DELETED 2026-10-05 — no such NIC
+#      exists on the host and .149:22 is closed; control row now carries its own ping). ----
+register_device "0yajgox3vmkol1j" "timeout 3 nc -z 192.168.0.148 22" \
+    "ssh $SSH_OPTS labadmin@192.168.0.148 sudo systemctl poweroff" \
+    "$(wol_cmd 78:72:64:44:5c:91)" \
+    SSH:22 NFS:2049 PostgreSQL:5432 pgAdmin:8080 MariaDB-NPM-db:3306 MinIO-API:9000 MinIO-console:9001 MLflow:5000 Model-dispatcher:5050 FiftyOne:5151 Netdata:19999 ADM-portal:8000
 
-# ---- Spark (.163 control / .164 + .165 data uplinks) ----
+# ---- Spark (.163 control / .166 + .167 data uplinks; IPs corrected 2026-10-05, were .164/.165) ----
 register_device "p11wghbgr6yfbfu" - "ssh $SSH_OPTS labadmin@192.168.0.163 sudo systemctl poweroff" \
+    "$(wol_cmd 4c:bb:47:2a:90:2f)" \
     SSH:22 VLLM-http:8000 VLLM-metrics:9005 Triton-http:9000 Triton-grpc:9001 Triton-metrics:9002 OpenWebUI:3000 OpenHands:3001 Vector-syslog:514 Netdata:19999
-register_device "2uow6y91ocf3qn2" "timeout 3 nc -z 192.168.0.164 22" -
-register_device "aev80greddj78vg" "timeout 3 nc -z 192.168.0.165 22" -
+register_device "2uow6y91ocf3qn2" "timeout 3 nc -z 192.168.0.166 22" - -
+register_device "aev80greddj78vg" "timeout 3 nc -z 192.168.0.167 22" - -
 
-# ---- Oppy (.17 control / .156 data uplink) — Ubuntu inference node (re-imaged from
-#      Windows 2026-10-01). NOTE: the stored UPSNap device rows for oppy still hold the
-#      Windows-era .108 address; if the device ROW IP itself must change, update it in
-#      the UPSNap UI/API first — this script updates ports/ping/shutdown on the EXISTING
-#      rows (ids below) only. The .156 data NIC is DOWN (Mellanox switches overheating;
-#      replacement fan pending) so its ping check will read down until then. ----
-register_device "ngmbu1mhbpzijqu" "timeout 3 nc -z 192.168.0.17 22" "ssh $SSH_OPTS labadmin@192.168.0.17 sudo systemctl poweroff" \
-    SSH:22 VLLM-http:8000 VLLM-metrics:9005 LiteLLM-router:4000 Netdata:19999
-register_device "n255m479kbt6j0t" "timeout 3 nc -z 192.168.0.156 22" -
+# ---- Oppy (.17 control / .52 10gbe / .156 100gbe uplinks) — Ubuntu inference node.
+#      Re-imaged Windows→Ubuntu 2026-10-01. The Windows-era .108 row was DELETED 2026-10-05
+#      and replaced by row r9f8025a19c7237 (.17, control NIC enp1s0). The .52 Mellanox
+#      uplink row rceefb6c1b42c0e was ADDED 2026-10-05. .156 is a Mellanox 100GbE now
+#      (row n255m479kbt6j0t, MAC corrected to c4:62:37:03:02:27 2026-10-05). ----
+register_device "r9f8025a19c7237" "timeout 3 nc -z 192.168.0.17 22" \
+    "ssh $SSH_OPTS labadmin@192.168.0.17 sudo systemctl poweroff" \
+    "$(wol_cmd 04:7b:cb:a9:3b:30)" \
+    SSH:22 VLLM-http:8000 VLLM-metrics:9005 VLLM-A2000:8001 LiteLLM-router:4000 Netdata:19999
+register_device "rceefb6c1b42c0e" "timeout 3 nc -z 192.168.0.52 22" - -
+register_device "n255m479kbt6j0t" "timeout 3 nc -z 192.168.0.156 22" - -
 
 SQL_LINES+=("COMMIT;")
 
@@ -95,5 +124,5 @@ printf '%s\n' "${SQL_LINES[@]}" > "$TMP/plan.sql"
 docker run --rm -v "$DB_VOL":/d -v "$TMP":/s alpine sh -c "for i in 1 2 3 4 5; do if command -v sqlite3 >/dev/null 2>&1; then break; fi; apk add --no-cache sqlite >/dev/null 2>&1 || sleep 2; done; if ! command -v sqlite3 >/dev/null 2>&1; then exit 9; fi; sqlite3 /d/data.db '.read /s/plan.sql'"
 rm -rf "$TMP"
 echo "--- Applied. Read-back verification: ---"
-sql_exec "SELECT d.name || ' | ports=' || length(d.ports) || 'B | ping=[' || coalesce(d.ping_cmd,'') || '] | down=[' || coalesce(d.shutdown_cmd,'') || ']' FROM devices d WHERE d.id IN ('eu4w365cquk6d3a','0yajgox3vmkol1j','y26yvsitfrbe87j','p11wghbgr6yfbfu','2uow6y91ocf3qn2','aev80greddj78vg','ngmbu1mhbpzijqu','n255m479kbt6j0t')"
+sql_exec "SELECT d.name || ' | ports=' || length(d.ports) || 'B | ping=[' || coalesce(d.ping_cmd,'') || '] | down=[' || coalesce(d.shutdown_cmd,'') || '] | wake=[' || coalesce(d.wake_cmd,'') || ']' FROM devices d WHERE d.id IN ('eu4w365cquk6d3a','0yajgox3vmkol1j','p11wghbgr6yfbfu','2uow6y91ocf3qn2','aev80greddj78vg','r9f8025a19c7237','rceefb6c1b42c0e','n255m479kbt6j0t')"
 sql_exec "SELECT name, number FROM ports ORDER BY number" | head -60
