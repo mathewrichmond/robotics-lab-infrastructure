@@ -8,8 +8,19 @@
 #      Contents: Read on the repo; an existing healthy source needs no token).
 #   2. One Edge endpoint per requested node (delegates to portainer-edge-setup.sh).
 #   3. One GitOps workflow per requested node:
-#        artifact = hosts/<hostdir>/docker-compose.yml @ main in source lab-infra
+#        artifact = hosts/<hostdir>/docker-compose.yml @ refs/heads/main in source lab-infra
 #        target   = the node's edge endpoint
+#
+# MECHANISM (Portainer CE 2.45, verified 2026-10-06): the GitOps workflows API
+# (GET /api/gitops/workflows*) is READ-ONLY — there is no workflow-create route.
+# A workflow IS a git-backed compose stack, created with
+#   POST /api/stacks/create/standalone/repository?endpointId=<N>
+#   { Name, RepositoryURL, RepositoryReferenceName: "refs/heads/main",
+#     ComposeFile, AdditionalFiles: [], AutoUpdate: {"Interval": "60s"},
+#     SourceID: <lab-infra source id> }
+# The stack name becomes the workflow name (must equal the compose top-level
+# `name:` field — D5). SourceID reuses the source's stored token credentials,
+# so no repo auth lives in the workflow. AutoUpdate drives the 60 s redeploy.
 #
 # ⚠ CUTOVER CONTRACT (docs/gitops-central-ops-plan.md §6): creating the workflow
 # ARMS auto-deploy (60 s source sync). Before a node's workflow is created, that
@@ -151,10 +162,13 @@ login
 
 # --- Step 1: source ----------------------------------------------------------------
 SOURCE_JSON=$(api GET "/api/gitops/sources")
+# NOTE: pipe SOURCE_JSON into python — a bare $(python3 -c '...load(sys.stdin)') with no
+# piped input blocks forever waiting on the terminal. (The 2026-10-06 gitops bring-up
+# hung here for 3+ minutes before the bug was spotted.)
 SOURCE_ID=$(python3 -c 'import sys,json
 srcs = json.load(sys.stdin)
 s = next((x for x in srcs if x["name"] == "lab-infra"), None)
-print(s["id"] if s else "")')
+print(s["id"] if s else "")' <<<"$SOURCE_JSON")
 if [[ -z "$SOURCE_ID" ]]; then
     : "${GITOPS_GITHUB_TOKEN:?create the lab-infra source needs GITOPS_GITHUB_TOKEN (fine-grained PAT, Contents:Read on the lab repo)}"
     log "Creating GitOps source lab-infra ..."
@@ -173,7 +187,7 @@ PY
     SOURCE_ID=$(python3 -c 'import sys,json
 srcs = json.load(sys.stdin)
 s = next((x for x in srcs if x["name"] == "lab-infra"), None)
-print(s["id"] if s else "")')
+print(s["id"] if s else "")' <<<"$SOURCE_JSON")
     [[ -n "$SOURCE_ID" ]] || die "source creation failed"
     log "Created source lab-infra (id=$SOURCE_ID)."
 else
@@ -201,7 +215,9 @@ e = next((x for x in eps if x["Name"] == "'"$EP"'"), None)
 print(e["Id"] if e else "")')
     [[ -n "$EP_ID" ]] || { log "FAILED: endpoint '$EP' not found after provisioning"; FAIL=1; continue; }
 
-    # Workflow (idempotent by name)
+    # Workflow (idempotent by name). Portainer 2.45: the GitOps workflows API is
+    # READ-ONLY; a workflow is created by deploying a git-backed compose stack
+    # (see header "MECHANISM"). Existence is checked via the read-only API.
     WF_EXISTS=$(api GET "/api/gitops/workflows" | python3 -c 'import sys,json
 ws = json.load(sys.stdin)
 w = next((x for x in ws if x["name"] == "'"$WF"'"), None)
@@ -209,20 +225,23 @@ print(w["id"] if w else "")')
     if [[ -n "$WF_EXISTS" ]]; then
         log "Workflow $WF already present (id=$WF_EXISTS) — leaving as-is."
     else
-        log "Creating workflow $WF (artifact $PATH_IN_REPO @ main -> endpointId $EP_ID) ..."
-        if ! api POST "/api/gitops/workflows" "$(python3 - <<PY
+        log "Creating workflow $WF (artifact $PATH_IN_REPO @ refs/heads/main -> endpointId $EP_ID) ..."
+        if ! api POST "/api/stacks/create/standalone/repository?endpointId=$EP_ID" "$(python3 - <<PY
 import json
-print(json.dumps({"name": "$WF",
-  "artifacts": [{"type": "stack", "name": "$WF", "platform": "dockerStandalone",
-                 "target": {"endpointId": $EP_ID},
-                 "files": [{"sourceId": $SOURCE_ID, "path": "$PATH_IN_REPO", "ref": "main"}]}]}))
+print(json.dumps({"Name": "$WF",
+  "RepositoryURL": "https://github.com/mathewrichmond/robotics-lab-infrastructure",
+  "RepositoryReferenceName": "refs/heads/main",
+  "ComposeFile": "$PATH_IN_REPO",
+  "AdditionalFiles": [],
+  "AutoUpdate": {"Interval": "60s"},
+  "SourceID": $SOURCE_ID}))
 PY
 )" >/dev/null; then
-            log "FAILED: workflow creation for $WF — see error above (field validation errors are printed verbatim; adjust payload and re-run)."
+            log "FAILED: workflow creation for $WF — see error above (common causes: source $SOURCE_ID unhealthy, endpoint $EP_ID missing, duplicate stack name, or the node's env files not seeded yet: deploys fail fast with 'env file not found')."
             FAIL=1
             continue
         fi
-        log "Created workflow $WF."
+        log "Created workflow $WF (verify via '$0 --status')."
     fi
 
     case "$NODE" in
@@ -242,16 +261,26 @@ PY
     echo
     echo "=============================================================================="
     echo " CUTOVER CHECKLIST for $NODE (docs/gitops-central-ops-plan.md §6):"
-    echo "   1. In the node's repo clone, set in hosts/$NODE/.env (next to the agent compose):"
+    echo "   1. In the node's agent compose dir, set:"
     echo "        PORTAINER_EDGE_AGENT_ID=$EP"
     echo "        PORTAINER_EDGE_KEY=$EDGE_KEY"
     echo "   2. On the node: docker compose -f agent-compose.yml up -d   (refresh agent)"
-    echo "   3. Verify the endpoint shows connected (portainer_endpoints MCP tool / UI)"
-    echo "   4. On the node: ./scripts/gitops-env-seed.sh   (seed /var/lab/gitops/<host>.env)"
+    echo "      (fermi: with sudo; oppy: the agent also lives at ~/oppy-agent when"
+    echo "       the repo clone is stale/uncredentialed)"
+    echo "   3. Verify the endpoint shows connected ('$0 --status' / Portainer UI)"
+    echo "   4. Seed the canonical env file IDENTICALLY to BOTH locations:"
+    echo "        node:    /var/lab/gitops/<hostdir>.env   (gitops-env-seed.sh)"
+    echo "        gateway: /Users/labadmin/gateway-stack/gitops/<hostdir>.env"
+    echo "      Portainer runs the node's compose INSIDE ITS OWN CONTAINER, so D3"
+    echo "      env_file host paths resolve against the GATEWAY filesystem (the"
+    echo "      portainer container bind-mounts gateway-stack/gitops as /var/lab/gitops:ro)."
     echo "   5. On the node: docker compose version   (must be >= 2.24)"
     echo "   6. On the node: docker compose -p <OLD-PROJECT> down   (stop the pre-GitOps project)"
-    echo "   7. Within ~60s the $WF workflow deploys the stack. Verify via the"
-    echo "      gitops_workflows MCP tool / Portainer UI / docker ps on the node."
+    echo "   7. Within ~60s the $WF workflow deploys the stack. Verify via"
+    echo "      '$0 --status' (all three layers healthy) + docker ps on the node."
+    echo "      NOTE: the first deploys may need a forced redeploy"
+    echo "      (PUT /api/stacks/<id>/git/redeploy?endpointId=<EP_ID>) if a name"
+    echo "      conflict or env-file gap blocks the auto cycle."
     echo "$FERMI_NOTES"
     echo "=============================================================================="
 done

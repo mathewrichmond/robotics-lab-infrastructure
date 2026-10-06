@@ -49,6 +49,19 @@ ADMIN_USER="admin"
 ADMIN_PASS="${PORTAINER_ADMIN_PASSWORD:-}"
 NODES=()
 
+# If no explicit PORTAINER_ADMIN_PASSWORD was provided, fall back to the
+# gateway's ~/gateway-stack/.env (PORTAINER_USERNAME / PORTAINER_PASSWORD) —
+# the same mapping gitops-setup.sh performs when it delegates here. (The
+# .env keys are unquoted in this lab's file; tr -d '"' is defensive.)
+GATEWAY_ENV="${GATEWAY_ENV:-$HOME/gateway-stack/.env}"
+if [[ -z "$ADMIN_PASS" && -f "$GATEWAY_ENV" ]]; then
+    ADMIN_PASS="$(grep -E '^PORTAINER_PASSWORD=' "$GATEWAY_ENV" 2>/dev/null | cut -d= -f2- | tr -d '"' | head -1 || true)"
+    _pt_user="$(grep -E '^PORTAINER_USERNAME=' "$GATEWAY_ENV" 2>/dev/null | cut -d= -f2- | tr -d '"' | head -1 || true)"
+    if [[ -n "$_pt_user" ]]; then
+        ADMIN_USER="$_pt_user"
+    fi
+fi
+
 log() { echo "[portainer-edge-setup] $*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 
