@@ -42,33 +42,59 @@ for entry in "${MOUNTS[@]}"; do
 done
 
 # --- Add /etc/fstab entries (idempotent) -------------------------------------
-FSTAB_OPTS="rw,vers=4,rsize=1048576,wsize=1048576,noatime,timeo=6,retrans=2,_netdev,nosuid,nodev,noexec"
+# Per-mount option sets (mirror the live fstab on spark-902f as of 2026-10-06):
+#   - x-systemd.automount + noauto + idle-timeout: the mount is armed by autofs
+#     and unmounts after 5 min idle; spark-stack.service force-mounts at boot.
+#   - /mnt/datasets carries `soft`: it is the LIVE-WRITE path (vector telemetry,
+#     OpenHands I/O). 2026-10-06 12:25 incident: a brief Fermi-path glitch + the
+#     default HARD mount option blocked every writer in D state until a power
+#     cycle. soft + timeo=6 + retrans=2 makes those I/O calls FAIL after ~1.2s
+#     (telemetry loses a few seconds of data in an outage — far better than a
+#     dead box). /mnt/nas/model_weights stays hard: spark only reads it during
+#     boot-time weight load, so a hard stall there cannot wedge the box.
+MODEL_MGR_OPTS="rw,vers=4,rsize=1048576,wsize=1048576,noatime,timeo=6,retrans=2,_netdev,noauto,x-systemd.automount,x-systemd.idle-timeout=300,x-systemd.device-timeout=15s,nosuid,nodev,noexec"
+DATASET_MGR_OPTS="rw,soft,vers=4,rsize=1048576,wsize=1048576,noatime,timeo=6,retrans=2,_netdev,noauto,x-systemd.automount,x-systemd.idle-timeout=300,x-systemd.device-timeout=15s,nosuid,nodev,noexec"
 
 for entry in "${MOUNTS[@]}"; do
     export_path="${entry%%|*}"
     mp="${entry##*|}"
-    line="$NFS_SERVER:$export_path $mp nfs $FSTAB_OPTS 0 0"
+    case "$export_path" in
+        */model-mgr)  opts="$MODEL_MGR_OPTS" ;;
+        */dataset-mgr) opts="$DATASET_MGR_OPTS" ;;
+        *) opts="$MODEL_MGR_OPTS" ;;
+    esac
+    line="$NFS_SERVER:$export_path $mp nfs $opts 0 0"
     if ! grep -qF "$NFS_SERVER:$export_path " /etc/fstab; then
         echo "$line" >> /etc/fstab
         echo "Added fstab entry: $mp"
     else
-        echo "fstab entry already exists for $mp, skipping."
+        echo "fstab entry already exists for $mp, skipping (note: pre-existing lines are not option-upgraded — run hosts/spark-902f/apply-mem-fixes.sh to converge)."
     fi
 done
 
 # --- Pin Fermi's IPs to the data uplinks (immediate + persistent) --------------
+# 2026-10-06: the script WAITS up to 60s for the uplinks' DHCP source IPs before
+# pinning (at boot the lease is often not up yet — the old version failed with
+# "Invalid prefsrc address" and NFS silently ran over the slow fallback uplink
+# for the whole boot). Every pin is non-fatal and the script always exits 0;
+# spark-fermi-nfs-route.timer re-runs it every 5 min so the pins self-heal as
+# soon as the uplinks hold (or re-acquire) leases. Source of truth: the repo
+# copy at hosts/spark-902f/systemd/spark-fermi-nfs-route.sh.
 ROUTE_SCRIPT="/usr/local/sbin/spark-fermi-nfs-route.sh"
-cat > "$ROUTE_SCRIPT" <<'EOF'
+if [ -f "$SCRIPT_DIR/../hosts/spark-902f/systemd/spark-fermi-nfs-route.sh" ]; then
+    install -m 0755 "$SCRIPT_DIR/../hosts/spark-902f/systemd/spark-fermi-nfs-route.sh" "$ROUTE_SCRIPT"
+else
+    cat > "$ROUTE_SCRIPT" <<'EOF'
 #!/bin/sh
-# .148 = confirmed NFS endpoint -> data uplink A (.164 / enp1s0f1np1, 10 Gbps)
+# .148 = confirmed NFS endpoint -> uplink A (.164 / enp1s0f1np1)
 ip route replace 192.168.0.148/32 dev enp1s0f1np1 src 192.168.0.164 || true
-# .149 = second Fermi IP (showmount timed out earlier; pin to the other uplink so
-#       any traffic that does reach it also avoids the slow mgmt NIC). Safe no-op
-#       if unreachable — just means those packets take this link instead of enP7s7.
+# .149 = second Fermi IP -> uplink B (.165 / enP2p1s0f1np1)
 ip route replace 192.168.0.149/32 dev enP2p1s0f1np1 src 192.168.0.165 || true
+exit 0
 EOF
-chmod 0755 "$ROUTE_SCRIPT"
-"$ROUTE_SCRIPT"
+    chmod 0755 "$ROUTE_SCRIPT"
+fi
+"$ROUTE_SCRIPT" &   # the wait-loop can block up to 60s; run it async, verify after
 
 UNIT_FILE="/etc/systemd/system/spark-fermi-nfs-route.service"
 cat > "$UNIT_FILE" <<'EOF'
@@ -85,8 +111,17 @@ RemainAfterExit=yes
 [Install]
 WantedBy=multi-user.target
 EOF
+
+# 5-minute re-pin timer: re-runs the route script periodically so pins are (re)
+# applied the moment the 100G uplinks hold DHCP leases (2026-10-06: both were
+# leaseless and NFS ran over the 10G fallback uplink).
+TIMER_FILE="/etc/systemd/system/spark-fermi-nfs-route.timer"
+if [ -f "$SCRIPT_DIR/../hosts/spark-902f/systemd/spark-fermi-nfs-route.timer" ]; then
+    install -m 0644 "$SCRIPT_DIR/../hosts/spark-902f/systemd/spark-fermi-nfs-route.timer" "$TIMER_FILE"
+fi
 systemctl daemon-reload
 systemctl enable --now spark-fermi-nfs-route.service
+[ -f "$TIMER_FILE" ] && systemctl enable --now spark-fermi-nfs-route.timer
 
 # --- Mount now ----------------------------------------------------------------
 mount -a 2>/dev/null || true
