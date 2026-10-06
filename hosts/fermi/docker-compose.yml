@@ -190,10 +190,19 @@ services:
     # string — hence mc ran with no real arguments and just printed --help/usage text.
     # Keeping the whole script inside ONE quoted list item guarantees Compose passes it
     # through verbatim without further tokenization (list items are never re-split).
-    # D3: $MINIO_ROOT_PASSWORD is shell-expanded at CONTAINER runtime from the
+    # D3: the password is shell-expanded at CONTAINER runtime from the
     # env_file below (compose interpolation CANNOT read env_file, so a parse-time
     # ${MINIO_ROOT_PASSWORD} here would break the git-only deploy).
-    entrypoint: ["/bin/sh", "-c", "mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-labadmin} $MINIO_ROOT_PASSWORD; mc mb --ignore-existing local/datasets; mc mb --ignore-existing local/models; mc mb --ignore-existing local/telemetry-mcap; exit 0"]
+    # Two traps, both observed 2026-10-06:
+    #   1. `$$MINIO_ROOT_PASSWORD` — compose would otherwise INTERPOLATE the
+    #      single-$ form to the empty string (the var is NOT in compose's env),
+    #      leaving mc with no secret -> anonymous access -> "Access Denied".
+    #   2. The expansion MUST stay shell-QUOTED: the password contains
+    #      shell-special characters and an unquoted $MINIO_ROOT_PASSWORD is
+    #      word-split / mangled by sh, again sending mc the wrong secret.
+    # ${MINIO_ROOT_USER:-labadmin} stays a plain compose interpolation (the
+    # username is not a secret; the default IS the production value).
+    entrypoint: ["/bin/sh", "-c", "mc alias set local http://minio:9000 \"${MINIO_ROOT_USER:-labadmin}\" \"$$MINIO_ROOT_PASSWORD\"; mc mb --ignore-existing local/datasets; mc mb --ignore-existing local/models; mc mb --ignore-existing local/telemetry-mcap; exit 0"]
     env_file:
       - /var/lab/gitops/fermi.env
     networks:
