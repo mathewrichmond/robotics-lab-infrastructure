@@ -61,6 +61,13 @@ StartLimitBurst=20
 ExecStartPre=-/usr/bin/systemctl start mnt-nas-model_weights.mount mnt-datasets.mount
 # Fail fast (before touching ANY container) if a pinned image isn't local.
 ExecStartPre=/home/labadmin/robotics-lab-infrastructure/hosts/spark-902f/boot-check-images.sh
+# 2026-10-05: release containers the docker daemon auto-started at boot (restart
+# policies fire BEFORE this unit) so their pinned names are free. Without this, the
+# `up -d --force-recreate` raced the auto-started containers and failed with
+# "container name ... already in use by container ...", crash-looping the unit to
+# its StartLimitBurst and leaving the stack half-dead. `stop` is a no-op on a cold
+# boot where the daemon hasn't started anything yet.
+ExecStartPre=/usr/bin/docker compose stop
 
 [Service]
 Type=oneshot
@@ -70,11 +77,11 @@ Restart=on-failure
 RestartSec=30s
 WorkingDirectory=/home/labadmin/robotics-lab-infrastructure/hosts/spark-902f
 Environment=HOME=/home/labadmin
-# --force-recreate: required so the NFS bind-capture race (failure mode 1) is
-# always healed after the ExecStartPre mounts, even for containers the daemon
-# already auto-started. At boot the stack is cold anyway (vLLM must reload
-# weights regardless), so the extra recreate is free.
-ExecStart=/usr/bin/docker compose up -d --force-recreate
+# The ExecStartPre `docker compose stop` has just stopped the auto-started
+# containers, so plain `up -d` creates them fresh with the NFS mounts active.
+# That both heals the stale NFS bind-capture race (failure mode 1) AND avoids the
+# name-conflict that `--force-recreate` hit against still-running containers.
+ExecStart=/usr/bin/docker compose up -d
 ExecStop=/usr/bin/docker compose stop
 
 [Install]
