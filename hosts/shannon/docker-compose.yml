@@ -131,6 +131,31 @@ services:
     networks:
       - lab_network
 
+  # --- IMAGE REGISTRY (LAN) ---
+  # Private lab registry for host-local (pre-built) images. WHY: Portainer's
+  # GitOps auto-update path ALWAYS runs `compose pull` first (2.45 hard-codes
+  # forcePullImage=true for the redeploy-when-changed flow; there is no
+  # skip-pull flag), so EVERY image referenced by a GitOps stack must be
+  # pullable from a registry the target node's docker daemon can reach.
+  # Fermi's pre-built images (fermi-mlflow, fermi-model-dispatcher — the
+  # compose intentionally has no `build:` keys) and the quay.io-delisted
+  # minio image are pushed here under the `lab` namespace and referenced as
+  # 192.168.0.15:5000/lab/<name> in the host composes. HTTP (no TLS): this
+  # is a LAN-trusted private network; each consuming node's daemon needs
+  # `insecure-registries: ["192.168.0.15:5000"]` in /etc/docker/daemon.json.
+  # Storage: Mac-side virtiofs bind (durable across VM recreation — named
+  # volumes live on the ephemeral colima VM root disk, same reason as vault).
+  registry:
+    image: registry:2
+    container_name: lab_registry
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    volumes:
+      - /Users/labadmin/gateway-data/registry:/var/lib/registry
+    networks:
+      - lab_network
+
   # --- IDENTITY BACKBONE (AUTHENTIK ENGINE) ---
   authentik_postgres:
     image: postgres:16-alpine
