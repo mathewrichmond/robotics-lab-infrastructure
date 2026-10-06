@@ -18,8 +18,12 @@
 #     staged compose file, and Asustor's BuildKit cannot even list workers).
 #     The operator builds fermi-mlflow / fermi-model-dispatcher ON THE HOST
 #     (docker build from services/<svc>/Dockerfile, or let the cutover script
-#     do it) BEFORE the first GitOps deploy; rebuild after any Dockerfile
-#     change, before the next GitOps deploy (registry is a later phase).
+#     do it) BEFORE the first GitOps deploy, then pushes them — and the minio
+#     image — to the lab registry (192.168.0.15:5000 on the gateway) so the
+#     GitOps `compose pull` can serve every ref: all four non-Docker-Hub
+#     images are referenced as 192.168.0.15:5000/lab/* (node daemons carry
+#     insecure-registries: ["192.168.0.15:5000"]). Rebuild + re-push after any
+#     Dockerfile change, before the next GitOps deploy.
 #   - The Portainer edge agent lives in agent-compose.yml (D4), NOT here.
 # =============================================================================
 name: fermi-stack
@@ -102,8 +106,13 @@ services:
   # ML DATASET & OBJECT STORAGE (Pinned to Volume 1 / 84TB HDD Pool)
   # =========================================================================
   minio:
-    # quay.io mirror — MinIO's own Docker Hub repos were delisted after their pivot to AIStore.
-    image: quay.io/minio/minio:latest
+    # Served from the lab registry (gateway 192.168.0.15:5000): MinIO's own
+    # Docker Hub repos were delisted after their pivot to AIStore, and the
+    # quay.io mirror now refuses pulls ("unauthorized: access to the requested
+    # resource is not authorized" — observed 2026-10-06 from fermi's daemon).
+    # Pinned copy in 192.168.0.15:5000/lab/minio (node daemons carry
+    # insecure-registries for it; HTTP registry on the trusted LAN).
+    image: 192.168.0.15:5000/lab/minio:latest
     container_name: nas_minio
     restart: unless-stopped
     networks:
@@ -131,9 +140,11 @@ services:
   # Automatically provisions default S3 buckets on container startup so downstream services
   # (MLflow, model-dispatcher) can reference them without manual mc commands.
   minio-init:
-    # Reuses the quay.io MinIO server image, which bundles the `mc` client at /usr/bin/mc.
-    # (minio/mc has its own repository nowhere reachable anymore after the AIStore pivot.)
-    image: quay.io/minio/minio:latest
+    # Reuses the lab-registry MinIO server image, which bundles the `mc` client
+    # at /usr/bin/mc. (minio/mc has its own repository nowhere reachable anymore
+    # after the AIStore pivot, and the quay.io mirror stopped serving it too —
+    # the image is pinned to the lab registry, same as the minio service above.)
+    image: 192.168.0.15:5000/lab/minio:latest
     # NOTE: The entire mc script must be a SINGLE argv element passed to `sh -c`.
     # Previously this was split across multiple args (`entrypoint: ["/bin/sh","-c"]` + a
     # folded-scalar `command:`), so Compose word-split it and sh only saw "mc" as its command
@@ -162,9 +173,10 @@ services:
     # fail (missing context; Asustor's BuildKit also cannot list workers).
     # The operator builds the image ON THE HOST from services/mlflow/Dockerfile
     # (thin derived image adding psycopg2-binary + boto3) BEFORE the first
-    # GitOps deploy — see the cutover script / SETUP.md — and rebuilds after
-    # any Dockerfile change (registry support is a later phase).
-    image: fermi-mlflow        # Local-only tag; never pulled from a remote registry.
+    # GitOps deploy — see the cutover script / SETUP.md — then tags + pushes it
+    # to the lab registry (192.168.0.15:5000/lab/fermi-mlflow) so the GitOps
+    # `compose pull` can serve it; rebuild + re-push after any Dockerfile change.
+    image: 192.168.0.15:5000/lab/fermi-mlflow:latest
     container_name: nas_mlflow
     restart: unless-stopped
     networks:
@@ -207,11 +219,12 @@ services:
     # GitOps stages only the compose file, so a `build:` here would make
     # `compose up` invoke BuildKit against a context that does not exist on the
     # deploy path). The operator builds on the host from services/dispatcher/
-    # (Dockerfile + pyproject.toml) before the first GitOps deploy.
+    # (Dockerfile + pyproject.toml) before the first GitOps deploy, then pushes
+    # it to the lab registry so the GitOps `compose pull` can serve it.
     # Stable project-INDEPENDENT image tag: a project-auto-named tag
     # (<project>_model-dispatcher) would rename itself when the project name
     # changes and break the next GitOps deploy.
-    image: fermi-model-dispatcher
+    image: 192.168.0.15:5000/lab/fermi-model-dispatcher:latest
     container_name: nas_model_dispatcher
     restart: unless-stopped
     networks:
