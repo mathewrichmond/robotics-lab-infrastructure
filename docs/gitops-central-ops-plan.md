@@ -42,7 +42,7 @@ internet exposure of anything beyond NPM TLS-fronted services.
 | Web UIs | NPM fronts `*.robotics-lab.org`: `code` (code-server `:8443`, password), `docker` (Dockge `:5001`), `authentik`, `portainer`, `vault`, … Spark: OpenWebUI `:3000` (local auth), OpenHands `:3001`, netdata `:19999`, vLLM `:8000` (no auth). Fermi: pgAdmin `:8080`, MinIO console `:9001`, MLflow. **No SSO anywhere yet.** | `docs/proxy-mapping.md`, composes |
 | Agent tooling | OpenHands 0.59 + OpenWebUI v0.11.4 already on **spark** (not shannon), talking to vLLM (qwen3.8, 256k). code-server on shannon (admin IDE, Cline/Roo/Continue pre-seeded). MCP/skills not yet pre-loaded into OpenHands/OpenWebUI. | `hosts/spark-902f/docker-compose.yml` |
 | Monitoring | Prometheus `:9090` (scrapes netdata on fermi/spark, self). No Grafana. UPSNap for power (28 devices; `wake_cmd` still unconfigured). | live |
-| Access keys | Laptop holds the canonical `labadmin-maintenance` keypair; **shannon's copy of the maintenance key does NOT authenticate to spark** (stale/divergent keypair). `known_hosts` on shannon lacked spark (fixed 2026-10-02 via accept-new). | recon |
+| Access keys | Laptop holds the canonical `labadmin-maintenance` keypair; **shannon's copy of the maintenance key does NOT authenticate to spark** (stale/divergent keypair). `known_hosts` on shannon lacked spark (fixed 2026-10-02 via accept-new). **RESOLVED 2026-10-05:** shannon's current pubkey installed into spark + oppy `authorized_keys` (`scripts/install-maintenance-key.sh`); all four lab aliases on shannon now authenticate key-only (fermi uses its ADM keypair). | recon |
 
 ### Gaps this plan closes
 
