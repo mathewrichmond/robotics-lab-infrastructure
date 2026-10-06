@@ -44,6 +44,14 @@
 #     the extra_hosts + ipam pins can be dropped (they are harmless if kept).
 #     Pinned map: db=.3 npm_db=.4 minio=.5 netdata=.6 pgadmin=.7
 #     mlflow=.8 model-dispatcher=.2 minio-init=.10
+#   - VERIFIED 2026-10-06 (post-cutover): all 8 services up and stable;
+#     mlflow serves on :5000 (gunicorn workers booted, S3 artifact path
+#     verified via boto3 against the minio buckets), minio-init creates the
+#     three buckets, pgadmin stable (root), dispatcher healthy.
+#     Known host-level deviations on this Asustor box: embedded DNS broken
+#     (mitigated above) and ADM firewall blocks LAN inbound to published
+#     ports (host loopback/bridge access works; LAN clients need an ADM
+#     firewall rule per service).
 # =============================================================================
 name: fermi-stack
 
