@@ -48,7 +48,22 @@ VLLM_KV_CACHE_DTYPE=fp8
 VLLM_LINEAR_BACKEND=triton
 ```
 
-These values are defined in [hosts/oppy/.env](.env) and are the ones that were verified to work on this host.
+These values are defined in [hosts/oppy/.env](.env) **and** as git-safe defaults in [docker-compose.yml](docker-compose.yml) — for a GitOps deploy the compose defaults ARE the production values (see below), so change both together.
+
+## Deployment: Portainer GitOps (current, 2026-10-06)
+
+The workload stack is deployed from `main` by the **`oppy-stack` GitOps workflow** (Portainer CE on shannon, 60 s poll). The local `docker compose` commands in this guide manage the SAME project because `docker-compose.yml` pins `name: oppy-stack`.
+
+Hard rules for this file (violating any of them takes vLLM down on the next 60 s sync):
+
+- **No relative binds.** The workflow stages ONLY `hosts/oppy/docker-compose.yml`; a `./…` bind resolves against a nonexistent file, the deploy tears down the running project, then fails to create the new containers. Use `${LAB_REPO_DIR:-/home/labadmin/src/robotics-lab-infrastructure}/hosts/oppy/…` absolute paths (same as spark-902f). This exact mistake caused the 2026-10-06 incident (vLLM down from 09:50 until the binds were fixed).
+- **No variables without a git-safe default** — no `.env` travels with a GitOps deploy (D3). Every `${VAR}` must carry a `:-default` where the default IS the production value.
+- **The Portainer edge agent is NOT in this stack** (D4). It lives in [agent-compose.yml](agent-compose.yml) as the separate `oppy-agent` project (container `oppy-portainer-edge-agent`). The live copy on the host is at `/home/labadmin/oppy-agent/`; deploy it with `docker compose -f agent-compose.yml up -d` from that directory.
+- **Pinned `container_name`s are the collision point** — only one project may manage `oppy_vllm`/`oppy_netdata`.
+
+### Verifying the workflow
+
+From any host with lab MCP access: `gitops_workflows(name="oppy-stack")` should show source/artifact/target all healthy. If vLLM disappears right after a commit to `main`, the new artifact is what broke the deploy — fix-forward on `main` (next sync redeploys), do not patch the host's containers by hand.
 
 ## Why the original config OOMed
 
@@ -105,9 +120,11 @@ sudo mount -a
 
 ```bash
 cd /home/labadmin/src/robotics-lab-infrastructure/hosts/oppy
-docker compose up -d --remove-orphans
+docker compose up -d --force-recreate     # project: oppy-stack (name pinned in the compose file)
 curl -fsS http://localhost:8000/v1/models
 ```
+
+> For production config changes, prefer editing the git-safe defaults in `docker-compose.yml` and pushing to `main` — the GitOps workflow then deploys it to this host within ~1 minute. A local-only `up -d` will be reverted on the next workflow sync if the artifact differs.
 
 ### Optional future router
 
@@ -136,10 +153,13 @@ Until then, leave the profile off. Do not treat the A2000 as a live part of the 
 | `modelopt` loader errors | Ensure the path is the local NVFP4 checkpoint, not the NFS FP8 model |
 | 100 GbE missing from host config | Check the live interface: `ip -brief addr show` and confirm `192.168.0.156` is on `enp65s0f1np1` |
 | `docker` permission errors | Add `labadmin` to the `docker` group and re-login |
+| vLLM disappears minutes after a commit to `main` | The GitOps deploy of the new artifact failed (2026-10-06 pattern: network+volume created, zero containers, old project torn down). Audit the commit for the three compose rules above (relative binds, missing git-safe defaults, agent in the workload). Fix-forward on `main`; the next 60 s sync redeploys. |
+| Edge agent not registered in Portainer | It is the `oppy-agent` project (agent-compose.yml + `.env` in `/home/labadmin/oppy-agent/` on the host) — `docker compose -f agent-compose.yml up -d` there. It must never be added back into `docker-compose.yml` (D4). |
 
 ## Related files
 
-- [hosts/oppy/docker-compose.yml](docker-compose.yml)
+- [hosts/oppy/docker-compose.yml](docker-compose.yml) — GitOps workload artifact (project `oppy-stack`)
+- [hosts/oppy/agent-compose.yml](agent-compose.yml) — Portainer edge agent (project `oppy-agent`, D4)
 - [hosts/oppy/.env](.env)
 - [hosts/oppy/.env.template](.env.template)
 - [hosts/oppy/vllm-entrypoint.sh](vllm-entrypoint.sh)
