@@ -1,0 +1,14 @@
+# =============================================================================
+# spark-mem-guard.timer — run the memory-guard check every 60s.
+# =============================================================================
+[Unit]
+Description=Run the spark-mem-guard GB10 pre-freeze memory check every 60s
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=60s
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
