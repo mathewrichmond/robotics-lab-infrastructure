@@ -11,6 +11,12 @@ The lab deploys from `main` automatically: Portainer CE on shannon runs a **GitO
 Merged code deploys within ~1 minute with no SSH and no webhook plumbing.
 Design + cutover contract: [docs/gitops-central-ops-plan.md](../../docs/gitops-central-ops-plan.md).
 
+**Live state (2026-10-06):** workflows `spark-stack` (endpoint 4) and `oppy-stack`
+(endpoint 6) are LIVE and healthy; `fermi-stack` (endpoint 5) not yet armed —
+fermi's cutover awaits operator sudo steps (see plan §5 Phase 2). Canaries +
+workflow ids: `gitops-selftest`=8, `spark-stack`=10, `oppy-stack`=11 (ids
+change if Portainer data is wiped — re-list via `gitops_workflows()`).
+
 ## Tools (all read-only, on the lab MCP endpoint)
 
 | Tool | What it answers |
@@ -35,10 +41,17 @@ Design + cutover contract: [docs/gitops-central-ops-plan.md](../../docs/gitops-c
 ## Deployment facts (why things look the way they do)
 
 - **Project naming:** each workload compose has a top-level `name:` (e.g. `spark-stack`). Local/ansible deploys and Portainer deploys must manage the SAME project because `container_name`s are pinned — a second project would collide on container names.
-- **Env model (D3):** no `.env` travels with a GitOps deploy. Every `${VAR}` in a workload compose carries a git-safe default (`${VAR:-...}`); the production value IS the default. True secrets (e.g. spark's `MINIO_ROOT_PASSWORD`) come from a per-service `env_file:` at the canonical host path `/var/lab/gitops/<hostname>.env` (seeded by `scripts/gitops-env-seed.sh`, Vault-rendered in Phase 4). A missing env file fails compose up fast — that's a deploy error you'll see via container logs.
+- **Env model (D3):** no `.env` travels with a GitOps deploy. Every `${VAR}` in a workload compose carries a git-safe default (`${VAR:-...}`); the production value IS the default. True secrets (e.g. spark's `MINIO_ROOT_PASSWORD`) come from a per-service `env_file:` at the canonical host path `/var/lab/gitops/<hostdir>.env` (seeded by `scripts/gitops-env-seed.sh`, Vault-rendered in Phase 4). A missing env file fails compose up fast — that's a deploy error you'll see in the workflow's `target` error text. **Resolution happens on the GATEWAY:** Portainer runs the node's compose inside its own container, so the env file must exist BOTH on the node (`/var/lab/gitops/<hostdir>.env`) AND in the portainer container — the gateway keeps byte-identical copies at `/Users/labadmin/gateway-stack/gitops/<hostdir>.env`, bind-mounted into the `portainer` container as `/var/lab/gitops:ro` (`hosts/shannon/docker-compose.yml`). If you add a host or rotate a secret, update BOTH copies.
+- **No relative binds in node composes.** GitOps staging places only the compose file, so `./file` bind sources resolve against nonexistent paths: each 60 s sync then tears down the running project and fails to recreate it (2026-10-06 oppy incident: vLLM down for hours). Node composes use absolute `${LAB_REPO_DIR:-<host clone>}/hosts/<hostdir>/...` sources instead.
+- **Boot-unit consistency.** Each node's boot systemd unit force-recreates its stack from the local clone. Keep that clone's compose in step with git so the boot unit converges the SAME pinned project GitOps owns — a stale clone starting a different project name-conflicts the GitOps deploy after every reboot (oppy clone synced 2026-10-06; spark host file already equals git; fermi clone pending).
 - **The edge agent is never in a workload stack** (D4). It lives in `agent-compose.yml`, managed by Ansible (`roles/mgmt-stack`). If the agent is down, the endpoint shows disconnected and the workflow's `target` layer degrades.
 - **Canary:** workflow `gitops-selftest` → alpine container on shannon's local endpoint. It's the always-on end-to-end probe (git → portainer → deploy). If the real workflows are healthy but the canary is not, suspect Portainer itself.
 - **Gateway (shannon) stack is NOT a GitOps workflow** (Colima/Mac path quirks) — it stays on the ansible-driven path (`manage.sh converge`). Don't expect a `shannon-stack` workflow to exist (yet).
+
+## Creating / operating workflows (operator, on shannon)
+
+- **The GitOps workflows API is READ-ONLY in Portainer CE 2.45** (`GET /api/gitops/workflows*` only — POST/PUT → 405). A workflow IS a git-backed compose stack, created with `POST /api/stacks/create/standalone/repository?endpointId=<N>` using `composeStackFromGitRepositoryPayload`: `{Name, RepositoryURL, RepositoryReferenceName: "refs/heads/main", ComposeFile, AdditionalFiles: [], AutoUpdate: {"Interval": "60s"}, SourceID}`. `Name` becomes the workflow name (must equal the compose `name:` field); `SourceID` reuses source `lab-infra`'s stored credentials (no repo auth in the payload). `scripts/gitops-setup.sh <node>` does all of this idempotently and is the canonical path.
+- **Un-stick a stuck target:** `PUT /api/stacks/<id>/git/redeploy?endpointId=<N>` (stack id from the workflow's `artifacts[].target`/stacks list). The 60 s auto-update only re-deploys when the tracked ref hash ADVANCES — a failed target with an unchanged ref stays failed until a new commit lands or a forced redeploy runs.
 
 ## Cutover / rollback contract (operator actions — agents should NOT run these)
 
