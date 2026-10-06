@@ -13,9 +13,13 @@
 #   - Secrets that must reach INTERPOLATED strings (mlflow backend URI, minio-init
 #     mc alias) are consumed at CONTAINER runtime (env var), never parse time:
 #     PGPASSWORD (libpq fallback) and shell-expanded $MINIO_ROOT_PASSWORD.
-#   - `build:` contexts are operator-managed: the images fermi-mlflow /
-#     fermi-model-dispatcher must already exist on the host (rebuild after any
-#     Dockerfile change before the next GitOps deploy; registry is a later phase).
+#   - Pre-built images: the compose intentionally carries NO `build:` keys —
+#     GitOps deploys CANNOT build (the build context does not travel with the
+#     staged compose file, and Asustor's BuildKit cannot even list workers).
+#     The operator builds fermi-mlflow / fermi-model-dispatcher ON THE HOST
+#     (docker build from services/<svc>/Dockerfile, or let the cutover script
+#     do it) BEFORE the first GitOps deploy; rebuild after any Dockerfile
+#     change, before the next GitOps deploy (registry is a later phase).
 #   - The Portainer edge agent lives in agent-compose.yml (D4), NOT here.
 # =============================================================================
 name: fermi-stack
@@ -152,12 +156,15 @@ services:
   # OPTIONAL: MLFLOW MODEL & ARTIFACT REGISTRY
   # =========================================================================
   mlflow:
-    build: ./services/mlflow   # Thin derived image adding psycopg2-binary + boto3 (see Dockerfile for why)
+    # PRE-BUILT image — NO `build:` key on purpose (2026-10-06): GitOps stages
+    # ONLY this compose file, so a `build: ./services/mlflow` context cannot be
+    # resolved on the deploy path, and `compose up` would invoke BuildKit and
+    # fail (missing context; Asustor's BuildKit also cannot list workers).
+    # The operator builds the image ON THE HOST from services/mlflow/Dockerfile
+    # (thin derived image adding psycopg2-binary + boto3) BEFORE the first
+    # GitOps deploy — see the cutover script / SETUP.md — and rebuilds after
+    # any Dockerfile change (registry support is a later phase).
     image: fermi-mlflow        # Local-only tag; never pulled from a remote registry.
-                                # GitOps deploys CANNOT build (no build context travels with the
-                                # file) — the image must already exist on the host; rebuild after
-                                # any Dockerfile change, before the next GitOps deploy (registry
-                                # support is a later phase).
     container_name: nas_mlflow
     restart: unless-stopped
     networks:
@@ -196,11 +203,14 @@ services:
   # Listens to MLflow model promotion webhooks and hot-reloads Triton/Ollama serving engines.
   # See hosts/fermi/services/dispatcher/dispatcher_service.py for implementation details.
   model-dispatcher:
-    build: ./services/dispatcher          # Builds locally from Dockerfile + pyproject.toml
-    # Stable project-INDEPENDENT image tag: GitOps deploys cannot build (no build
-    # context), so fermi-model-dispatcher must already exist on the host. A
-    # project-auto-named tag (<project>_model-dispatcher) would rename itself when
-    # the project name changes and break the next GitOps deploy.
+    # PRE-BUILT image — NO `build:` key on purpose (same reason as mlflow:
+    # GitOps stages only the compose file, so a `build:` here would make
+    # `compose up` invoke BuildKit against a context that does not exist on the
+    # deploy path). The operator builds on the host from services/dispatcher/
+    # (Dockerfile + pyproject.toml) before the first GitOps deploy.
+    # Stable project-INDEPENDENT image tag: a project-auto-named tag
+    # (<project>_model-dispatcher) would rename itself when the project name
+    # changes and break the next GitOps deploy.
     image: fermi-model-dispatcher
     container_name: nas_model_dispatcher
     restart: unless-stopped
