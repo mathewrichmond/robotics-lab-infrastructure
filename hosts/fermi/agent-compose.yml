@@ -32,6 +32,13 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - /var/lib/docker/volumes:/var/lib/docker/volumes
       - /var/infra-data/portainer/edge-agent:/data
+      # The agent's compose resolver runs INSIDE this container, so D3 env_file
+      # paths (absolute host paths, /var/lab/gitops/fermi.env) must be visible
+      # here: bind the host's GitOps env dir read-only. (If the host dir
+      # doesn't exist yet, the docker daemon creates it root-owned at start —
+      # the cutover's sudo step pre-creates it and seeds fermi.env; nothing is
+      # ever written through this mount.)
+      - /var/lab/gitops:/var/lab/gitops:ro
     networks:
       - lab_network
     extra_hosts:
