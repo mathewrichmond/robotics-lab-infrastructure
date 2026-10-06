@@ -111,20 +111,24 @@ services:
         reservations:
           devices:
             - driver: nvidia
-              device_ids: ["${VLLM_GPU_ID:-1}"]
+              device_ids: ["${VLLM_GPU_ID:-0}"]   # default 0 = the RTX 5090 (only GPU since the A2000 was removed 2026-10-04)
               capabilities: [gpu]
     environment:
-      - CUDA_VISIBLE_DEVICES=${VLLM_GPU_ID:-1}
+      - CUDA_VISIBLE_DEVICES=${VLLM_GPU_ID:-0}
       - HF_HOME=/hf-cache                       # tokenizer/config cache (in-container); weights come from the NFS mount
       - TOKENIZERS_PARALLELISM=false
       - VLLM_LOGGING_LEVEL=${VLLM_LOGGING_LEVEL:-INFO}
-      - VLLM_WEIGHTS_PATH=${VLLM_WEIGHTS_PATH:-/models/weights}   # Fermi's /volume1/model-mgr export has a top-level weights/ dir; the entrypoint scans HERE, not /models directly
+      # Local NVFP4 dir FIRST (verified 2026-10-05: the only root that can serve the
+      # full 262144 context on 32 GiB), NFS FP8 dir second as fallback.
+      - VLLM_WEIGHTS_PATH=${VLLM_WEIGHTS_PATH:-/models-local:/models/weights}
       - VLLM_MODEL_NAME=${VLLM_MODEL_NAME:-qwen3.8}
       - VLLM_EXTRA_MODELS=${VLLM_EXTRA_MODELS:-}
       - VLLM_SERVED_NAMES=${VLLM_SERVED_NAMES:-${VLLM_SERVED_MODEL_NAME:-qwen3.8}}
       # These MUST be injected via `environment:` (compose only passes listed
       # vars into the container); the entrypoint reads them with fallbacks.
-      - VLLM_MAX_MODEL_LEN=${VLLM_MAX_MODEL_LEN:-32768}
+      # 262144 = the verified NVFP4 production value (2026-10-05): full 256K window
+      # fits on the 5090 with this checkpoint set (see .env context-length note).
+      - VLLM_MAX_MODEL_LEN=${VLLM_MAX_MODEL_LEN:-262144}
       # CRITICAL for the hybrid attn+SSM Qwen3.8 family: the linear-attention
       # (mamba) state buffer is ~0.05 GiB PER concurrent sequence. At the
       # default max_num_seqs=256 that reserves ~12 GiB and OOMs a 32 GB card at
@@ -134,9 +138,13 @@ services:
       # NVFP4 5090 checkpoint needs the modelopt loader path. Empty = vLLM
       # auto-detect (spark's FP8 path). See .env for the 2026-10-05 rationale.
       - VLLM_QUANTIZATION=${VLLM_QUANTIZATION:-modelopt}
-      - VLLM_GPU_MEMORY_UTILIZATION=${VLLM_GPU_MEMORY_UTILIZATION:-0.85}
+      # 0.96 = verified production value: GNOME holds ~0.97 GiB VRAM, 0.97 fails the
+      # startup check, 0.96 passes with ~0.3 GiB margin (see .env 2026-10-05 note).
+      - VLLM_GPU_MEMORY_UTILIZATION=${VLLM_GPU_MEMORY_UTILIZATION:-0.96}
       - VLLM_CPU_OFFLOAD_GB=${VLLM_CPU_OFFLOAD_GB:-}    # shed weights to RAM when they don't fit in 32 GiB alongside the KV cache (see SETUP.md sizing)
-      - VLLM_KV_CACHE_DTYPE=${VLLM_KV_CACHE_DTYPE:-auto}   # fp8 halves KV size — the 5090 FP8-weights config needs it (community consensus: negligible quality loss <150K)
+      # fp8 = verified production value: halves per-token KV cost on 5090-class VRAM
+      # (negligible quality loss <150K context); required headroom for the 256K window.
+      - VLLM_KV_CACHE_DTYPE=${VLLM_KV_CACHE_DTYPE:-fp8}
       # CUTLASS W8A8-FP8 block-scaled GEMM crash was observed on sm_120 (GB10)
       # with spark's aarch64 build. The 5090 is ALSO sm_120, so ship the known
       # workaround (triton linear backend) by default to avoid a first-boot
