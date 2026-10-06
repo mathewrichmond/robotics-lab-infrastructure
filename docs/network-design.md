@@ -50,7 +50,7 @@ Spark (NVIDIA DGX Spark) operates a **multi-uplink** configuration to separate c
 
 The `lab_network_10g` Docker bridge network (defined in [`hosts/spark-902f/docker-compose.yml`](../hosts/spark-902f/docker-compose.yml)) is bound to the `.165` data interface, ensuring all container-to-NFS traffic traverses the 10GbE link rather than competing with control-plane operations. DNS subdomains `datasets.spark.lab` and `spark-10g.robotics-lab.org` both resolve to `192.168.0.165`.
 
-Oppy (second vLLM inference node) follows the same control/data split: 2.5GbE control plane at `.17`, and a **100GbE Mellanox** data uplink at `.156` aimed at high-bandwidth oppy↔spark transfer — that link is currently **down** (Mellanox switches overheating, replacement fan pending) and is not required for request-level routing, which rides the control path (see [`hosts/oppy/SETUP.md`](../hosts/oppy/SETUP.md) "100 GbE data path (pending)").
+Oppy (second vLLM inference node) follows the same control/data split: 2.5GbE control plane at `.17`, and a **100GbE Mellanox** data uplink at `.156` aimed at high-bandwidth oppy↔spark transfer. The link is verified **up** on the host and is not required for request-level routing, which rides the control path (see [`hosts/oppy/SETUP.md`](../hosts/oppy/SETUP.md) "Host reality").
 
 The WiFi NIC (`.221`) is **disabled** — it previously provided redundant management connectivity but has been decommissioned in favor of the dedicated wired SFP+ link.
 

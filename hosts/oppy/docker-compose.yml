@@ -9,27 +9,32 @@
 # GPU TOPOLOGY (discrete VRAM — fundamentally different from spark's 121 GiB
 # GB10 unified pool; re-run `nvidia-smi -L` to confirm indices after any PCIe
 # re-seat):
-#   index 0: NVIDIA RTX A2000 12GB   sm_86  (Ampere)   -> optional small-model GPU
-#   index 1: NVIDIA GeForce RTX 5090 32GB sm_120 (Blackwell) -> PRIMARY vLLM GPU
+#   index 0: NVIDIA GeForce RTX 5090 32GB sm_120 (Blackwell) -> PRIMARY vLLM GPU
+#   (RTX A2000 12GB was physically removed 2026-10-04 — the "a2000" profile is
+#    dead until a GPU is re-installed; 5090 moved from index 1 to index 0.)
 #
-# NETWORK (2026-10-01 state):
+# NETWORK (2026-10-04 state):
 #   Control plane: 192.168.0.17 (enp1s0, 2.5 GbE) — SSH, Portainer Edge, vLLM API.
-#     NOTE: the bringup plan's earlier .108/.156 assignments are STALE after the
-#     Ubuntu re-image; .17 is the live control IP (verified via `ip -brief addr`).
-#   Data plane (100 GbE Mellanox ConnectX, target .156): IN PLACE but DOWN — the
-#     two Mellanox leaf switches are crashing from overheating; a replacement
-#     fan is ordered and not yet installed. The 100 GbE link between oppy and
-#     spark is therefore NOT usable for inference traffic yet. Request-level
-#     routing (LiteLLM) needs only the 2.5 GbE control path (requests are
-#     small), so the down 100 GbE link does NOT block bringing vLLM up. The 100
-#     GbE path becomes important only for high-bandwidth inter-node data/weight
-#     transfer later — see SETUP.md "100 GbE data path (pending)".
+#     Also up: enp65s0f0np0 (Mellanox port 0, 10 GbE) holds DHCP 192.168.0.52 on
+#     the control LAN and is currently the preferred default route (metric 100).
+#   Data plane (100 GbE Mellanox ConnectX): UP at 100 Gb/s (leaf-switch fan
+#     installed 2026-10-04), static 192.168.0.156/24 on enp65s0f1np1
+#     (never-default, route-metric 300 — no general routing changes). Fermi's
+#     NFS egress stays pinned to .17 via enp1s0 (Fermi's export ACL whitelists
+#     .17 but not .52/.156). The 100 GbE path is for high-bandwidth inter-node
+#     data/weight transfer; request-level routing still uses the control path.
 # =============================================================================
 
 services:
   # ===========================================================================
-  # VLLM — PRIMARY LLM INFERENCE (RTX 5090, 32 GB, GPU index 1)
+  # VLLM — PRIMARY LLM INFERENCE (RTX 5090, 32 GB, GPU index 0)
   # ---------------------------------------------------------------------------
+  # 2026-10-05: the A2000 was removed, so the 5090 is the ONLY GPU and sits at
+  # index 0 (was index 1 alongside the A2000 — the old "index 1" comments are
+  # stale). The 256K target now runs on this node via the local NVFP4
+  # checkpoint (see the volume block below + SETUP.md "vLLM sizing"); the old
+  # "256K almost certainly does NOT fit on 32 GB" guidance applied only to the
+  # FP8 weight set, which still does not fit.
   # Same service shape as spark-902f's `vllm` (OpenAI API on :8000, metrics on
   # host :9005), but sized for a DISCRETE 32 GB GPU instead of spark's 121 GiB
   # GB10 unified pool. Two consequences of that:
@@ -41,6 +46,13 @@ services:
   #     32 GB that almost certainly does NOT fit for this model class, so this
   #     node ships a conservative default and documents how to push it up.
   #     See the VLLM_MAX_MODEL_LEN comment in .env.template before "fixing" it.
+  #     ⚠ OUTDATED (2026-10-05): that was true only for the FP8 weights (28.75
+  #     GiB — they OOM at 256K no matter what). The local NVFP4 checkpoint
+  #     (17.9 GB, gittensor-model-hub/Qwen3.8-27B-NVFP4-RTX5090) DOES hold the
+  #     full native 262144 on 32 GB; .env now targets it. Two hard requirements
+  #     for that config: VLLM_MAX_NUM_SEQS=16 (hybrid-model mamba state is
+  #     ~0.05 GiB/sequence — the default 256 reserves ~12 GiB and OOMs) and
+  #     VLLM_GPU_MEMORY_UTILIZATION=0.97 (0.90 only holds ~205K).
   #
   # IMAGE PIN (x86_64, verified 2026-10-01 via registry config blob — no pull):
   #   vllm/vllm-openai:v0.29.0 -> arch=linux/amd64, CUDA_VERSION=13.0.2,
@@ -66,13 +78,24 @@ services:
         source: ${VLLM_WEIGHTS_DIR:-/mnt/nas/model_weights}
         target: /models
         read_only: true
+      # LOCAL NVMe weights root (2026-10-05). The NVFP4 5090 checkpoint that
+      # fits the full 256K context lives here, NOT on the NAS: 17.9 GB on
+      # local disk loads in seconds (vs ~2.5 min over the 2.5 GbE NFS) and is
+      # independent of Fermi's dispatcher. The entrypoint scans
+      # VLLM_WEIGHTS_PATH as a colon-separated root list, first match wins —
+      # so the local NVFP4 dir is preferred over the NFS FP8 dir for "qwen3.8".
+      # Download + verify (CRC32) via SETUP.md "NVFP4 5090 checkpoint".
+      - type: bind
+        source: ${VLLM_WEIGHTS_LOCAL_DIR:-/opt/oppy-models/weights}
+        target: /models-local
+        read_only: true
       # Multi-model entrypoint (identical to spark's): resolves VLLM_MODEL_NAME
       # (+ optional VLLM_EXTRA_MODELS) to local weight dirs and serves them in
       # ONE engine process with a shared KV pool + continuous batching.
       - ./vllm-entrypoint.sh:/usr/local/bin/vllm-entrypoint.sh:ro
-    # Pin to the RTX 5090 (32 GB) only. Confirmed by nvidia-smi on 2026-10-01:
-    # index 0 = A2000 12GB, index 1 = RTX 5090 32GB. If a PCIe re-seat swaps the
-    # order, re-run `nvidia-smi -L` and update VLLM_GPU_ID / the A2000 service.
+    # Pin to the RTX 5090 (32 GB) only. It is the ONLY GPU now (A2000 removed
+    # 2026-10-04) at index 0; VLLM_GPU_ID=0 in .env. If a second card is ever
+    # re-installed, re-run `nvidia-smi -L` and update VLLM_GPU_ID accordingly.
     deploy:
       resources:
         reservations:
@@ -92,7 +115,18 @@ services:
       # These MUST be injected via `environment:` (compose only passes listed
       # vars into the container); the entrypoint reads them with fallbacks.
       - VLLM_MAX_MODEL_LEN=${VLLM_MAX_MODEL_LEN:-32768}
+      # CRITICAL for the hybrid attn+SSM Qwen3.8 family: the linear-attention
+      # (mamba) state buffer is ~0.05 GiB PER concurrent sequence. At the
+      # default max_num_seqs=256 that reserves ~12 GiB and OOMs a 32 GB card at
+      # startup (oppy crash-looped 77 times on 2026-10-04 before this was found).
+      # 16 is the published 5090 NVFP4 value; raise only after re-checking headroom.
+      - VLLM_MAX_NUM_SEQS=${VLLM_MAX_NUM_SEQS:-16}
+      # NVFP4 5090 checkpoint needs the modelopt loader path. Empty = vLLM
+      # auto-detect (spark's FP8 path). See .env for the 2026-10-05 rationale.
+      - VLLM_QUANTIZATION=${VLLM_QUANTIZATION:-modelopt}
       - VLLM_GPU_MEMORY_UTILIZATION=${VLLM_GPU_MEMORY_UTILIZATION:-0.85}
+      - VLLM_CPU_OFFLOAD_GB=${VLLM_CPU_OFFLOAD_GB:-}    # shed weights to RAM when they don't fit in 32 GiB alongside the KV cache (see SETUP.md sizing)
+      - VLLM_KV_CACHE_DTYPE=${VLLM_KV_CACHE_DTYPE:-auto}   # fp8 halves KV size — the 5090 FP8-weights config needs it (community consensus: negligible quality loss <150K)
       # CUTLASS W8A8-FP8 block-scaled GEMM crash was observed on sm_120 (GB10)
       # with spark's aarch64 build. The 5090 is ALSO sm_120, so ship the known
       # workaround (triton linear backend) by default to avoid a first-boot
@@ -134,15 +168,22 @@ services:
         target: /models
         read_only: true
       - ./vllm-entrypoint.sh:/usr/local/bin/vllm-entrypoint.sh:ro
+    # ⚠ A2000 was PHYSICALLY REMOVED 2026-10-04. The old default (:-0) now
+    # points at the RTX 5090, so the default is EMPTY: with VLLM_A2000_GPU_ID
+    # unset, `--profile a2000` fails at up-time (invalid device ID) instead of
+    # silently stealing the primary GPU. (A :? guard does NOT work here —
+    # compose interpolates disabled services too, which would break the
+    # default-profile `docker compose config` the boot guard relies on.)
+    # Reinstall a GPU, set VLLM_A2000_GPU_ID in .env, and this works again.
     deploy:
       resources:
         reservations:
           devices:
             - driver: nvidia
-              device_ids: ["${VLLM_A2000_GPU_ID:-0}"]
+              device_ids: ["${VLLM_A2000_GPU_ID:-}"]
               capabilities: [gpu]
     environment:
-      - CUDA_VISIBLE_DEVICES=${VLLM_A2000_GPU_ID:-0}
+      - CUDA_VISIBLE_DEVICES=${VLLM_A2000_GPU_ID:-}
       - HF_HOME=/hf-cache
       - TOKENIZERS_PARALLELISM=false
       - VLLM_LOGGING_LEVEL=${VLLM_LOGGING_LEVEL:-INFO}
@@ -172,9 +213,9 @@ services:
   # OFF by default (compose profile "router"). This is the stated end-state
   # entry point: clients send OpenAI requests to the router, which fans out to
   # spark-902f:8000 (GB10, 121 GiB, big-context primary) and oppy:8000 (5090,
-  # 32 GB) with load balancing / failover. Both endpoints must be reachable on
-  # the control-plane LAN (the 100 GbE oppy<->spark link is DOWN for now — not
-  # needed for request routing, see header).
+  # 32 GB) with load balancing / failover. Both endpoints are reachable on the
+  # control-plane LAN; the 100 GbE oppy<->spark link is currently up and is not
+  # required for request routing.
   #
   # Placement note: it lives on oppy here for bring-up convenience (self-contained
   # + direct future 100 GbE path to spark). For production resiliency the router
