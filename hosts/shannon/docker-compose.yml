@@ -236,7 +236,7 @@ services:
           pids: 4096
     volumes:
       - upsnap_data:/app/pb_data  # Named volume — bind mount to /var/gateway-data was desynced on Colima SSHFS (host dir stayed empty, data only visible inside VM); reconciled to single canonical store 2026-09-13
-      - upsnap_keys:/keys:ro   # Break-glass SSH key (/keys/maint) for remote poweroff of Spark/Fermi. Seed the named volume once with `docker run --rm -v gateway-stack_upsnap_keys:/k -v ~/.ssh/labadmin-maintenance:/src:ro alpine sh -c 'cp /src/maint /k/maint && chmod 600 /k/maint'`
+      - upsnap_keys:/keys:ro   # Break-glass SSH key (/keys/maint) for remote poweroff of Spark/Fermi. Reseed the named volume after swapping the key with `docker run --rm -v gateway-stack_upsnap_keys:/k -v ~/.ssh/labadmin-maintenance:/local:ro alpine sh -c 'cp /local /k/maint && chmod 600 /k/maint'` (file mount = the key file itself; verified 2026-10-05)
     environment:
       - TZ=America/Los_Angeles
 
