@@ -1,6 +1,6 @@
 # Central GitOps & Identity Architecture — Plan
 
-**Status:** Phase 1 in progress (repo-side done 2026-10-02; live cutover pending)
+**Status:** Phase 1 LIVE (spark cutover 2026-10-06), Phase 2 mostly live (oppy 2026-10-06; fermi cutover pending user-sudo step), all other phases pending
 **Scope:** Replace per-host SSH + manual `git pull && docker compose up` with a
 centrally managed lab: GitOps deploys from `main` via Portainer, centralized
 authentication (authentik), centralized secrets (Vault), a user onboarding
@@ -213,20 +213,55 @@ Done (repo):
   `lab-services-mcp` tool table) for tracking/debugging.
 - This document + updated README section.
 
-Pending (live, needs operator — see §6 runbook):
-- Endpoint recreation + agent key refresh + cutover on spark.
-- GitHub token for the Portainer source already exists (source `lab-infra` healthy).
+Live cutover DONE (2026-10-06, see §6.1 log):
+- Endpoints recreated (`spark-edge-node-01` Id=4; `fermi-edge-node-01` Id=5;
+  `oppy-edge-node-01` Id=6 — the 2026-09-16 data wipe had lost all edge state).
+- spark agent refreshed; cutover ran (old project `spark-902f` stopped, new
+  project `spark-stack` owns all 6 containers; vLLM 200 with qwen3.8).
+- `gitops_workflows` shows `healthy/healthy/healthy` for `gitops-selftest`,
+  `spark-stack`, `oppy-stack`; canary unaffected.
 
-Verification: `gitops_workflows` MCP tool shows `healthy/healthy/healthy` for
-`spark-stack`; `docker ps` on spark shows project `spark-stack`; vLLM `/v1/models`
-200; OpenWebUI + OpenHands reachable; canary `gitops-selftest` still up on shannon.
+Key findings from the live cutover (2026-10-06) — now encoded in
+`scripts/gitops-setup.sh` + §6:
+1. **Workflows have no create API.** `GET /api/gitops/workflows*` is the only
+   workflow surface in Portainer CE 2.45. A workflow = a git-backed compose
+   stack, created with `POST /api/stacks/create/standalone/repository?endpointId=N`
+   (payload `Name/RepositoryURL/RepositoryReferenceName/ComposeFile/AdditionalFiles/
+   AutoUpdate{Interval:60s}/SourceID`). The stack name becomes the workflow name.
+2. **env_file paths resolve against the GATEWAY, not the node.** Portainer runs
+   the node's compose inside its own container (docker CLI over the edge docker
+   proxy). D3 `env_file: /var/lab/gitops/<host>.env` therefore needs a copy at
+   that path IN THE PORTAINER CONTAINER: bind-mount
+   `/Users/labadmin/gateway-stack/gitops:/var/lab/gitops:ro` (done in
+   `hosts/shannon/docker-compose.yml`); keep it byte-identical to the node's
+   `/var/lab/gitops/<host>.env`.
+3. **No relative binds in node composes.** GitOps staging places only the
+   compose file, so `./file` binds resolve against nonexistent files: each sync
+   tears down the running project then fails to recreate it (incident 2026-10-06
+   on oppy: vLLM down ~hours). Use absolute `${LAB_REPO_DIR:-<host clone>}/...`
+   binds (pattern already used for spark's vector config + entrypoint).
+4. **Boot-unit consistency:** each node's boot systemd unit force-recreates the
+   stack from its local clone. Keep the clone's compose in step with git so the
+   boot unit converges the SAME pinned project GitOps owns (spark: `spark-stack`,
+   oppy: `oppy-stack` — oppy's clone was synced 2026-10-06; spark's host file
+   already equals git). A stale clone that starts a DIFFERENT project will
+   name-conflict the GitOps deploy after every reboot.
 
 ### Phase 2 — Extend GitOps to fermi + oppy
 Same treatment as spark (agent split, `name:` + `env_file`, workflow, cutover).
-Fermi notes: Asustor docker quirks (seeded python for ansible, in-line file
-transfer), `mlflow` local build in git → verify Portainer agent-side build works
-on Asustor; if not, keep `mlflow` out of the workflow (separate compose) or
-pre-build + registry-local tag. Oppy: plain x86_64, same pattern.
+- **oppy: DONE 2026-10-06** (workflow `oppy-stack` healthy; container project
+  `oppy-stack`; vLLM serving qwen3.8 NVFP4 @ 262144 from local weights; agent
+  at `~/oppy-agent` because the host clone is stale/uncredentialed; compose
+  defaults aligned with the live 2026-10-05 verified config — commit log
+  `oppy: align compose defaults...`).
+- **fermi: PENDING user-sudo cutover** (Asustor docker is root-only): (1) `sudo
+  docker compose -f agent-compose.yml up -d` after placing
+  `hosts/fermi/agent-compose.yml` + `.env` on the host; (2) `sudo` seed
+  `/var/lab/gitops/fermi.env` (+ alias keys `AWS_SECRET_ACCESS_KEY`/
+  `PGPASSWORD`) AND the gateway copy; (3) `sudo docker compose ... build` the
+  `fermi-mlflow` + `fermi-model-dispatcher` images (GitOps cannot build — no
+  build context); (4) stop the old project; then `./scripts/gitops-setup.sh
+  fermi` arms the workflow.
 Deliverable: all four hosts converge from `main` automatically; rollback = revert
 in git (next sync redeploys) or `workflow pause` + local `compose up` from clone.
 
@@ -311,11 +346,12 @@ shannon can reach Portainer `127.0.0.1:9000`, a host that can SSH to spark
    ```
    ./scripts/gitops-setup.sh spark        # idempotent; prints EDGE_ID/EDGE_KEY
    ```
-   - Recreates the `spark-edge-node-01` endpoint (the old one was lost in the
-     2026-09-16 data wipe), ensures source `lab-infra`, ensures workflow
-     `spark-stack` (artifact `hosts/spark-902f/docker-compose.yml` @ `main`,
-     target = spark endpoint). **Creating the workflow arms the auto-deploy** —
-     the cutover order below matters.
+   - Recreates the `spark-edge-node-01` endpoint, ensures source `lab-infra`,
+     creates workflow `spark-stack` via `POST /api/stacks/create/standalone/
+     repository?endpointId=N` (workflows API is read-only in 2.45 — see the
+     Phase 1 "Key findings" above), artifact `hosts/spark-902f/docker-compose.yml`
+     @ `refs/heads/main`, target = spark endpoint, 60 s auto-update.
+     **Creating the workflow arms the auto-deploy** — the cutover order below matters.
 2. **Refresh the agent** (on spark, via SSH):
    - In `hosts/spark-902f/.env` (on the node's repo clone): set
      `PORTAINER_EDGE_AGENT_ID` / `PORTAINER_EDGE_KEY` from step 1 output.
@@ -323,8 +359,11 @@ shannon can reach Portainer `127.0.0.1:9000`, a host that can SSH to spark
    - `docker compose -f agent-compose.yml up -d` (recreates the agent; watch
      `docker logs spark-portainer-edge-agent` for successful poll).
    - Verify endpoint Status=1 via `portainer_endpoints` MCP tool / Portainer UI.
-3. **Seed the env file** (on spark): `./scripts/gitops-env-seed.sh`
-   → copies current `hosts/spark-902f/.env` to `/var/lab/gitops/spark.env` (600).
+3. **Seed the env file** (on spark + gateway): `./scripts/gitops-env-seed.sh`
+   → copies current `hosts/spark-902f/.env` to `/var/lab/gitops/spark-902f.env`
+   (600), AND the identical gateway copy
+   `/Users/labadmin/gateway-stack/gitops/spark-902f.env` (Portainer resolves
+   `env_file` paths inside its own container — see finding #2 above).
 4. **Sanity** (on spark): `docker compose -f docker-compose.yml config --quiet` exits 0
    (needs the env file from step 3 to exist).
 5. **Stop the old project** (on spark) — required because `container_name`s are
@@ -342,11 +381,32 @@ shannon can reach Portainer `127.0.0.1:9000`, a host that can SSH to spark
    canary `gitops-selftest` on shannon unaffected.
 8. **Drill a merge**: change a comment in `hosts/spark-902f/docker-compose.yml`
    on a branch → PR → merge to `main` → confirm redeploy without any SSH.
+   Performed 2026-10-06 as a comment-only probe on all three armed hosts
+   (commit `gitops: E2E probe...`): all workflows advanced, zero container
+   recreates. ⚠️ append-only edits must NOT break the file's trailing newline:
+   the probe initially joined a comment onto the final `netdata_data:` key of
+   two newline-less files → valid YAML but invalid compose schema → workflow
+   target error (fixed commit `fix: restore trailing newline...`).
 
 **Rollback** (any step after 5): pause/delete workflow `spark-stack` (Portainer UI
 or API), then on spark: `docker compose -p spark-902f up -d` from the clone
 (pre-cutover compose is still in `main`'s parent commit if needed:
 `git checkout <pre-cutover-sha> -- hosts/spark-902f/docker-compose.yml`).
+
+### 6.1 Cutover log
+- **2026-10-06 — spark LIVE.** Endpoints 4/5/6 recreated; agent refreshed; old
+  project `spark-902f` stopped; workflow `spark-stack` (id 10) target healthy;
+  6 containers under project `spark-stack`; vLLM 200. Also converged git to the
+  host-prod vLLM config (0.50 utilization after the 10-05 lockup recurrence) and
+  wired the D3 `env_file` into openhands (known gap: `${OPENHANDS_*_API_KEY}`
+  parse-time interpolation waits for Phase 4 Vault-rendered env).
+- **2026-10-06 — oppy LIVE.** Old project `oppy` stopped (brief vLLM downtime,
+  restored by operator); workflow `oppy-stack` (id 11) target healthy; project
+  `oppy-stack` owns `oppy_vllm`/`oppy_netdata`; vLLM serving qwen3.8 NVFP4
+  262144. Same-day incidents (all fixed in git): relative `./vllm-entrypoint.sh`
+  binds (commit `fix(oppy): absolute LAB_REPO_DIR binds`), gateway env-file
+  mount (commit `shannon: bind .../gitops into portainer`), trailing-newline
+  probe fix.
 
 ## 7. Risks & mitigations
 
@@ -355,6 +415,8 @@ or API), then on spark: `docker compose -p spark-902f up -d` from the clone
 | Portainer deploys with a different compose project → duplicate/orphan containers | D5 stable `name:`; cutover stops old project first; canary workflow validates behavior first |
 | Compose version < 2.24 on a host (top-level `env_file` unsupported) | Runbook step 4; fallback = per-service `env_file` |
 | Edge endpoint keys lost again (data volume issues) | `gitops-setup.sh` is idempotent; keys regenerable in seconds; endpoint state in Portainer UI |
+| GitOps deploy loop: sync tears down the project, recreate fails (2026-10-06 incidents) | No relative binds in node composes (absolute `${LAB_REPO_DIR}` only); env files seeded on node AND gateway; forced redeploy `PUT /api/stacks/<id>/git/redeploy?endpointId=N` to un-stick; workflow `target` layer is the source of truth |
+| Stale node clone's boot unit starts a different project after reboot | Keep the clone's compose in step with git (same pinned `name:`); oppy clone synced 2026-10-06; fermi clone pending (needs creds) |
 | 60 s sync window = brief dual-state after a bad merge | Rollback = git revert (auto-redeploys) or workflow pause; Prometheus alert in Phase 8 catches not-healthy workflows |
 | Fermi (Asustor) build-from-git for `mlflow` | Verify in Phase 2; fallback: pre-built local image, service excluded from workflow |
 | Vault passphrase currently laptop-only; control plane move requires it | Phase 4/7 ordering: passphrase moves with the control plane; until then vault-gated deploys skip (existing guard) |
