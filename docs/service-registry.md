@@ -47,7 +47,7 @@ Internal-only or already-covered platform services, registered in Upsnap as moni
 
 ## Oppy (oppy.local — Ubuntu inference workstation, second vLLM node)
 
-Re-imaged from Windows 11 Pro / Docker Desktop (2026-10-01) to Ubuntu 26.04 (x86_64) and brought up as the lab's **second vLLM inference node** (RTX 5090 32 GB + RTX A2000 12 GB). Control plane is now `192.168.0.17` (the old `.108` assignment is stale); the 100 GbE Mellanox data link (`.156`) is in place but **DOWN** (switches overheating — replacement fan on order). Full bring-up: [`hosts/oppy/SETUP.md`](../hosts/oppy/SETUP.md) · multi-node routing design: [`scaling-inference-nodes.md`](scaling-inference-nodes.md).
+Re-imaged from Windows 11 Pro / Docker Desktop (2026-10-01) to Ubuntu 26.04 (x86_64) and brought up as the lab's **second vLLM inference node** on a single RTX 5090 32 GB. Control plane is now `192.168.0.17` (the old `.108` assignment is stale); the 100 GbE Mellanox data link (`.156`) is verified **up** on the host. Full bring-up: [`hosts/oppy/SETUP.md`](../hosts/oppy/SETUP.md) · multi-node routing design: [`scaling-inference-nodes.md`](scaling-inference-nodes.md).
 
 | Host | Service | Port | Exposure | Purpose |
 | :--- | :--- | :--- | :--- | :---- |

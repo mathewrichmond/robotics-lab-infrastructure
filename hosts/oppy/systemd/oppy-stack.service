@@ -24,9 +24,10 @@
 #   3. TRANSIENT BOOT FAILURES: Restart=on-failure + RestartSec=30 with a
 #      20-attempt / 30-min budget so the unit retries while NAS/network recover.
 #
-# NOTE (100 GbE data path): the Mellanox 100 GbE oppy<->spark link is DOWN
-# (switches overheating). This unit does not depend on it — vLLM weights come
-# from Fermi over the 2.5 GbE control path, and request routing uses the same.
+# NOTE (100 GbE data path): the Mellanox 100 GbE oppy<->spark link is UP and
+# has been validated at 192.168.0.156/24. This unit does not depend on it for
+# normal request routing; vLLM weights still come from Fermi over the control
+# path, and data-plane traffic remains optional.
 # =============================================================================
 [Unit]
 Description=Oppy robotics-lab Docker stack (vLLM 5090 + Netdata + Portainer Edge; + LiteLLM/A2000 via profiles)
