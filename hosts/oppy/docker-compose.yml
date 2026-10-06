@@ -24,6 +24,16 @@
 #     .17 but not .52/.156). The 100 GbE path is for high-bandwidth inter-node
 #     data/weight transfer; request-level routing still uses the control path.
 # =============================================================================
+# GitOps (docs/gitops-central-ops-plan.md D3/D4/D5): this file is the artifact
+# of the `oppy-stack` Portainer GitOps workflow (hosts/oppy/docker-compose.yml @ main).
+#   - `name:` pins the compose project so local/ansible deploys and Portainer GitOps
+#     manage the SAME project (the pre-GitOps project was `oppy` — the directory name).
+#   - Every ${VAR} carries a git-safe default (the default IS the production value);
+#     no true secret needs a /var/lab/gitops env file yet (the only key-shaped
+#     default, LITELLM_MASTER_KEY, is a placeholder and LiteLLM is not running).
+#   - The Portainer edge agent lives in agent-compose.yml (D4), NOT here.
+# =============================================================================
+name: oppy-stack
 
 services:
   # ===========================================================================
@@ -282,29 +292,15 @@ services:
       - lab_network
 
   # ===========================================================================
-  # PORTAINER EDGE AGENT (Self-register with Shannon's Portainer)
+  # PORTAINER EDGE AGENT — moved to agent-compose.yml (D4, 2026-10-06)
   # ---------------------------------------------------------------------------
-  # EDGE_ID must match "oppy-edge-node-01"; the real EDGE_KEY is written to .env
-  # by scripts/portainer-edge-setup.sh during gateway bringup (deploy-stack.sh
-  # auto-provisions it if still the placeholder). Outbound-only tunnel; no
-  # inbound ports. extra_hosts maps bare `portainer` -> shannon's LAN IP.
-  portainer_edge_agent:
-    image: ${PORTAINER_EDGE_AGENT_IMAGE:-portainer/agent:2.21.5}
-    container_name: oppy_portainer_edge_agent
-    restart: unless-stopped
-    environment:
-      EDGE: "1"
-      AGENT_CLUSTER_ADDR: "unix:///var/run/docker.sock"
-      EDGE_ID: ${PORTAINER_EDGE_AGENT_ID}
-      EDGE_KEY: ${PORTAINER_EDGE_KEY}
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-      - /var/lib/docker/volumes:/var/lib/docker/volumes
-      - /var/infra-data/portainer/edge-agent:/data
-    networks:
-      - lab_network
-    extra_hosts:
-      - "portainer:192.168.0.15"
+  # The edge agent is the GitOps deploy vehicle and must NEVER be part of the
+  # workload stack it deploys (chicken-and-egg; its EDGE_KEY is a per-endpoint
+  # secret that never goes into git). Deploy it separately on the host:
+  #   docker compose -f agent-compose.yml up -d
+  # EDGE_ID/EDGE_KEY are read from the adjacent .env (auto-loaded by compose).
+  # Outbound-only tunnel; extra_hosts maps bare `portainer` -> shannon's LAN IP.
+  # ===========================================================================
 
 networks:
   lab_network:

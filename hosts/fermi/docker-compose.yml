@@ -1,3 +1,25 @@
+# =============================================================================
+# GitOps (docs/gitops-central-ops-plan.md D3/D4/D5):
+# This file is the artifact of the `fermi-stack` Portainer GitOps workflow
+# (hosts/fermi/docker-compose.yml @ main). The deploy arrives WITHOUT a .env and
+# WITHOUT build contexts, so:
+#   - `name:` pins the compose project so local/ansible deploys and Portainer
+#     GitOps manage the SAME project (no duplicate-container cutover).
+#   - Every ${VAR} carries a git-safe default (the default IS the production
+#     value; overrides happen by editing git — the GitOps way).
+#   - True secrets are fed by per-service `env_file:` pointing at the canonical
+#     host file /var/lab/gitops/fermi.env (seeded by scripts/gitops-env-seed.sh;
+#     Vault-rendered in Phase 4). A missing file fails compose up fast — by design.
+#   - Secrets that must reach INTERPOLATED strings (mlflow backend URI, minio-init
+#     mc alias) are consumed at CONTAINER runtime (env var), never parse time:
+#     PGPASSWORD (libpq fallback) and shell-expanded $MINIO_ROOT_PASSWORD.
+#   - `build:` contexts are operator-managed: the images fermi-mlflow /
+#     fermi-model-dispatcher must already exist on the host (rebuild after any
+#     Dockerfile change before the next GitOps deploy; registry is a later phase).
+#   - The Portainer edge agent lives in agent-compose.yml (D4), NOT here.
+# =============================================================================
+name: fermi-stack
+
 networks:
   lab_network:
     driver: bridge
@@ -13,19 +35,23 @@ services:
     networks:
       - lab_network
     user: "${PUID:-1000}:${PGID:-1000}"
+    # D3: POSTGRES_PASSWORD comes from /var/lab/gitops/fermi.env (the postgres
+    # entrypoint consumes it at startup; an environment: entry would OVERRIDE the
+    # env_file value, so it is intentionally absent here).
     environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:-labadmin}
+      POSTGRES_DB: ${POSTGRES_DB:-grafana}
       PUID: ${PUID:-1000}
       PGID: ${PGID:-1000}
+    env_file:
+      - /var/lab/gitops/fermi.env
     volumes:
       - /volume2/postgres-data:/var/lib/postgresql/data  # SSD Volume — prevents HDD actuator noise under DB load
     ports:
       - "5432:5432"
     command: ["postgres", "-c", "listen_addresses=*"]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-labadmin}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -37,9 +63,12 @@ services:
     networks:
       - lab_network
     user: "${PUID:-1000}:${PGID:-1000}"
+    # D3: PGADMIN_DEFAULT_PASSWORD comes from /var/lab/gitops/fermi.env (pgadmin
+    # reads it at startup — runtime env, not parse time).
     environment:
-      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL}
-      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD}
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:-labadmin@robotics-lab.org}
+    env_file:
+      - /var/lab/gitops/fermi.env
     ports:
       - "8080:80"
     depends_on:
@@ -54,11 +83,13 @@ services:
     user: "${PUID:-1000}:${PGID:-1000}"
     ports:
       - "3306:3306"
+    # D3: MYSQL_ROOT_PASSWORD / MYSQL_PASSWORD come from /var/lab/gitops/fermi.env
+    # (the MariaDB entrypoint consumes them at first init — runtime env, not parse time).
     environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
-      MYSQL_DATABASE: ${MYSQL_DATABASE}
-      MYSQL_USER: ${MYSQL_USER}
-      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-npm}
+      MYSQL_USER: ${MYSQL_USER:-npm_user}
+    env_file:
+      - /var/lab/gitops/fermi.env
     volumes:
       # SSD Volume: Prevents Nginx Proxy Manager logs from thrashing HDDs
       - /volume2/mariadb-data:/var/lib/mysql
@@ -75,9 +106,11 @@ services:
       - lab_network
     user: "${PUID:-1000}:${PGID:-1000}"
     command: server /data --console-address ":9001"
+    # D3: MINIO_ROOT_PASSWORD comes from /var/lab/gitops/fermi.env (MinIO reads it at startup).
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-labadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    env_file:
+      - /var/lab/gitops/fermi.env
     ports:
       - "9000:9000"  # S3 API Endpoint (Used by PyTorch/Spark data loaders)
       - "9001:9001"  # MinIO Web Console UI
@@ -103,7 +136,12 @@ services:
     # string — hence mc ran with no real arguments and just printed --help/usage text.
     # Keeping the whole script inside ONE quoted list item guarantees Compose passes it
     # through verbatim without further tokenization (list items are never re-split).
-    entrypoint: ["/bin/sh", "-c", "mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-labadmin} ${MINIO_ROOT_PASSWORD}; mc mb --ignore-existing local/datasets; mc mb --ignore-existing local/models; mc mb --ignore-existing local/telemetry-mcap; exit 0"]
+    # D3: $MINIO_ROOT_PASSWORD is shell-expanded at CONTAINER runtime from the
+    # env_file below (compose interpolation CANNOT read env_file, so a parse-time
+    # ${MINIO_ROOT_PASSWORD} here would break the git-only deploy).
+    entrypoint: ["/bin/sh", "-c", "mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-labadmin} $MINIO_ROOT_PASSWORD; mc mb --ignore-existing local/datasets; mc mb --ignore-existing local/models; mc mb --ignore-existing local/telemetry-mcap; exit 0"]
+    env_file:
+      - /var/lab/gitops/fermi.env
     networks:
       - lab_network
     depends_on:
@@ -115,7 +153,11 @@ services:
   # =========================================================================
   mlflow:
     build: ./services/mlflow   # Thin derived image adding psycopg2-binary + boto3 (see Dockerfile for why)
-    image: fermi-mlflow        # Local-only tag; never pulled from a remote registry
+    image: fermi-mlflow        # Local-only tag; never pulled from a remote registry.
+                                # GitOps deploys CANNOT build (no build context travels with the
+                                # file) — the image must already exist on the host; rebuild after
+                                # any Dockerfile change, before the next GitOps deploy (registry
+                                # support is a later phase).
     container_name: nas_mlflow
     restart: unless-stopped
     networks:
@@ -127,13 +169,19 @@ services:
         condition: service_completed_successfully  # Ensures buckets exist before MLflow writes artifacts
     ports:
       - "5000:5000"
+    # D3: secrets come from /var/lab/gitops/fermi.env:
+    #   AWS_SECRET_ACCESS_KEY — alias of the MinIO password, consumed by boto3
+    #   PGPASSWORD            — postgres password; the backend URI below carries
+    #                           NO inline password, so psycopg2/libpq falls back
+    #                           to the PGPASSWORD env var from that file.
     environment:
-      - AWS_ACCESS_KEY_ID=${MINIO_ROOT_USER}
-      - AWS_SECRET_ACCESS_KEY=${MINIO_ROOT_PASSWORD}
+      - AWS_ACCESS_KEY_ID=${MINIO_ROOT_USER:-labadmin}
       - MLFLOW_S3_ENDPOINT_URL=http://minio:9000
+    env_file:
+      - /var/lab/gitops/fermi.env
     # Artifacts are stored in the MinIO "models" bucket, pre-created by the minio-init service above.
     command: ["mlflow", "server",
-              "--backend-store-uri=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}",
+              "--backend-store-uri=postgresql://${POSTGRES_USER:-labadmin}@db:5432/${POSTGRES_DB:-grafana}",
               "--default-artifact-root=s3://models/",
               "--host=0.0.0.0"]
 
@@ -149,9 +197,11 @@ services:
   # See hosts/fermi/services/dispatcher/dispatcher_service.py for implementation details.
   model-dispatcher:
     build: ./services/dispatcher          # Builds locally from Dockerfile + pyproject.toml
-    # NOTE: no `image:` tag here — an explicit one makes `docker compose pull` try to fetch
-    # that name from Docker Hub (pull denied, since it's not published anywhere). Omitting it
-    # lets Compose auto-name the built image (<project>_model-dispatcher) and skip remote pulls.
+    # Stable project-INDEPENDENT image tag: GitOps deploys cannot build (no build
+    # context), so fermi-model-dispatcher must already exist on the host. A
+    # project-auto-named tag (<project>_model-dispatcher) would rename itself when
+    # the project name changes and break the next GitOps deploy.
+    image: fermi-model-dispatcher
     container_name: nas_model_dispatcher
     restart: unless-stopped
     networks:
@@ -165,7 +215,9 @@ services:
       TRITON_HTTP_URL: "${TRITON_HTTP_URL:-http://triton:8000}"  # Override for cross-host or proxied access
       SPARK_OLLAMA_ENDPOINT: "http://192.168.0.163:11434"       # Spark DGX Ollama API for LLM hot-reload
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-labadmin}
-      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
+    # D3: AWS_SECRET_ACCESS_KEY (alias of the MinIO password) comes from /var/lab/gitops/fermi.env
+    env_file:
+      - /var/lab/gitops/fermi.env
     volumes:
       - /volume1/model-mgr/weights:/triton_models  # Direct mount — dispatcher writes Triton layouts here
       - /var/log/telemetry:/var/log/telemetry       # Shared telemetry log dir for Vector to ship
@@ -198,23 +250,15 @@ services:
       # fine without any procfs/sysfs access, so we drop both mounts rather than grant SYS_ADMIN.
       - netdata_data:/etc/netdata  # Persistent alarm config and state
   # =========================================================================
-  # PORTAINER EDGE AGENT (Self-register with Shannon's Portainer)
+  # PORTAINER EDGE AGENT — moved to agent-compose.yml (D4, 2026-10-06)
+  # ---------------------------------------------------------------------------
+  # The edge agent is the GitOps deploy vehicle and must NEVER be part of the
+  # workload stack it deploys (chicken-and-egg; its EDGE_KEY is a per-endpoint
+  # secret that never goes into git). Deploy it separately on the host — as
+  # ROOT, because Fermi's docker socket is root-only:
+  #   sudo docker compose -f agent-compose.yml up -d
+  # EDGE_ID/EDGE_KEY are read from the adjacent .env (auto-loaded by compose).
   # =========================================================================
-  portainer_edge_agent:
-    image: portainer/agent:2.21.5
-    container_name: portainer_edge_agent
-    restart: always
-    environment:
-      EDGE: "1"
-      AGENT_CLUSTER_ADDR: "unix:///var/run/docker.sock"
-      EDGE_ID: ${PORTAINER_EDGE_AGENT_ID}
-      EDGE_KEY: ${PORTAINER_EDGE_KEY}
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-      - /var/lib/docker/volumes:/var/lib/docker/volumes
-      - /var/infra-data/portainer/edge-agent:/data
-    networks:
-      - lab_network
 
 volumes:
   netdata_data:

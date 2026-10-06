@@ -50,7 +50,7 @@ if [[ -z "${PORTAINER_ADMIN_USER:-}" && -f "$GATEWAY_ENV" ]] && grep -q '^PORTAI
     export PORTAINER_ADMIN_USER="$(grep -E '^PORTAINER_USERNAME=' "$GATEWAY_ENV" | cut -d= -f2- | tr -d '"')"
     export PORTAINER_ADMIN_PASSWORD="${PORTAINER_ADMIN_PASSWORD:-$(grep -E '^PORTAINER_PASSWORD=' "$GATEWAY_ENV" | cut -d= -f2- | tr -d '"')}"
 fi
-BASE_URL="${PORTAINER_URL:-http://localhost:9000%/}"; BASE_URL="${BASE_URL%/}"
+BASE_URL="${PORTAINER_URL:-http://localhost:9000}"; BASE_URL="${BASE_URL%/}"
 export BASE_URL
 
 # --- Node table ---------------------------------------------------------------
@@ -117,23 +117,31 @@ login() {
 }
 
 # --- --status -------------------------------------------------------------------
+# NOTE: inline python here must be macOS system-python compatible (3.9 — no
+# backslashes inside f-string expressions; use %-formatting / pre-extracted vars).
 if [[ "${1:-}" == "--status" ]]; then
     login
     echo "== GitOps sources =="
     api GET "/api/gitops/sources" | python3 -c 'import sys,json
-for s in json.load(sys.stdin): print(f"  id={s[\"id\"]} name={s[\"name\"]!r} status={s[\"status\"]} interval={s[\"interval\"]} usedBy={s.get(\"usedBy\")}")'
+for s in json.load(sys.stdin):
+    i, n, st, iv, ub = s.get("id"), s.get("name"), s.get("status"), s.get("interval"), s.get("usedBy")
+    print("  id=%s name=%r status=%s interval=%s usedBy=%s" % (i, n, st, iv, ub))'
     echo "== GitOps workflows =="
     api GET "/api/gitops/workflows" | python3 -c 'import sys,json
 for w in json.load(sys.stdin):
     st = w.get("status", {})
-    print(f"  id={w[\"id\"]} name={w[\"name\"]!r} src={st.get(\"source\",{}).get(\"status\")} art={st.get(\"artifact\",{}).get(\"status\")} tgt={st.get(\"target\",{}).get(\"status\")}")
+    ws, wa, wt = st.get("source", {}).get("status"), st.get("artifact", {}).get("status"), st.get("target", {}).get("status")
+    print("  id=%s name=%r src=%s art=%s tgt=%s" % (w.get("id"), w.get("name"), ws, wa, wt))
     for a in w.get("artifacts", []):
         t = a.get("target", {})
         for f in a.get("files", []):
-            print(f"      artifact {a[\"name\"]!r} -> endpointId={t.get(\"endpointId\")} {f[\"path\"]} @ {f[\"ref\"]} (pathStatus={f.get(\"pathStatus\")})")'
+            print("      artifact %r -> endpointId=%s %s @ %s (pathStatus=%s)" % (a.get("name"), t.get("endpointId"), f.get("path"), f.get("ref"), f.get("pathStatus")))
+'
     echo "== Endpoints =="
     api GET "/api/endpoints?unrestricted=true" | python3 -c 'import sys,json
-for e in json.load(sys.stdin): print(f"  Id={e[\"Id\"]} Name={e[\"Name\"]!r} Type={e[\"Type\"]} Status={e[\"Status\"]}")'
+for e in json.load(sys.stdin):
+    i, n, ty, st = e.get("Id"), e.get("Name"), e.get("Type"), e.get("Status")
+    print("  Id=%s Name=%r Type=%s Status=%s" % (i, n, ty, st))'
     exit 0
 fi
 
@@ -217,19 +225,34 @@ PY
         log "Created workflow $WF."
     fi
 
+    case "$NODE" in
+        fermi) FERMI_NOTES="   NOTE (fermi): docker is root-only on this host — every step below runs with sudo.
+   NOTE (fermi): the canonical env file needs two ALIAS keys beyond the .env copy
+   (mlflow's boto3 wants AWS_SECRET_ACCESS_KEY; its Postgres URI is password-less,
+   so libpq falls back to PGPASSWORD) — append to /var/lab/gitops/fermi.env:
+        AWS_SECRET_ACCESS_KEY=<minio root password>
+        PGPASSWORD=<postgres password>
+   NOTE (fermi): workload images fermi-mlflow + fermi-model-dispatcher must exist
+   on the host before the first GitOps deploy (GitOps cannot build): sudo docker
+   compose -f <clone>/hosts/fermi/docker-compose.yml build."
+        ;;
+        *) FERMI_NOTES=""
+        ;;
+    esac
     echo
     echo "=============================================================================="
     echo " CUTOVER CHECKLIST for $NODE (docs/gitops-central-ops-plan.md §6):"
-    echo "   1. In the node's repo clone at $PATH_IN_REPO/.env set:"
+    echo "   1. In the node's repo clone, set in hosts/$NODE/.env (next to the agent compose):"
     echo "        PORTAINER_EDGE_AGENT_ID=$EP"
     echo "        PORTAINER_EDGE_KEY=$EDGE_KEY"
     echo "   2. On the node: docker compose -f agent-compose.yml up -d   (refresh agent)"
-    echo "   3. On the node: verify endpoint connected (portainer_endpoints / UI)"
-    echo "   4. On the node: ./scripts/gitops-env-seed.sh   (seed /var/lab/gitops/...env)"
-    echo "   5. On the node: docker compose version  (must be >= 2.24)"
-    echo "   6. On the node: docker compose -p <OLD-PROJECT> down   (stop pre-GitOps project)"
-    echo "   7. Within ~60s the GitOps workflow deploys the stack. Verify via"
-    echo "      the gitops_workflows MCP tool / Portainer UI / docker ps."
+    echo "   3. Verify the endpoint shows connected (portainer_endpoints MCP tool / UI)"
+    echo "   4. On the node: ./scripts/gitops-env-seed.sh   (seed /var/lab/gitops/<host>.env)"
+    echo "   5. On the node: docker compose version   (must be >= 2.24)"
+    echo "   6. On the node: docker compose -p <OLD-PROJECT> down   (stop the pre-GitOps project)"
+    echo "   7. Within ~60s the $WF workflow deploys the stack. Verify via the"
+    echo "      gitops_workflows MCP tool / Portainer UI / docker ps on the node."
+    echo "$FERMI_NOTES"
     echo "=============================================================================="
 done
 
