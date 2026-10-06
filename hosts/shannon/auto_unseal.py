@@ -17,7 +17,10 @@ import urllib.request
 from urllib.error import HTTPError
 
 VAULT_ADDR = "http://localhost:8200"
-KEYS_FILE = "/var/gateway-data/vault-unseal-keys.json"
+# Canonical unseal-key store: consolidated on the durable Mac system volume under
+# /Users/labadmin/gateway-data (virtiofs-shared into the VM, survives VM recreation).
+# The old /var/gateway-data/... paths (Mac system vol + VM root disk) are deprecated.
+KEYS_FILE = "/Users/labadmin/gateway-data/vault-unseal-keys.json"
 
 
 def _parse(body):

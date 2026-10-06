@@ -43,7 +43,7 @@ One run = one timestamped directory under `/Volumes/shannon-backup/shannon/`:
 | `dumps/authentik.sql.gz` | goauthentik **live `pg_dump`** | `docker exec authentik_postgres` | Consistent, restorable, smaller than the data volume |
 | `dumps/npm-mariadb.sql.gz` | NPM **live `mariadb-dump --all-databases`** (proxy hosts, certs, users, tokens, setting) | `docker exec gateway_npm_db` | Same as above |
 | `dumps/vault.snapshot` | **`vault operator raft snapshot`** (consistent) | `docker exec core_vault` | Raw vault.db copies while running are *not* safe; raft snapshots are |
-| `macstate/var-gateway-data/` | **`/var/gateway-data`** — incl. `vault-unseal-keys.json` (root token + unseal shares) and the Mac-native homebridge-zp config | rsync | Survived the 2026-10-04 incident precisely because it's Mac-side; keep it so |
+| `macstate/gateway-data/` | **`~/gateway-data/`** (durable Mac virtiofs) — Vault raft, NPM config/data/letsencrypt, authentik pg/redis, homebridge, and `vault-unseal-keys.json` (root token + unseal shares) | rsync | The 2026-10-05 durable-storage move put ALL critical bind state here on the Mac system volume (survives VM recreate); this is the single most important artifact in the backup |
 | `macstate/gateway-stack/` | **`~/gateway-stack`** — `.env` (all service secrets), `docker-compose.yml`, `boot-bringup.sh`, `auto_unseal.py`, code-server config/workspaces (584MB of user data), prometheus config, local backups | rsync | The stack dir is the bringup root |
 | `macstate/mcp/` | `~/mcp` — lab-mcp-server source (build context) | rsync | Rebuildable but painful; cheap to keep |
 | `macstate/repo/` | `~/robotics-lab-infrastructure` (also on GitHub) | rsync | Local insurance if disk dies before a push |
@@ -216,13 +216,25 @@ plus the 2026-09-16 raw Vault capture in `~/gateway-stack/backups/`):
 - **Bridged WoL:** with the VM on the lab VLAN, in-VM UDP:9 magic packets were
   captured on the Mac's en0 — see `docs/upssnap-power-monitoring.md` update note.
 
+> **RESOLVED (same night, 2026-10-05).** The root cause — critical bind state
+> living on the **ephemeral 20GB VM root disk** (`/var/gateway-data/*`) — is
+> fixed by moving ALL durable gateway data to **`/Users/labadmin/gateway-data/`
+> on the Mac system volume** (shared into the VM via virtiofs). The VM is now
+> fully disposable: `colima delete`/corruption/recreate no longer loses Vault,
+> NPM, authentik, or homebridge state. Unseal keys consolidated to
+> `~/gateway-data/vault-unseal-keys.json`; the colima LaunchDaemon + every
+> `colima start` now passes the full spec (`--disk 100 --root-disk 20 --arch
+> x86_64 --network-address`); `bringup-gateway` re-unseals after any bring-down.
+> `/var/gateway-data` (Mac + VM) is deprecated and kept only as rollback.
+> See `docs/gateway-manual.md` (Durable storage + Key Configurations).
+
 ### 5.4 Total Mac disk failure (new Mac, same account)
 
 New Mac → same macOS user → install Colima (vz) → steps 2–6 of 5.3, then:
 
 ```bash
 rsync -a $LATEST/macstate/gateway-stack/ ~/gateway-stack/
-rsync -a $LATEST/macstate/var-gateway-data/ /var/gateway-data/   # sudo, or as labadmin if owner matches
+rsync -a $LATEST/macstate/gateway-data/ ~/gateway-data/   # durable Mac virtiofs data (Vault/NPM/authentik/homebridge + unseal keys)
 rsync -a $LATEST/macstate/mcp/ ~/mcp/
 rsync -a $LATEST/macstate/repo/ ~/robotics-lab-infrastructure/
 cp $LATEST/macstate/colima/colima.json ~/.colima/_store/         # before `colima start` if you want colima to remember the spec
@@ -254,7 +266,7 @@ tar czf /mnt/dd/volumes-rescue.tar.gz -C /mnt/dd/var/lib/docker/volumes .
 
 | Secret | After restore it lives in |
 |---|---|
-| Vault root token + unseal shares | `~/gateway-stack` → no: `/var/gateway-data/vault-unseal-keys.json` (macstate) → restored to `/var/gateway-data/` |
+| Vault root token + unseal shares | `~/gateway-stack` → no: `~/gateway-data/vault-unseal-keys.json` (durable Mac virtiofs; macstate `macstate/gateway-data/`) → restored to `~/gateway-data/` |
 | All service tokens/passwords (NPM, Portainer, authentik, UPSnap, code-server, MCP) | `~/gateway-stack/.env` (macstate) — **note**: Vault tokens are 720h — if a restore is >30 days old, mint a fresh one via root token (see repo memory note) |
 | NPM admin password | `~/tmp-ops/npm_newpw.txt` pattern — if lost, reset via bcrypt UPDATE in the restored MariaDB (`/tmp/npm_pw_reset` pattern in repo memory) |
 | Cloudflare DNS-01 token (NPM cert renewal) | Inside the NPM DB itself (`certificate.meta`) — covered by both the volume tar and the mariadb dump |

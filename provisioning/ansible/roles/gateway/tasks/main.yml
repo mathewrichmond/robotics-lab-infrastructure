@@ -193,7 +193,10 @@
 
 - name: Start Colima service
   ansible.builtin.command:
-    cmd: "{{ homebrew_path.stdout | dirname }}/colima start --cpu {{ colima_cpus }} --memory {{ colima_memory }} --network-mode bridged --network-interface en0"
+    # FULL spec required: colima.yaml is wiped by `colima delete` and regenerated with
+    # 2CPU/2GiB defaults on a bare start, so pass disk/root-disk/arch + --network-address
+    # (without it a bridged VM gets no lab-VLAN IP) on every start.
+    cmd: "{{ homebrew_path.stdout | dirname }}/colima start --cpu {{ colima_cpus }} --memory {{ colima_memory }} --disk {{ colima_disk }} --root-disk {{ colima_root_disk }} --arch {{ colima_arch }} --network-mode bridged --network-interface en0 --network-address"
   register: colima_start_result
   changed_when: "'already running' not in colima_start_result.stdout.lower()"
 
@@ -285,7 +288,8 @@
 
 - name: Ensure Colima daemon is running before deploying stack (restart if needed)
   ansible.builtin.shell: |
-    DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker info >/dev/null 2>&1 || {{ homebrew_path.stdout | dirname }}/colima start --cpu {{ colima_cpus }} --memory {{ colima_memory }} --network-mode bridged --network-interface en0
+    # FULL colima spec (see "Start Colima service" above): disk/root-disk/arch + --network-address
+    DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker info >/dev/null 2>&1 || {{ homebrew_path.stdout | dirname }}/colima start --cpu {{ colima_cpus }} --memory {{ colima_memory }} --disk {{ colima_disk }} --root-disk {{ colima_root_disk }} --arch {{ colima_arch }} --network-mode bridged --network-interface en0 --network-address
   register: ensure_colima_running_result
 
 - name: Wait for Colima Docker API to be fully responsive (up to 60s)

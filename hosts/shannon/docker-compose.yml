@@ -39,9 +39,9 @@ services:
       - DB_MYSQL_USER=${NPM_DB_USER:-npm_user}
       - DB_MYSQL_PASSWORD=${NPM_DB_PASSWORD}
     volumes:
-      - /var/gateway-data/nginx/config:/etc/nginx/proxy_manager
-      - /var/gateway-data/nginx/data:/data
-      - /var/gateway-data/nginx/letsencrypt:/etc/letsencrypt
+      - /Users/labadmin/gateway-data/nginx/config:/etc/nginx/proxy_manager
+      - /Users/labadmin/gateway-data/nginx/data:/data
+      - /Users/labadmin/gateway-data/nginx/letsencrypt:/etc/letsencrypt
     depends_on:
       gateway_npm_db:
         condition: service_healthy
@@ -50,14 +50,15 @@ services:
 
   # --- SECRET MANAGEMENT PLANE ---
   vault:
-    # Durable single-node Vault — CANONICAL design: Docker core_vault with a real raft backend on a host-disk bind mount.
-    # Proven-working recipe for this Colima env (verified persistent across container restarts AND VM recreation):
-    #   image v2.0.3 + run as root (-u 0) so it can write through colima's sshfs bind mount
-    #   + VAULT_SKIP_CHOWN set via the service `command`. Raft storage lives at /var/gateway-data/vault (host disk).
-    # DO NOT use dev-mode/-dev or docker named volumes here: those are ephemeral and were wiped before.
+    # Durable single-node Vault — CANONICAL design: Docker core_vault with a real raft backend on a
+    # DURABLE Mac-side bind mount. The raft store lives on the Mac system volume (/Users/labadmin/gateway-data/vault),
+    # shared into the VM via virtiofs, so it SURVIVES VM recreation (colima delete / I/O corruption).
+    # Only the 100GB docker data disk and the Mac are durable; the 20GB VM root disk is NOT.
+    #   image v2.0.3 + run as root (-u 0) + VAULT_SKIP_CHOWN (see command).
+    # DO NOT use dev-mode or docker named volumes here: those live on the ephemeral VM root disk and were wiped.
     image: hashicorp/vault:2.0.3
     container_name: core_vault
-    user: "0"   # REQUIRED for FUSE/sshfs bind-mount writes (non-root uid gets EACCES creating files)
+    user: "0"   # REQUIRED so it can write the virtiofs bind mount (non-root uid gets EACCES)
     restart: unless-stopped
     command: ["sh", "-c", "VAULT_SKIP_CHOWN=true vault server -config=/vault/config/vault.hcl"]  # CMD form keeps image ENTRYPOINT (docker-entrypoint.sh), matching the live working container exactly
     ports:
@@ -67,9 +68,9 @@ services:
       - VAULT_DISABLE_MLOCK=true
       - TZ=America/Los_Angeles
     volumes:
-      - /var/gateway-data/vault:/vault/file          # durable raft storage (host disk, survives VM recreate)
-      - ./vault-config:/vault/config                 # rendered by Ansible from templates/vault.hcl.j2
-      - /dev/null:/etc/vault.d/default.json:ro       # neutralize image default JSON config
+      - /Users/labadmin/gateway-data/vault:/vault/file   # durable raft storage (Mac virtiofs — survives VM recreate)
+      - ./vault-config:/vault/config                     # rendered by Ansible from templates/vault.hcl.j2
+      - /dev/null:/etc/vault.d/default.json:ro           # neutralize image default JSON config
     networks:
       - lab_network
 
@@ -131,7 +132,7 @@ services:
       interval: 30s
       timeout: 5s
     volumes:
-      - /var/gateway-data/authentik/postgres:/var/lib/postgresql/data
+      - /Users/labadmin/gateway-data/authentik/postgres:/var/lib/postgresql/data   # durable Mac virtiofs
     environment:
       POSTGRES_PASSWORD: ${AUTHENTIK_POSTGRESQL__PASSWORD}
       POSTGRES_USER: ${AUTHENTIK_POSTGRESQL__USER:-authentik}
@@ -149,7 +150,7 @@ services:
       interval: 30s
       timeout: 5s
     volumes:
-      - /var/gateway-data/authentik/redis:/data
+      - /Users/labadmin/gateway-data/authentik/redis:/data   # durable Mac virtiofs
     networks:
       - lab_network
 
@@ -166,8 +167,8 @@ services:
       AUTHENTIK_POSTGRESQL__PASSWORD: ${AUTHENTIK_POSTGRESQL__PASSWORD}
       AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY}
     volumes:
-      - /var/gateway-data/authentik/media:/media
-      - /var/gateway-data/authentik/custom-templates:/templates
+      - /Users/labadmin/gateway-data/authentik/media:/media                 # durable Mac virtiofs
+      - /Users/labadmin/gateway-data/authentik/custom-templates:/templates
     ports:
       - "${AUTHENTIK_PORT_HTTP:-9002}:9000"
       - "${AUTHENTIK_PORT_HTTPS:-9445}:9443"
@@ -193,8 +194,8 @@ services:
       AUTHENTIK_SECRET_KEY: ${AUTHENTIK_SECRET_KEY}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - /var/gateway-data/authentik/media:/media
-      - /var/gateway-data/authentik/custom-templates:/templates
+      - /Users/labadmin/gateway-data/authentik/media:/media                 # durable Mac virtiofs
+      - /Users/labadmin/gateway-data/authentik/custom-templates:/templates
     depends_on:
       authentik_postgres:
         condition: service_healthy
@@ -258,7 +259,7 @@ services:
       - "8582:8582/tcp"
       - "8582:8582/udp"
     volumes:
-      - /var/gateway-data/homebridge:/homebridge
+      - /Users/labadmin/gateway-data/homebridge:/homebridge   # durable Mac virtiofs
     environment:
       PUID: ${PUID:-504}
       PGID: ${PGID:-20}
