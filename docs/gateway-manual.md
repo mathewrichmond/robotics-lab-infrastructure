@@ -22,7 +22,7 @@ Shannon uses a **Service-Centric** model. No GUI login is required for the infra
 The entire stack is hosted in a system-standard directory to ensure path stability and security isolation.
 
 * **Root Directory:** /Users/labadmin/gateway-stack/
-* **Data Directory:** /var/gateway-data/
+* **Data Directory:** /Users/labadmin/gateway-data/  — durable Mac system volume, shared into the Colima VM via virtiofs (survives VM recreation). The old `/var/gateway-data/` (Mac + VM root disk) is DEPRECATED.
 
 ## **Component Breakdown**
 
@@ -30,17 +30,20 @@ The entire stack is hosted in a system-standard directory to ensure path stabili
 | :---- | :---- | :---- |
 | **Mount Script** | /Users/labadmin/gateway-stack/scripts/mount-gateway-nfs.sh | Idempotent script that checks and mounts the NAS. |
 | **Log Files** | /Users/labadmin/gateway-stack/logs/ | Standard output and error logs for mount attempts. |
-| **Vault Data** | /var/gateway-data/vault/ | Service persistence for Vault |
-| **Authentik Media** | /var/gateway-data/authentik/media/ | Media assets for Authentik |
-| **Prometheus Data** | /var/gateway-data/prometheus/ | Metrics storage for Prometheus |
+| **Vault Data** | /Users/labadmin/gateway-data/vault/ | Durable raft store for Vault (survives VM recreate) |
+| **Unseal keys** | /Users/labadmin/gateway-data/vault-unseal-keys.json | Canonical Shamir shares + root token (chmod 600) |
+| **NPM config/data/certs** | /Users/labadmin/gateway-data/nginx/{config,data,letsencrypt}/ | Nginx Proxy Manager state + Let's Encrypt |
+| **Authentik Postgres/media** | /Users/labadmin/gateway-data/authentik/{postgres,media}/ | Authentik DB + media assets |
+| **Prometheus Data** | docker named volume `gateway-stack_prometheus_data` | Metrics storage (named volume on the 100GB data disk) |
 
 ## **Docker Stack**
 
 ### **Key Configurations**
 
-* **Colima:** Configured for **4 CPUs / 20 GB RAM** (~two-thirds of the 32 GiB host) on Shannon's now-hardware-complete box (previously an interim 8 GB-era cap of low CPU/RAM that caused OOM kills; see `group_vars/gateway.yml`). Auto-starts at EVERY boot via the system LaunchDaemon `/Library/LaunchDaemons/com.shannon.gateway-colima.plist` (runs as labadmin, works headless — user LaunchAgents do NOT load without GUI login, which is why autostart failed after the 2026-08-29 power loss) with **bridged networking** (`--network-mode bridged --network-interface en0`) so all gateway services are directly reachable at `shannon.local` (192.168.0.15) without port forwarding, and to support Wake-on-LAN broadcast traffic.
-* **Stack bring-up:** After Colima starts, daemon `/Library/LaunchDaemons/com.shannon.gateway-stack.plist` runs `~/gateway-stack/boot-bringup.sh`: waits for Docker → `docker-compose up -d --remove-orphans` in `~/gateway-stack` → auto-unseals Vault if sealed. Log: `~/gateway-stack/logs/boot.log`. Re-run manually any time with `bash ~/gateway-stack/boot-bringup.sh`.
-* **Vault Config:** Uses vault.hcl; comes up SEALED after reboot but is now **auto-unsealed** at boot by `boot-bringup.sh` using 3 of the 5 shares stored at `/var/gateway-data/vault-unseal-keys.json`. Manual unsealing below remains as fallback.
+* **Colima:** Configured for **4 CPU / 20 GB RAM / 100 GB docker data disk / 20 GB root disk / x86_64** on Shannon's now-hardware-complete box (previously an interim 8 GB-era cap that caused OOM kills; see `group_vars/gateway.yml`). Auto-starts at EVERY boot via the system LaunchDaemon `/Library/LaunchDaemons/com.shannon.gateway-colima.plist` (runs as labadmin, works headless — user LaunchAgents do NOT load without GUI login, which is why autostart failed after the 2026-08-29 power loss). **The LaunchDaemon passes the FULL spec as flags** (`--cpu 4 --memory 20 --disk 100 --root-disk 20 --arch x86_64 --network-mode bridged --network-interface en0 --network-address`) because `colima delete` wipes `~/.colima/default/colima.yaml` and a bare `colima start` regenerates it with 2CPU/2GiB defaults — the flags are the only durable spec. `--network-address` is REQUIRED in bridged mode or the VM gets no lab-VLAN IP. `--network-mode bridged --network-interface en0` makes all gateway services directly reachable at `shannon.local` (192.168.0.15) without port forwarding and supports Wake-on-LAN broadcast traffic.
+* **Durable storage (2026-10-05):** The 20 GB VM **root** disk is EPHEMERAL (wiped on `colima delete` / I/O corruption); only the 100 GB docker **data** disk (named volumes/images) and the Mac survive. All critical bind-mounted state therefore lives on the **Mac system volume** under `/Users/labadmin/gateway-data` (shared into the VM via virtiofs): Vault raft, NPM `config`/`data`/`letsencrypt`, authentik Postgres/redis/media, homebridge, and the canonical unseal-key file. The old `/var/gateway-data` (Mac + VM root disk) is DEPRECATED.
+* **Stack bring-up:** After Colima starts, daemon `/Library/LaunchDaemons/com.shannon.gateway-stack.plist` runs `~/gateway-stack/boot-bringup.sh`: waits for Docker → `docker-compose up -d --remove-orphans` in `~/gateway-stack` → auto-unseals Vault if sealed. Log: `~/gateway-stack/logs/boot.log`. **Run this after ANY bring-down** (reboot, `colima stop/start`, `colima delete`+recreate, `docker-compose down`) via the one-command wrapper `/Users/labadmin/bin/bringup-gateway`.
+* **Vault Config:** Uses vault.hcl; comes up SEALED after reboot but is now **auto-unsealed** at boot by `boot-bringup.sh` using 3 of the 5 shares stored at `/Users/labadmin/gateway-data/vault-unseal-keys.json` (canonical durable location; the old `/var/gateway-data/...` path is deprecated). Manual unsealing below remains as fallback.
 
 ### **Current Services**
 
@@ -252,12 +255,13 @@ docker-compose down    # Stop
 docker-compose restart vault
 
 # Unseal Vault — after ANY restart it comes up SEALED; re-unseal with 3 of the 5 saved shares.
-# Shares + root token are persisted at /var/gateway-data/vault-unseal-keys.json (chmod 600).
-KEY=$(python3 -c "import json;print(json.load(open('/var/gateway-data/vault-unseal-keys.json'))['unseal_keys_b64'][0])")
+# EASIEST: run /Users/labadmin/bin/bringup-gateway (auto-unseals if sealed). Manual fallback below.
+# Shares + root token are persisted at /Users/labadmin/gateway-data/vault-unseal-keys.json (chmod 600, durable Mac location).
+KEY=$(python3 -c "import json;print(json.load(open('/Users/labadmin/gateway-data/vault-unseal-keys.json'))['unseal_keys_b64'][0])")
 docker exec core_vault sh -c "VAULT_ADDR=http://127.0.0.1:8200 vault operator unseal $KEY"   # repeat for two more distinct shares
 
 # Login to Vault — root token is stored in the same JSON file under 'root_token'
-export VAULT_TOKEN=$(python3 -c "import json;print(json.load(open('/var/gateway-data/vault-unseal-keys.json'))['root_token'])")
+export VAULT_TOKEN=$(python3 -c "import json;print(json.load(open('/Users/labadmin/gateway-data/vault-unseal-keys.json'))['root_token'])")
 docker exec core_vault sh -c "VAULT_ADDR=http://127.0.0.1:8200 vault status"
 
 # KV-v2 is already enabled at path 'secret/' — read/write e.g.:
@@ -268,9 +272,9 @@ docker exec core_vault sh -c "VAULT_ADDR=http://127.0.0.1:8200 vault kv get secr
 
 ```shell
 # WARNING: this DESTROYS all stored secrets and requires re-unseal with NEW shares. Only on purpose!
-# Durable data lives at /var/gateway-data/vault — back it up first if you might want the old keys.
+# Durable data lives at /Users/labadmin/gateway-data/vault (Mac virtiofs) — back it up first if you might want the old keys.
 docker compose stop vault
-rm -rf /var/gateway-data/vault/*          # clears raft state (the durable store)
+rm -rf /Users/labadmin/gateway-data/vault/*          # clears raft state (the durable store)
 docker compose start vault
 
 # Re-initialize (generates NEW unseal shares + root token; save them somewhere safe!)
@@ -279,12 +283,12 @@ docker exec core_vault sh -c "VAULT_ADDR=http://127.0.0.1:8200 vault operator in
 
 #### **Vault Findings (why it's configured this way)**
 
-- **Durable, not dev-mode:** real `raft` backend on the Mac bind mount `/var/gateway-data/vault`. Secrets survive container restarts *and* Colima VM recreation (verified by write → restart → read-back). Docker named volumes were wiped during an earlier reset — that is why we use a host-disk bind mount instead of a named volume.
+- **Durable, not dev-mode:** real `raft` backend on the **Mac** bind mount `/Users/labadmin/gateway-data/vault`, shared into the VM via **virtiofs** (colima mounts `/Users/labadmin` rw). Because it lives on the Mac system volume, secrets survive container restarts *and* Colima VM recreation (`colima delete` / I/O corruption) — only the VM's 20 GB root disk is ephemeral. (Earlier this lived on the VM root disk `/var/gateway-data/vault` and was wiped on recreate; moved to the Mac 2026-10-05.)
 - **"Bind errors" had two distinct root causes here:**
   - **Colima CNI/netns port poisoning** — repeated failed binds can leave ports stuck in dockerd/containerd bookkeeping (invisible to `ss`/`nc`). Resolved with a clean published-port mapping (`8200:8200`) on a fresh bridge netns. A native-in-VM-via-SSH workaround was explored and then removed; Docker is now the single canonical runtime.
-  - **FUSE/sshfs write permission on Mac bind mounts** — unprivileged UIDs cannot create files through colima's sshfs layer, so Vault must run as **root (`user: "0"`)** with `VAULT_SKIP_CHOWN=true`. Non-obvious; required for durable writes.
+  - **virtiofs write permission on Mac bind mounts** — unprivileged UIDs cannot create files through colima's virtiofs share, so Vault must run as **root (`user: "0"`)** with `VAULT_SKIP_CHOWN=true`. Non-obvious; required for durable writes.
 - **Version matters:** working image is `hashicorp/vault:2.0.3`; other versions hit EADDRINUSE/config-bind failures in this environment.
-- **Re-unseal after every restart (by design):** data persists; only the seal resets on boot. Use saved shares at `/var/gateway-data/vault-unseal-keys.json` (threshold 3 of 5).
+- **Re-unseal after every restart (by design):** data persists; only the seal resets on boot. Use `/Users/labadmin/bin/bringup-gateway` (auto-unseals), or the saved shares at `/Users/labadmin/gateway-data/vault-unseal-keys.json` (threshold 3 of 5).
 ✅ **Standardized & consistent (resolved):**
   - Docker `core_vault` is THE single canonical Vault runtime; the native-in-VM approach (`scripts/vaultctl.sh`) has been removed, so there's no competing :8200 path to conflict with.
   - Ansible now reproduces — not breaks — the working setup: both `hosts/shannon/docker-compose.yml` (vault service) and `provisioning/ansible/templates/vault.hcl.j2` render the durable raft config (`api http://127.0.0.1:8200`, `cluster http://127.0.0.1:8201`). An `ansible-playbook` run is idempotent-with-reality.

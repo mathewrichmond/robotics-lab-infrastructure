@@ -15,7 +15,9 @@ export PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 LABADMIN_HOME="${HOME:-/Users/labadmin}"
 STACK_DIR="$LABADMIN_HOME/gateway-stack"
 LOG_FILE="$STACK_DIR/logs/boot.log"
-KEYS_FILE="/var/gateway-data/vault-unseal-keys.json"
+# Canonical unseal-key store on the durable Mac system volume (virtiofs-shared into the
+# VM, survives VM recreation). The old /var/gateway-data paths are deprecated.
+KEYS_FILE="/Users/labadmin/gateway-data/vault-unseal-keys.json"
 
 mkdir -p "$STACK_DIR/logs" 2>/dev/null || true
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$LOG_FILE"; }

@@ -10,7 +10,8 @@
     labadmin_user: labadmin
     labadmin_uid: 504
     labadmin_gid: 504
-    gateway_data_dir: /var/gateway-data
+    # Durable gateway-data on the Mac system volume (virtiofs into the VM); the VM root disk is ephemeral.
+    gateway_data_dir: /Users/labadmin/gateway-data
     gateway_stack_dir: /Users/labadmin/gateway-stack
     colima_cpus: 2
     colima_memory: 4

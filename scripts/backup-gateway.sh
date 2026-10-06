@@ -21,7 +21,12 @@
 #   dumps/npm-mariadb.sql.gz LIVE mariadb-dump (NPM)
 #   dumps/vault.snapshot     consistent `vault operator snapshot` (raft)
 #   macstate/               rsync trees:
-#     var-gateway-data/     unseal keys (root token!) + homebridge-zp config
+#     gateway-data/         Durable gateway state on the Mac (virtiofs into the VM):
+#                           unseal keys (root token!), Vault raft, NPM config/data/
+#                           letsencrypt, authentik pg/redis, homebridge. NOTE: Vault
+#                           raft + authentik pg consistency come from the dedicated
+#                           vault.snapshot / authentik.sql dumps above; this rsync is
+#                           the canonical copy of the NPM/homebridge/keys data.
 #     gateway-stack/        .env, compose, boot-bringup.sh, code-server
 #                           config/workspaces, prometheus config, local backups
 #     mcp/                  lab-mcp-server source (image build context)
@@ -53,7 +58,8 @@ LABADMIN_HOME="${HOME:-/Users/labadmin}"
 STACK_DIR="$LABADMIN_HOME/gateway-stack"
 REPO_DIR="$LABADMIN_HOME/robotics-lab-infrastructure"
 MCP_DIR="$LABADMIN_HOME/mcp"
-KEYS_FILE="/var/gateway-data/vault-unseal-keys.json"
+# Canonical unseal-key store on the durable Mac volume (virtiofs into the VM).
+KEYS_FILE="$LABADMIN_HOME/gateway-data/vault-unseal-keys.json"
 STAGE_DIR="$STACK_DIR/backups/.staging"
 LOG_FILE="$STACK_DIR/logs/backup.log"
 DRIVE_SUB="$BACKUP_DEST/$HOSTNAME_LBL"
@@ -193,13 +199,13 @@ rsync_a() {
         sleep 3; (( attempt++ ))
     done
 }
-mkdir -p "$RUN_DIR/macstate/var-gateway-data" "$RUN_DIR/macstate/gateway-stack" \
+mkdir -p "$RUN_DIR/macstate/gateway-data" "$RUN_DIR/macstate/gateway-stack" \
          "$RUN_DIR/macstate/mcp" "$RUN_DIR/macstate/repo"
 # *.sock excluded: code-server's IPC socket lives under gateway-stack/services/
 # and openrsync fails with "mkstempsock: Invalid argument" on live socket files
 # (sockets carry no restorable content).
 rsync_a --exclude '__pycache__' --exclude '.staging' --exclude '*.sock' \
-    /var/gateway-data/ "$RUN_DIR/macstate/var-gateway-data/"
+    "$LABADMIN_HOME/gateway-data/" "$RUN_DIR/macstate/gateway-data/"
 rsync_a --exclude '__pycache__' --exclude '.staging' --exclude '*.sock' \
     "$STACK_DIR/" "$RUN_DIR/macstate/gateway-stack/"
 [[ -d "$MCP_DIR" ]] && rsync_a --exclude '*.sock' "$MCP_DIR/" "$RUN_DIR/macstate/mcp/"

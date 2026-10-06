@@ -25,16 +25,30 @@
     <array>
         <string>/usr/local/bin/colima</string>
         <string>start</string>
-        <!-- Shannon is hardware-complete at 32 GiB host RAM; give the VM ALL cores + ~two-thirds of system RAM for peak-load headroom (leaves ~12 GiB to macOS). Was an interim 8GB-era cap. -->
+        <!-- Shannon is hardware-complete at 32 GiB host RAM; give the VM 4 cores + 20 GiB for headroom (leaves ~12 GiB to macOS). -->
         <string>--cpu</string>
         <string>4</string>
         <string>--memory</string>
         <string>20</string>
-        <!-- Bridged networking for direct LAN reachability at shannon.local (192.168.0.15) and Wake-on-LAN broadcast support -->
+        <!-- EXACT disk spec. `colima delete` wipes ~/.colima/default/colima.yaml and a bare
+             `colima start` regenerates it with 2CPU/2GiB defaults, so the full spec MUST be
+             passed as flags at every start (the file does not stick). disk = 100 GiB docker
+             data disk (the durable one: named volumes/images); root-disk = 20 GiB VM root fs. -->
+        <string>--disk</string>
+        <string>100</string>
+        <string>--root-disk</string>
+        <string>20</string>
+        <!-- x86_64 images; pin arch so a flag-less start can't silently pick a different one. -->
+        <string>--arch</string>
+        <string>x86_64</string>
+        <!-- Bridged networking for direct LAN reachability at shannon.local (192.168.0.15)
+             and Wake-on-LAN broadcast support. --network-address is REQUIRED in bridged mode
+             or the VM gets no lab-VLAN IP and gateway services stop being reachable. -->
         <string>--network-mode</string>
         <string>bridged</string>
         <string>--network-interface</string>
         <string>en0</string>
+        <string>--network-address</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
