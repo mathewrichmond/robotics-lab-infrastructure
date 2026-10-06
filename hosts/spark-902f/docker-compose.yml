@@ -330,4 +330,4 @@ networks:
     driver: bridge
 
 volumes:
-  netdata_data:
+  netdata_data:# GitOps E2E probe 2026-10-06: comment-only change — must deploy as a no-op (no container recreates).
