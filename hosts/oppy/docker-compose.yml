@@ -31,6 +31,12 @@
 #   - Every ${VAR} carries a git-safe default (the default IS the production value);
 #     no true secret needs a /var/lab/gitops env file yet (the only key-shaped
 #     default, LITELLM_MASTER_KEY, is a placeholder and LiteLLM is not running).
+#   - NO relative binds: the workflow stages ONLY this compose file, so every
+#     ./ bind resolves against a nonexistent file and the deploy dies after
+#     tearing down the running project (incident 2026-10-06: vLLM down for hours
+#     until the entrypoint bind moved to ${LAB_REPO_DIR} absolute paths, same as
+#     spark-902f). Repo default = this host's clone location; override via the
+#     LAB_REPO_DIR env var at deploy time if the clone ever moves.
 #   - The Portainer edge agent lives in agent-compose.yml (D4), NOT here.
 # =============================================================================
 name: oppy-stack
@@ -102,7 +108,9 @@ services:
       # Multi-model entrypoint (identical to spark's): resolves VLLM_MODEL_NAME
       # (+ optional VLLM_EXTRA_MODELS) to local weight dirs and serves them in
       # ONE engine process with a shared KV pool + continuous batching.
-      - ./vllm-entrypoint.sh:/usr/local/bin/vllm-entrypoint.sh:ro
+      # ABSOLUTE path (GitOps-safe): a relative ./ bind breaks Portainer deploys
+      # (the workflow stages only this file — 2026-10-06 incident).
+      - ${LAB_REPO_DIR:-/home/labadmin/src/robotics-lab-infrastructure}/hosts/oppy/vllm-entrypoint.sh:/usr/local/bin/vllm-entrypoint.sh:ro
     # Pin to the RTX 5090 (32 GB) only. It is the ONLY GPU now (A2000 removed
     # 2026-10-04) at index 0; VLLM_GPU_ID=0 in .env. If a second card is ever
     # re-installed, re-run `nvidia-smi -L` and update VLLM_GPU_ID accordingly.
@@ -185,7 +193,7 @@ services:
         source: ${VLLM_WEIGHTS_DIR:-/mnt/nas/model_weights}
         target: /models
         read_only: true
-      - ./vllm-entrypoint.sh:/usr/local/bin/vllm-entrypoint.sh:ro
+      - ${LAB_REPO_DIR:-/home/labadmin/src/robotics-lab-infrastructure}/hosts/oppy/vllm-entrypoint.sh:/usr/local/bin/vllm-entrypoint.sh:ro
     # ⚠ A2000 was PHYSICALLY REMOVED 2026-10-04. The old default (:-0) now
     # points at the RTX 5090, so the default is EMPTY: with VLLM_A2000_GPU_ID
     # unset, `--profile a2000` fails at up-time (invalid device ID) instead of
@@ -251,7 +259,8 @@ services:
     ports:
       - "${LITELLM_HOST_PORT:-4000}:4000"   # router's OpenAI-compatible API
     volumes:
-      - ./config/litellm-config.yaml:/app/config/litellm-config.yaml:ro
+      # Absolute (GitOps-safe) — see the header's "NO relative binds" note.
+      - ${LAB_REPO_DIR:-/home/labadmin/src/robotics-lab-infrastructure}/hosts/oppy/config/litellm-config.yaml:/app/config/litellm-config.yaml:ro
     environment:
       - LITELLM_CONFIG_FILE=/app/config/litellm-config.yaml
       # Master key for clients hitting the router. REQUIRED so the router does
