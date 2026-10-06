@@ -205,6 +205,15 @@ services:
     # Map it to the host gateway so the published ports are reachable.
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    # D3: real API keys never live in git. The host env file carries
+    # OPENHANDS_OPENAI_API_KEY / OPENHANDS_ANTHROPIC_API_KEY (seeded by
+    # scripts/gitops-env-seed.sh, kept by roles/mgmt-stack). Absolute path so
+    # the GitOps deploy (portainer runs compose on the gateway) resolves it on
+    # the host filesystem. NOTE: the ${...} interpolation below still needs a
+    # parse-time source; until Phase-4 Vault-rendering feeds it, a GitOps
+    # deploy may leave these blank (local boot-unit deploys use the clone's .env).
+    env_file:
+      - /var/lab/gitops/spark-902f.env
     environment:
       - OPENAI_API_KEY=${OPENHANDS_OPENAI_API_KEY}
       - ANTHROPIC_API_KEY=${OPENHANDS_ANTHROPIC_API_KEY}
