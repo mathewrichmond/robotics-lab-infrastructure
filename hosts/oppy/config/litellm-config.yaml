@@ -5,10 +5,10 @@
 # speak OpenAI to the router; the router spreads load and fails over across the
 # two vLLM engines. Mount this file read-only into the `litellm` service.
 #
-# ENDPOINTS (control-plane LAN — the 100 GbE oppy<->spark link is DOWN and is
-# NOT required for request routing, which only needs the 2.5 GbE path):
+# ENDPOINTS (control-plane LAN; 100 GbE oppy<->spark is currently UP and is not
+# required for request routing, which still uses the control-plane path):
 #   spark-902f  : 192.168.0.163:8000  (GB10, ~121 GiB unified, 256K context)
-#   oppy 5090   : 192.168.0.17:8000   (RTX 5090, 32 GiB discrete, shorter context)
+#   oppy 5090   : 192.168.0.17:8000   (RTX 5090, 32 GiB discrete, verified 256K NVFP4 path)
 #   (If the `litellm` container is co-located with oppy's vllm on the same
 #    compose network, you can swap oppy's api_base to the service name
 #    `http://vllm:8000/v1` to avoid the host-port hairpin.)

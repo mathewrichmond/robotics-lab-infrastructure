@@ -13,6 +13,11 @@
 #   3. Stable client names — --served-model-name maps each versioned path back
 #      to its bare model name so agent configs don't churn when new weight
 #      versions land on the NAS.
+#   4. Multi-root scan (oppy, 2026-10-05) — VLLM_WEIGHTS_PATH may now be a
+#      COLON-SEPARATED list of scan roots (first match wins). Oppy ships two:
+#      /models-local (local NVMe — the NVFP4 5090 checkpoint that fits the full
+#      256K context) and /models (Fermi NFS — the FP8 checkpoint, which does NOT
+#      fit 256K in 32 GB; see SETUP.md "vLLM sizing").
 #
 # The RTX 5090 (sm_120) and A2000 (sm_86) are the SAME vLLM line as spark's
 # GB10 (v0.29.0); only the linear-backend default differs per GPU and that is
@@ -52,14 +57,31 @@ resolve_model_dir() {
 
 declare -a MODELS=() SERVED_ARGS=()
 
+# VLLM_WEIGHTS_PATH is a colon-separated list of scan roots (first match wins).
+# A single path (no colon) keeps working exactly as before, so spark's identical
+# entrypoint behavior is preserved when only one root is configured.
+ROOTS=()
+IFS=':' read -ra ROOTS <<< "$WEIGHTS_ROOT"
+
+resolve_model_any_root() {   # $1 = logical name -> first match across ROOTS
+    local name="$1" root resolved
+    for root in "${ROOTS[@]}"; do
+        [ -n "$root" ] || continue
+        resolved="$(WEIGHTS_ROOT="$root" resolve_model_dir "$name")" || true
+        if [ -n "$resolved" ] && [ -f "${resolved%/}/config.json" ]; then
+            echo "$resolved"; return 0
+        fi
+    done
+    return 1
+}
+
 add_model() {   # $1 = logical name (may be a plain name or an explicit relative/absolute path)
     local name="$1" resolved served=""
     if [[ "$name" == /* ]]; then
         resolved="$name"                       # already absolute: use verbatim
         served="${SERVED_NAMES:-${name##*/}}"  # last path component as fallback label
     else
-        resolved="$(resolve_model_dir "$name")" || true
-        [ -n "${resolved}" ] || { echo "[vllm-entrypoint] ERROR: no weight dir found for '${name}' under ${WEIGHTS_ROOT} — pull HF safetensors into Fermi's model-mgr export first." >&2; exit 1; }
+        resolved="$(resolve_model_any_root "$name")" || { echo "[vllm-entrypoint] ERROR: no weight dir with config.json found for '${name}' under any of: ${ROOTS[*]} — pull HF safetensors into a weights root first (Fermi's model-mgr export and/or /opt/oppy-models on oppy)." >&2; exit 1; }
         served="${SERVED_NAMES:-$name}"
     fi
     MODELS+=("$resolved")
@@ -87,11 +109,43 @@ if [ -n "${VLLM_SPECULATIVE_CONFIG:-}" ]; then
     SPEC_ARGS+=(--speculative-config "${VLLM_SPECULATIVE_CONFIG}")
 fi
 
+# Optional weight offload to host RAM (32 GiB discrete-VRAM hosts like oppy):
+# when weights + KV cache don't fit together, shed N GiB of weights to system
+# memory. Empty = disabled (spark's 121 GiB GB10 never needs it).
+CPU_OFFLOAD_ARGS=()
+if [ -n "${VLLM_CPU_OFFLOAD_GB:-}" ]; then
+    CPU_OFFLOAD_ARGS+=(--cpu-offload-gb "${VLLM_CPU_OFFLOAD_GB}")
+fi
+
+# Explicit quantization method. oppy's NVFP4 5090 checkpoint needs `modelopt`
+# (2026-10-05). Empty = vLLM's auto-detect (spark's FP8 path, unchanged).
+QUANT_ARGS=()
+if [ -n "${VLLM_QUANTIZATION:-}" ]; then
+    QUANT_ARGS+=(--quantization "${VLLM_QUANTIZATION}")
+fi
+
+# Cap on concurrent sequences. CRITICAL for hybrid attn+SSM models (qwen3.5/3.8
+# family): the linear-attention state buffer is ~0.05 GiB PER SEQUENCE, so the
+# default max_num_seqs=256 reserves ~12 GiB and OOMs a 32 GB card at startup
+# (measured on oppy: 77 crash-loops). 16 matches the published 5090 config.
+SEQS_ARGS=()
+if [ -n "${VLLM_MAX_NUM_SEQS:-}" ]; then
+    SEQS_ARGS+=(--max-num-seqs "${VLLM_MAX_NUM_SEQS}")
+fi
+
+# Bash <4.4 + `set -u` treats `"${EMPTY_ARR[@]}"` as unbound — guard every
+# optional arg list (SERVED_ARGS can legitimately be empty).
+SERVED_ARGS_EXPANDED=()
+if [ ${#SERVED_ARGS[@]} -gt 0 ]; then SERVED_ARGS_EXPANDED=("${SERVED_ARGS[@]}"); fi
+
 exec vllm serve \
     "${MODELS[@]}" \
-    "${SERVED_ARGS[@]}" \
+    "${SERVED_ARGS_EXPANDED[@]}" \
     "${BACKEND_ARGS[@]}" \
+    "${QUANT_ARGS[@]}" \
     "${SPEC_ARGS[@]}" \
+    "${SEQS_ARGS[@]}" \
+    "${CPU_OFFLOAD_ARGS[@]}" \
     --max-model-len "${VLLM_MAX_MODEL_LEN:-32768}" \
     --gpu-memory-utilization "${VLLM_GPU_MEMORY_UTILIZATION:-0.85}" \
     --kv-cache-dtype "${VLLM_KV_CACHE_DTYPE:-auto}" \
