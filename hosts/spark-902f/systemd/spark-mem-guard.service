@@ -1,0 +1,15 @@
+# =============================================================================
+# spark-mem-guard.service — run the GB10 pre-freeze memory-guard check.
+# -----------------------------------------------------------------------------
+# Triggered by spark-mem-guard.timer (every 60s). Drops clean page cache when a
+# fresh NVIDIA NV_ERR_NO_MEMORY appears in the kernel ring or MemAvailable drops
+# under the floor, so the driver's burst allocator keeps a free pool and the
+# whole-box hard freeze is avoided. See spark-mem-guard.sh for the full write-up.
+# =============================================================================
+[Unit]
+Description=Spark GB10 pre-freeze memory guard (drop page cache on NV_ERR / low MemAvail)
+Documentation=file:///home/labadmin/robotics-lab-infrastructure/hosts/spark-902f/SETUP.md
+
+[Service]
+Type=oneshot
+ExecStart=/home/labadmin/robotics-lab-infrastructure/hosts/spark-902f/systemd/spark-mem-guard.sh
