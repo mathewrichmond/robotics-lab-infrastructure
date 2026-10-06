@@ -13,17 +13,21 @@
 #   - Secrets that must reach INTERPOLATED strings (mlflow backend URI, minio-init
 #     mc alias) are consumed at CONTAINER runtime (env var), never parse time:
 #     PGPASSWORD (libpq fallback) and shell-expanded $MINIO_ROOT_PASSWORD.
-#   - Pre-built images: the compose intentionally carries NO `build:` keys —
+#   - ALL image refs are served by the lab registry (192.168.0.15:5000 on the
+#     gateway; node daemons carry insecure-registries: ["192.168.0.15:5000"]).
 #     GitOps deploys CANNOT build (the build context does not travel with the
-#     staged compose file, and Asustor's BuildKit cannot even list workers).
-#     The operator builds fermi-mlflow / fermi-model-dispatcher ON THE HOST
-#     (docker build from services/<svc>/Dockerfile, or let the cutover script
-#     do it) BEFORE the first GitOps deploy, then pushes them — and the minio
-#     image — to the lab registry (192.168.0.15:5000 on the gateway) so the
-#     GitOps `compose pull` can serve every ref: all four non-Docker-Hub
-#     images are referenced as 192.168.0.15:5000/lab/* (node daemons carry
-#     insecure-registries: ["192.168.0.15:5000"]). Rebuild + re-push after any
-#     Dockerfile change, before the next GitOps deploy.
+#     staged compose file, and Asustor's BuildKit cannot even list workers),
+#     and every auto-redeploy force-pulls EVERY ref — so no ref may point at
+#     an external registry:
+#       * the operator builds fermi-mlflow / fermi-model-dispatcher ON THE
+#         HOST (docker build from services/<svc>/Dockerfile, or let the
+#         cutover script do it) BEFORE the first GitOps deploy;
+#       * minio is mirrored from quay.io (MinIO's Docker Hub repos were
+#         delisted and the quay mirror now refuses pulls);
+#       * the four Docker Hub images are mirrored as-is (fermi's egress IP
+#         hit Docker Hub's unauthenticated pull quota — `toomanyrequests`).
+#     Rebuild + re-push to the lab registry after any Dockerfile change,
+#     before the next GitOps deploy.
 #   - The Portainer edge agent lives in agent-compose.yml (D4), NOT here.
 # =============================================================================
 name: fermi-stack
@@ -37,7 +41,9 @@ services:
   # CORE DATABASES (Pinned to Volume 2 / NVMe SSD for Silence & High IOPS)
   # =========================================================================
   db:
-    image: postgres:16-alpine
+    # Docker Hub image mirrored into the lab registry (original tag kept):
+    # see the header note on Hub `toomanyrequests` + forced GitOps pulls.
+    image: 192.168.0.15:5000/lab/postgres:16-alpine
     container_name: nas_postgres
     restart: unless-stopped
     networks:
@@ -65,7 +71,9 @@ services:
       retries: 5
 
   pgadmin:
-    image: dpage/pgadmin4
+    # Mirrored into the lab registry as lab/pgadmin4 (dpage/pgadmin4:latest)
+    # — see the header note on Hub `toomanyrequests` + forced GitOps pulls.
+    image: 192.168.0.15:5000/lab/pgadmin4:latest
     container_name: nas_pgadmin
     restart: unless-stopped
     networks:
@@ -83,7 +91,9 @@ services:
       - db
 
   npm_db:
-    image: mariadb:10.11
+    # Mirrored into the lab registry as lab/mariadb:10.11 — see the header
+    # note on Hub `toomanyrequests` + forced GitOps pulls.
+    image: 192.168.0.15:5000/lab/mariadb:10.11
     container_name: npm_db
     restart: unless-stopped
     networks:
@@ -254,7 +264,9 @@ services:
   # NAS SYSTEM MONITORING (Lightweight telemetry for disk I/O, network)
   # =========================================================================
   netdata:
-    image: netdata/netdata:v2.0.3  # Pinned stable tag
+    # Mirrored into the lab registry as lab/netdata:v2.0.3 (pinned tag kept)
+    # — see the header note on Hub `toomanyrequests` + forced GitOps pulls.
+    image: 192.168.0.15:5000/lab/netdata:v2.0.3
     container_name: nas_netdata
     restart: unless-stopped
     networks:
