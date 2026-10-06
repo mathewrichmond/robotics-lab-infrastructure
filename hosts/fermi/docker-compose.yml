@@ -29,12 +29,34 @@
 #     Rebuild + re-push to the lab registry after any Dockerfile change,
 #     before the next GitOps deploy.
 #   - The Portainer edge agent lives in agent-compose.yml (D4), NOT here.
+#   - ASUSTOR DEVIATION (2026-10-06, PROVEN): Docker's embedded DNS
+#     (127.0.0.11:53 inside container netnamespaces) is NON-FUNCTIONAL on
+#     Asustor ADM bridge networks — `lookup <svc> on 127.0.0.11:53: read udp
+#     ...: connection refused` (observed in nas_minio-init logs + one-shot
+#     probes). Service-name resolution between containers therefore does NOT
+#     work here, even though /etc/resolv.conf points at 127.0.0.11.
+#     Mitigation, implemented below: every service gets a PINNED ipv4_address
+#     on lab_network, and every service that references another service by
+#     name carries extra_hosts "<name>:<pinned-ip>" entries. /etc/hosts is
+#     consulted before DNS, so resolution works without the embedded DNS
+#     (verified on this host: extra_hosts lines DO appear in /etc/hosts on
+#     Asustor bridge containers). If Docker ever fixes the embedded DNS here,
+#     the extra_hosts + ipam pins can be dropped (they are harmless if kept).
+#     Pinned map: db=.3 npm_db=.4 minio=.5 netdata=.6 pgadmin=.7
+#     mlflow=.8 model-dispatcher=.2 minio-init=.10
 # =============================================================================
 name: fermi-stack
 
 networks:
   lab_network:
     driver: bridge
+    # Asustor DNS mitigation (see header): pin every container to a fixed IP
+    # so the extra_hosts name->ip mappings below stay valid across redeploys.
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.21.0.0/16
+          gateway: 172.21.0.1
 
 services:
   # =========================================================================
@@ -47,7 +69,8 @@ services:
     container_name: nas_postgres
     restart: unless-stopped
     networks:
-      - lab_network
+      lab_network:
+        ipv4_address: 172.21.0.3  # Asustor DNS mitigation — see header
     user: "${PUID:-1000}:${PGID:-1000}"
     # D3: POSTGRES_PASSWORD comes from /var/lab/gitops/fermi.env (the postgres
     # entrypoint consumes it at startup; an environment: entry would OVERRIDE the
@@ -77,8 +100,12 @@ services:
     container_name: nas_pgadmin
     restart: unless-stopped
     networks:
-      - lab_network
-    user: "${PUID:-1000}:${PGID:-1000}"
+      lab_network:
+        ipv4_address: 172.21.0.7  # Asustor DNS mitigation — see header
+    # NOTE (2026-10-06): deliberately runs as ROOT. The dpage/pgadmin4 image
+    # crash-looped with `user: 1000:1000` (its entrypoint needs root for
+    # /var/log/pgadmin and `getpwuid(uid 1000)` fails). pgadmin is stateless
+    # (no volumes), so running root has no data-permission impact.
     # D3: PGADMIN_DEFAULT_PASSWORD comes from /var/lab/gitops/fermi.env (pgadmin
     # reads it at startup — runtime env, not parse time).
     environment:
@@ -97,7 +124,8 @@ services:
     container_name: npm_db
     restart: unless-stopped
     networks:
-      - lab_network
+      lab_network:
+        ipv4_address: 172.21.0.4  # Asustor DNS mitigation — see header
     user: "${PUID:-1000}:${PGID:-1000}"
     ports:
       - "3306:3306"
@@ -126,7 +154,8 @@ services:
     container_name: nas_minio
     restart: unless-stopped
     networks:
-      - lab_network
+      lab_network:
+        ipv4_address: 172.21.0.5  # Asustor DNS mitigation — see header
     user: "${PUID:-1000}:${PGID:-1000}"
     command: server /data --console-address ":9001"
     # D3: MINIO_ROOT_PASSWORD comes from /var/lab/gitops/fermi.env (MinIO reads it at startup).
@@ -168,7 +197,12 @@ services:
     env_file:
       - /var/lab/gitops/fermi.env
     networks:
-      - lab_network
+      lab_network:
+        ipv4_address: 172.21.0.10  # Asustor DNS mitigation — see header
+    # embedded DNS is dead on Asustor (header note): the entrypoint's
+    # `http://minio:9000` must resolve via /etc/hosts, not 127.0.0.11.
+    extra_hosts:
+      - "minio:172.21.0.5"
     depends_on:
       minio:
         condition: service_healthy
@@ -190,7 +224,14 @@ services:
     container_name: nas_mlflow
     restart: unless-stopped
     networks:
-      - lab_network
+      lab_network:
+        ipv4_address: 172.21.0.8  # Asustor DNS mitigation — see header
+    # embedded DNS is dead on Asustor (header note): the backend store URI
+    # below (`@db:5432`) and MLFLOW_S3_ENDPOINT_URL (`http://minio:9000`) must
+    # resolve via /etc/hosts, not 127.0.0.11.
+    extra_hosts:
+      - "db:172.21.0.3"
+      - "minio:172.21.0.5"
     depends_on:
       db:
         condition: service_healthy
@@ -238,7 +279,14 @@ services:
     container_name: nas_model_dispatcher
     restart: unless-stopped
     networks:
-      - lab_network
+      lab_network:
+        ipv4_address: 172.21.0.2  # Asustor DNS mitigation — see header
+    # embedded DNS is dead on Asustor (header note): MLFLOW_TRACKING_URI
+    # (http://mlflow:5000) and MINIO_ENDPOINT (http://minio:9000) must resolve
+    # via /etc/hosts, not 127.0.0.11.
+    extra_hosts:
+      - "mlflow:172.21.0.8"
+      - "minio:172.21.0.5"
     ports:
       - "5050:5050"   # Expose webhook endpoint for MLflow callbacks
     environment:
@@ -270,7 +318,8 @@ services:
     container_name: nas_netdata
     restart: unless-stopped
     networks:
-      - lab_network
+      lab_network:
+        ipv4_address: 172.21.0.6  # Asustor DNS mitigation — see header
     ports:
       - "19999:19999"
     environment:
