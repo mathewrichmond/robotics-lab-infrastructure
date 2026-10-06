@@ -32,6 +32,13 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - /var/lib/docker/volumes:/var/lib/docker/volumes
       - /var/infra-data/portainer/edge-agent:/data
+      # The agent's compose resolver runs INSIDE this container, so D3 env_file
+      # paths (absolute host paths, /var/lab/gitops/oppy.env) must be visible
+      # here: bind the host's GitOps env dir read-only. Oppy's current compose
+      # has no env_file (all vars carry safe defaults), so an empty dir is
+      # fine; the dir is created root-owned by the docker daemon at agent
+      # start. Nothing is ever written through this mount.
+      - /var/lab/gitops:/var/lab/gitops:ro
     networks:
       - lab_network
     extra_hosts:
