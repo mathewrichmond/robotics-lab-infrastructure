@@ -15,7 +15,20 @@
 # Portainer endpoints are recreated.
 #
 # Outbound-only tunnel to Shannon's Portainer edge endpoint server (:8000).
-# extra_hosts maps bare `portainer` -> Shannon's LAN IP (no DNS zone resolves it).
+#
+# ASUSTOR-ONLY DEVIATION (2026-10-06): fermi runs `network_mode: host` instead
+# of the lab_network bridge used by spark/oppy. fermi's docker bridge NAT does
+# not reach the LAN: the agent container's poll to http://portainer:9000
+# (== 192.168.0.15:9000) timed out for 11+ min while the fermi HOST reached
+# the same address instantly — so the agent rides the host network stack
+# directly (proven-good path). Consequences:
+#   * `portainer` (baked into the EDGE_KEY as `http://portainer:9000|
+#     portainer:8000|...`) resolves via the fermi host's /etc/hosts line
+#     `192.168.0.15 portainer` (fermi-edge-hostnet-fix.sh adds it; PERSIST IT —
+#     Asustor may regenerate /etc/hosts; a boot unit should re-add it).
+#   * the agent's API port 9001 binds on the fermi host (LAN-only concern).
+# If Asustor's bridge NAT is ever fixed, this file may revert to the bridge +
+# extra_hosts shape used by hosts/spark-902f/agent-compose.yml.
 # =============================================================================
 name: fermi-agent
 services:
@@ -28,6 +41,13 @@ services:
       AGENT_CLUSTER_ADDR: "unix:///var/run/docker.sock"
       EDGE_ID: ${PORTAINER_EDGE_AGENT_ID}
       EDGE_KEY: ${PORTAINER_EDGE_KEY}
+      # Asustor-only: with host networking the agent API binds 0.0.0.0:PORT on
+      # the NAS host itself; the default 9001 is already taken there (2026-10-06
+      # first host-net attempt crash-looped with 'bind: address already in
+      # use'). 29001 is a quiescent pick; the gateway never dials this port
+      # directly (all gateway->agent traffic rides the agent's outbound
+      # WebSocket tunnel), so it is safe to move.
+      AGENT_PORT: "29001"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - /var/lib/docker/volumes:/var/lib/docker/volumes
@@ -39,11 +59,6 @@ services:
       # the cutover's sudo step pre-creates it and seeds fermi.env; nothing is
       # ever written through this mount.)
       - /var/lab/gitops:/var/lab/gitops:ro
-    networks:
-      - lab_network
-    extra_hosts:
-      - "portainer:192.168.0.15"
-
-networks:
-  lab_network:
-    driver: bridge
+    # Asustor-only: host networking (bridge NAT broken on fermi — see header).
+    # `portainer` hostname resolves via the host /etc/hosts line, not extra_hosts.
+    network_mode: host
