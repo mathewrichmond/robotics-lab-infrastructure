@@ -155,7 +155,14 @@ colima delete -f
 # 2. Rebuild with the EXACT spec (bare `colima start` uses the 2CPU/2GiB
 #    template — this is the #1 gotcha). Spec also backed up in
 #    $LATEST/macstate/colima/colima.json
-colima start --cpu 4 --memory 20 --disk 100 --root-disk 20 --arch x86_64
+#    NOTE: `colima delete` (without --data) wipes the VM ROOT disk, which holds
+#    /var/gateway-data/* (Vault raft store, NPM config/data/letsencrypt,
+#    authentik pg data — all bind-mounted from the VM root). The 100GB DOCKER
+#    DATA disk (named volumes, images, stopped containers) is PRESERVED.
+#    Bridged networking requires the flags below at creation time; a post-hoc
+#    edit of ~/.colima/default/colima.yaml does NOT stick (it is regenerated).
+colima start --cpu 4 --memory 20 --disk 100 --root-disk 20 --arch x86_64 \
+             --network-mode bridged --network-address --network-interface en0
 
 # 3. Restore the volumes (all 7) into the fresh VM's docker
 LIMA_HOME=$HOME/.colima/_lima limactl shell colima -- sudo sh -c '
@@ -172,6 +179,42 @@ bash ~/gateway-stack/boot-bringup.sh
 
 # 6. If any single store came up bad, do the surgical restore from 5.2.
 ```
+
+### 5.3a Incident log: 2026-10-05 bridged-mode recreate wiped /var/gateway-data
+
+The 2026-10-05 switch to bridged mode required recreating the Colima VM
+instance, which **wiped the VM root disk** — every bind-mounted store under
+`/var/gateway-data/*` was lost (Vault raft files, NPM `config`/`data`/
+`letsencrypt`, authentik Postgres data (bind, NOT a named volume), NPM's JWT
+keypair at `data/keys.json`). The docker data disk survived: named volumes
+(NPM MariaDB `npm_db_data`, UPSNap SQLite `upsnap_data`), images, and stopped
+containers.
+
+Recovery performed (sources: `$LATEST=/Volumes/shannon-backup/shannon/20261005-133343`
+plus the 2026-09-16 raw Vault capture in `~/gateway-stack/backups/`):
+
+- **Vault:** restored the Sep-16 raw raft store (`vault.db` + `raft/raft.db`,
+  byte-exact MD5-verified) into the fresh bind mount, then layered the Oct-5
+  13:34 snapshot on top — **Vault 2.x CLI: `vault operator raft snapshot restore`**
+  (the 1.x `vault operator snapshot restore` path no longer exists). Unseal via
+  `auto_unseal.py` (3-of-5 shares from `vault-unseal-keys.json`).
+- **Authentik:** recreated the Postgres container, loaded `dumps/authentik.sql.gz`
+  into the empty DB (`6 users, 2 outposts` verified).
+- **NPM:** MariaDB named volume survived (rules/certs/tokens rows intact), but:
+  - `/data/keys.json` (the JWT keypair NPM signs API tokens with) was wiped →
+    NPM regenerated it → **every previously issued NPM API token is dead** —
+    re-issue `NPM_API_TOKEN` in `~/gateway-stack/.env` (admin login →
+    `/tokens?expiry=365d` on the backend `:3000`).
+  - Admin password hash was in the surviving DB, but the *plaintext* is
+    single-use-recoverable; this time it was reset directly via SQL
+    (argon2 hash of the new password into `user.password`, new password saved
+    to a 0600 file on the Mac).
+  - Wiped `/etc/letsencrypt` (ACME state + issued PEMs) → manually re-ran the
+    letsencrypt DNS challenge for `npm-1` (Cloudflare provider, certbot inside
+    the NPM container), `chown -R 1000:1000 /etc/letsencrypt`, then no-op PUTs
+    on all proxy hosts to regenerate the 14 vhost confs.
+- **Bridged WoL:** with the VM on the lab VLAN, in-VM UDP:9 magic packets were
+  captured on the Mac's en0 — see `docs/upssnap-power-monitoring.md` update note.
 
 ### 5.4 Total Mac disk failure (new Mac, same account)
 

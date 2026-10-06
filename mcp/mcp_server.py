@@ -41,6 +41,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 from typing import Any
 
@@ -71,6 +72,16 @@ AUTHENTIK_API_TOKEN = _env("AUTHENTIK_API_TOKEN")
 UPSNAP_SUPERUSER_EMAIL = _env("UPSNAP_SUPERUSER_EMAIL")
 UPSNAP_SUPERUSER_PASSWORD = _env("UPSNAP_SUPERUSER_PASSWORD")
 NPM_API_TOKEN = _env("NPM_API_TOKEN")
+
+# --- Vault token self-renewal --------------------------------------------------------
+# This lab's Vault 2.x server caps token TTLs at 30d (720h) and exposes no sys/config
+# endpoint to raise the ceiling, so the lab_mcp token must be renewed in-process to
+# stay valid long-term. renew-self resets the lease on the SAME token string; the
+# daemon thread below runs every LAB_MCP_VAULT_TOKEN_RENEW_EVERY (default 3d) and
+# requests a LAB_MCP_VAULT_TOKEN_RENEW_LEASE (default 30d, clamped to the token's
+# max TTL by the server). Disable with LAB_MCP_VAULT_TOKEN_RENEW=0.
+VAULT_TOKEN_RENEW_EVERY = int(_env("LAB_MCP_VAULT_TOKEN_RENEW_EVERY", str(3 * 24 * 3600)))
+VAULT_TOKEN_RENEW_LEASE = int(_env("LAB_MCP_VAULT_TOKEN_RENEW_LEASE", str(30 * 24 * 3600)))
 
 MCP_AUTH_TOKEN = _env("MCP_AUTH_TOKEN", "dev-insecure-token-change-me")
 ALLOW_WRITES = os.environ.get("MCP_ALLOW_WRITES", "").strip() == "1"
@@ -1125,11 +1136,46 @@ async def lab_http_get(base_url: str, path: str, token_header_value: str | None 
 # ----------------------------------------------------------------------------- entry --
 
 
+def _vault_token_renew_loop() -> None:
+    """Daemon thread: keep the module-level VAULT_TOKEN alive via renew-self.
+
+    Uses stdlib urllib (not the async httpx helper) so it can run on a plain
+    thread without touching the event loop. Failures are logged and retried on
+    the next cycle; the thread never exits on its own.
+    """
+    import urllib.request
+
+    time.sleep(5)  # let the HTTP server come up first
+    while True:
+        try:
+            req = urllib.request.Request(
+                f"{VAULT_BASE_URL}/v1/auth/token/renew-self",
+                data=json.dumps({"lease_duration": VAULT_TOKEN_RENEW_LEASE}).encode(),
+                headers={"X-Vault-Token": VAULT_TOKEN, "Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+                info = json.loads(resp.read() or b"{}")
+            auth = info.get("auth") or {}
+            print(
+                f"[lab-mcp] vault token renewed "
+                f"(lease {auth.get('lease_duration')}s, "
+                f"explicit_max {auth.get('client_token_meta', {}).get('explicit_max_ttl')}s)",
+                flush=True,
+            )
+        except Exception as exc:  # keep the daemon alive across outages/reseals
+            print(f"[lab-mcp] vault token renew failed (retrying next cycle): {exc}", flush=True)
+        time.sleep(VAULT_TOKEN_RENEW_EVERY)
+
+
 def main() -> None:
     host = _env("LAB_MCP_HOST", "0.0.0.0")
     port = int(_env("LAB_MCP_PORT", "9100"))
     auth_mode = "bearer" if (MCP_AUTH_TOKEN and MCP_AUTH_TOKEN != "dev-insecure-token-change-me") else "NONE (insecure!)"
     print(f"[lab-mcp-server] listening on http://{host}:{port}/mcp (auth={auth_mode}, writes={'ON' if ALLOW_WRITES else 'OFF'})")
+    if VAULT_TOKEN and _env("LAB_MCP_VAULT_TOKEN_RENEW", "1") != "0":
+        threading.Thread(target=_vault_token_renew_loop, name="vault-token-renew", daemon=True).start()
+        print(f"[lab-mcp] vault token auto-renewal started (every {VAULT_TOKEN_RENEW_EVERY}s)", flush=True)
     mcp.run(transport="http", host=host, port=port)
 
 
