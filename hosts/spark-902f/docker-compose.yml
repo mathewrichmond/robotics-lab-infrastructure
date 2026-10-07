@@ -135,10 +135,20 @@ services:
       # engine startup with "Failed to promote local KV cache specs" (verified
       # 2026-10-07). The connector is bundled in vLLM 0.29.0 and the lmcache
       # package ships in this image, so no pip install happens at boot. The
-      # flag is wired into the serve line by vllm-entrypoint.sh (KV_ARGS). 
+      # flag is wired into the serve line by vllm-entrypoint.sh (KV_ARGS).
       # Additive: unset VLLM_KV_TRANSFER_CONFIG to fall back to per-node-only
       # prefix caching.
-      - 'VLLM_KV_TRANSFER_CONFIG=${VLLM_KV_TRANSFER_CONFIG:-{"kv_connector":"LMCacheMPConnector","kv_role":"kv_both","kv_connector_extra_config":{"lmcache.mp.server_urls":"tcp://192.168.0.164:5555"}}}'
+      # ⚠ `lmcache.mp.isolated_ipc: true` (MUST match the server's
+      # `--isolated-ipc` flag): this service and the `lmcache` service run in
+      # SEPARATE containers with `ipc=private` (each its own 64MB /dev/shm).
+      # The default CudaIPCWrapper shares tensors via torch's `_share_cuda_`
+      # storage IPC, which needs a shared /dev/shm → the server fails to map
+      # the client's KV-cache handles (`CUDA error: mapping of buffer object
+      # failed` at register → 300s engine register timeout → EngineCore crash;
+      # verified 2026-10-07). isolated_ipc selects the driver-level
+      # RawCudaIPCWrapper (cudaIpcGetMemHandle/OpenMemHandle rendezvous in the
+      # nvidia kernel driver), which works across fully isolated containers.
+      - 'VLLM_KV_TRANSFER_CONFIG=${VLLM_KV_TRANSFER_CONFIG:-{"kv_connector":"LMCacheMPConnector","kv_role":"kv_both","kv_connector_extra_config":{"lmcache.mp.server_urls":"tcp://192.168.0.164:5555","lmcache.mp.isolated_ipc":true}}}'
       # lmcache version the entrypoint upgrades to when the connector is enabled
       # (image ships 0.5.4, which is not vLLM-0.29.0-compatible for this hybrid
       # model; 0.5.5 is — matches oppy). The entrypoint pip-installs it
@@ -211,7 +221,14 @@ services:
     volumes:
       - ${LAB_REPO_DIR:-/home/labadmin/robotics-lab-infrastructure}/hosts/spark-902f/lmcache-server-entrypoint.sh:/usr/local/bin/lmcache-server-entrypoint.sh:ro
     entrypoint: ["bash", "/usr/local/bin/lmcache-server-entrypoint.sh"]
-    command: ["server", "--host", "0.0.0.0", "--port", "5555", "--chunk-size", "${LMCACHE_CHUNK_SIZE:-1568}", "--l1-size-gb", "${LMCACHE_L1_GB:-8}", "--eviction-policy", "LRU", "--disable-observability"]
+    # `--isolated-ipc`: the containers are `ipc=private` (no shared /dev/shm),
+    # so the default CudaIPCWrapper (torch `_share_cuda_` storage IPC) cannot
+    # map the clients' KV-cache handles — verified `CUDA error: mapping of
+    # buffer object failed` at register (2026-10-07). This flag selects the
+    # driver-level RawCudaIPCWrapper, which rendezvous in the nvidia kernel
+    # driver and work across fully isolated containers. MUST match the
+    # clients' `lmcache.mp.isolated_ipc` connector config.
+    command: ["server", "--host", "0.0.0.0", "--port", "5555", "--chunk-size", "${LMCACHE_CHUNK_SIZE:-1568}", "--l1-size-gb", "${LMCACHE_L1_GB:-8}", "--eviction-policy", "LRU", "--disable-observability", "--isolated-ipc"]
     environment:
       # Same knob as the vllm service — server and client must run one version.
       - LMCACHE_VERSION=${LMCACHE_VERSION:-0.5.5}
