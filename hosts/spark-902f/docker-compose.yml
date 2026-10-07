@@ -182,11 +182,19 @@ services:
   #   degrades to local prefix caching). Watch spark_lmcache RSS under heavy
   #   sustained traffic; restart the container to reclaim. No Valkey/redis
   #   needed — this server IS the shared store.
+  # - Chunk size MUST be a multiple of this model's vLLM attention block size.
+  #   vLLM pins the block size to 1568 tokens for qwen3.8/fp8 on this image
+  #   ("Setting attention block size to 1568 tokens ... to ensure attention
+  #   page size is >= mamba page size"); the MP connector asserts
+  #   `chunk_size % block_size == 0` and crash-loops the engine otherwise.
+  #   The server default is 256 (NOT a multiple of 1568) => set
+  #   ${LMCACHE_CHUNK_SIZE} explicitly. Bump it only to another multiple of the
+  #   observed block size if the model/image/dtype changes.
   lmcache:
     image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.29.0-aarch64-cu129-ubuntu2404}   # ships the lmcache ZMQ server CLI; reuses the vllm image
     container_name: spark_lmcache
     entrypoint: ["/usr/local/bin/lmcache"]
-    command: ["server", "--host", "0.0.0.0", "--port", "5555", "--l1-size-gb", "${LMCACHE_L1_GB:-8}", "--eviction-policy", "LRU", "--disable-observability"]
+    command: ["server", "--host", "0.0.0.0", "--port", "5555", "--chunk-size", "${LMCACHE_CHUNK_SIZE:-1568}", "--l1-size-gb", "${LMCACHE_L1_GB:-8}", "--eviction-policy", "LRU", "--disable-observability"]
     runtime: nvidia          # import-time device inference needs a visible GPU (crashes CPU-only — verified)
     ports:
       - "192.168.0.164:${LMCACHE_MP_PORT:-5555}:5555"   # DAC IP so oppy's engine reaches it peer-to-peer on the 100G link, not the uplink
