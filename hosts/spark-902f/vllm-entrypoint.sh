@@ -94,15 +94,25 @@ fi
 # the lab's shared prefix-KV cache: prefix-KV blocks it stores are published to
 # the shared LMCache server (spark-902f, published on the DAC IP) and it
 # fetches blocks published by the peer node, so a conversation routed from one
-# node to the other does not pay full prefill. The LMCacheMPConnector is
-# bundled in vLLM 0.29.0 and the lmcache package ships in the vllm image, so
-# no pip install is needed here (a full-deps pip install would upgrade the
-# pinned torch/CUDA wheels and break the image). MUST be the MP connector:
-# it declares HMA support, which this GDN hybrid-attention model requires at
-# engine startup (the plain LMCacheConnectorV1 crashes with "Failed to
-# promote local KV cache specs").
+# node to the other does not pay full prefill. MUST be the MP connector: it
+# declares HMA support, which this GDN hybrid-attention model requires at
+# engine startup (the plain LMCacheConnectorV1 crashes with "Failed to promote
+# local KV cache specs").
+#
+# LMCache version: the aarch64 vllm image ships lmcache 0.5.4, whose hybrid-model
+# KV-layout detection imports a vLLM symbol (get_kv_cache_layout) that no longer
+# exists in vLLM 0.29.0, so the GDN hybrid model crash-loops at register_kv_caches
+# with "Unsupported kv_layout: none". 0.5.5 (the version oppy ships) uses the
+# current vLLM layout API, so when the connector is enabled we upgrade to
+# ${LMCACHE_VERSION:-0.5.5}. --no-deps: the image already ships every runtime
+# dependency, and a full-deps install would upgrade the pinned torch/CUDA wheels
+# and break the image (verified 2026-10-07).
 KV_ARGS=()
 if [ -n "${VLLM_KV_TRANSFER_CONFIG:-}" ]; then
+    if ! python3 -c "import lmcache,sys; sys.exit(0 if lmcache.__version__=='${LMCACHE_VERSION:-0.5.5}' else 1)" 2>/dev/null; then
+        echo "[vllm-entrypoint] upgrading lmcache to ${LMCACHE_VERSION:-0.5.5} (--no-deps; image ships the runtime deps)..." >&2
+        pip install --no-cache-dir --no-deps "lmcache==${LMCACHE_VERSION:-0.5.5}"
+    fi
     KV_ARGS+=(--kv-transfer-config "${VLLM_KV_TRANSFER_CONFIG}")
 fi
 KV_ARGS_EXPANDED=()

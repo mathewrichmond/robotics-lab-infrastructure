@@ -62,7 +62,7 @@ the second node. Architecture:
 | Piece | Where | What |
 |---|---|---|
 | `spark_lmcache` service | spark-902f (`hosts/spark-902f/docker-compose.yml`, service `lmcache`) | LMCache **ZMQ+HTTP multiprocess server** — the `lmcache server` CLI (lmcache 0.5.4) shipped in the vllm image; L1 store = pinned host RAM, LRU-evicted, no persistence (`--l1-size-gb ${LMCACHE_L1_GB:-8}`), chunk size `--chunk-size ${LMCACHE_CHUNK_SIZE:-1568}`. ⚠ Must be the ZMQ `lmcache server`, NOT the legacy plain-socket `lmcache_server` CLI: the connector speaks ZMQ, so a plain-socket port accepts a raw connect but the ZMQ handshake never completes → 300s connector timeout + engine crash-loop (verified 2026-10-07). The chunk size must be a multiple of the model's vLLM block size (1568 for qwen3.8/fp8 on this image; server default 256 is not, so set it explicitly). Published on the **DAC IP** `192.168.0.164:5555` so oppy reaches it peer-to-peer on the 100G link. |
-| `LMCacheMPConnector` | both vLLM engines (`VLLM_KV_TRANSFER_CONFIG` env → `--kv-transfer-config`, wired by each `vllm-entrypoint.sh`) | `kv_role: kv_both` (publish + fetch) pointing at `tcp://192.168.0.164:5555`. |
+| `LMCacheMPConnector` | both vLLM engines (`VLLM_KV_TRANSFER_CONFIG` env → `--kv-transfer-config`, wired by each `vllm-entrypoint.sh`) | `kv_role: kv_both` (publish + fetch) pointing at `tcp://192.168.0.164:5555`. ⚠ The aarch64 image ships **lmcache 0.5.4**, whose hybrid-model KV-layout detection is not vLLM-0.29.0-compatible (it imports a removed vLLM symbol → `Unsupported kv_layout: none` crash for this GDN model). The spark entrypoint therefore upgrades the **client** to **lmcache ${LMCACHE_VERSION:-0.5.5}** (what oppy ships) with `pip install --no-deps` when the connector is enabled — matches oppy and fixes the layout bug. The ZMQ **server stays on the image's 0.5.4** (its ZMQ wire protocol is stable across the 0.5.4→0.5.5 client bump; if a server/client protocol mismatch ever shows up, bump the server the same way). |
 | `VLLM_KV_CACHE_DTYPE=fp8` | both | pins identical block dtype so shared blocks are byte-identical across engines. |
 
 **Why the MP connector specifically (not the plain `LMCacheConnectorV1`):** this
@@ -71,10 +71,15 @@ A connector that doesn't declare `SupportsHMA` forces the hybrid manager off, an
 vLLM then dies at engine startup with `ValueError: Failed to promote local KV
 cache specs to one unified type` (verified 2026-10-07: the V1 connector
 crash-looped spark; the MP connector — which ships in vLLM 0.29.0 and declares
-HMA — boots cleanly). The lmcache package (0.5.4) ships in the aarch64 image;
-the x86 image's connector works the same way via vLLM's built-in fallback — no
-pip install anywhere (a full-deps `pip install lmcache` upgrades the pinned
-torch/CUDA wheels and breaks the image).
+HMA — boots cleanly). The aarch64 image ships **lmcache 0.5.4**, but that build
+is not vLLM-0.29.0-compatible for this hybrid model: its KV-layout lookup imports
+a vLLM symbol (`get_kv_cache_layout`) that no longer exists, so the engine
+crash-loops at `register_kv_caches` with `ValueError: Unsupported kv_layout:
+none`. The entrypoint therefore upgrades the engine's lmcache to
+**${LMCACHE_VERSION:-0.5.5}** (the version oppy's x86 image ships, whose layout
+lookup uses the current vLLM API) via `pip install --no-deps` — the image already
+ships every runtime dependency, so the upgrade is safe (a *full-deps* install is
+what would break the pinned torch/CUDA wheels; `--no-deps` avoids that).
 
 **Verify data is actually moving:**
 
