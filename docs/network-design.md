@@ -28,7 +28,7 @@ Two subnets are defined for the lab — **Control plane** `192.168.0.0/24` is li
 |  |  |  | nfs | 2049 |  | Centralized Storage (NFS) |
 |  |  | 192.168.0.149 |  |  |  | **Planned, not implemented.** Fermi's AS5404T has no SFP+/10GbE port — only two 2.5GbE copper NICs (see *Fermi bond0* below). All Fermi data traffic rides `bond0` @ `.148`. |
 | NVIDIA DGX Spark | spark-902f.local | 192.168.0.163 | ssh | 22 |  | Multi-uplink: 2.5GbE control plane + two SFP/10GbE NICs |
-|  |  |  | http | 3000 | [https://spark-admin.robotics-lab.org](https://spark-admin.robotics-lab.org) | Open WebUI Model Dashboard |
+|  |  |  | http | 3000 | [https://ui.robotics-lab.org](https://ui.robotics-lab.org) | Open WebUI Model Dashboard (re-homed off `spark-admin.robotics-lab.org` 2026-10-06) |
 |  |  |  | vllm | 8000 |  | OpenAI-compatible inference |
 |  |  | 192.168.0.164 |  |  |  | 100 GbE direct DAC data link to oppy (`.156`) — re-cabled 2026-10-06, no longer a switch uplink |
 |  |  | 192.168.0.165 |  |  |  | Mellanox 100 GbE data uplink — **no lease, switch under repair**; Fermi NFS no longer rides this (now on 10 GbE uplinks `.167`/`.166`) |

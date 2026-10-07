@@ -4,6 +4,8 @@
 **Last Updated:** 2026-08-10  
 **Goal:** Get all services running and integrated across ALL nodes so you can start ML research instead of infrastructure work.
 
+> **Superseded items (2026-10-06/07):** this is a point-in-time bringup tracker. The OpenHands rows are stale — OpenHands was **re-homed from spark to shannon** (`dev_openhands`, `openhands.robotics-lab.org`) and spark's `spark_openhands` TODO is **superseded / cancel**. The `router.robotics-lab.org` plan became `llm.robotics-lab.org` (LIVE on shannon :4000). Current service locations: `docs/service-registry.md`, `docs/proxy-mapping.md`, `docs/remote-ops-runbook.md`.
+
 ---
 
 ## Architecture Overview
