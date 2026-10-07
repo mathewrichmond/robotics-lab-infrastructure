@@ -123,23 +123,6 @@ services:
       - VLLM_LINEAR_BACKEND=${VLLM_LINEAR_BACKEND:-triton}   # ⚠ default is triton here (NOT b12x): base image lacks the vllm[b12x] extra; cutlass crashes on sm_120. See .env comment.
       - VLLM_TOOL_PARSER=${VLLM_TOOL_PARSER:-qwen3_xml}       # structured OpenAI tool_calls for Qwen3_5 (hermes does NOT structure it); see .env comment
       - VLLM_REASONING_PARSER=${VLLM_REASONING_PARSER:-qwen3}  # routes CoT into separate `reasoning` field like Ollama's reasoning_content
-      # --- Cross-host shared KV cache over the 100G DAC (2026-10-07) --------
-      # docs/scaling-inference-nodes.md "Shared KV cache". kv_both = this
-      # engine both PUBLISHES its prefix-KV blocks to the shared store and
-      # FETCHES blocks published by the peer (oppy), so a conversation that
-      # the router sends from one node to the other skips re-prefill. The
-      # store is the Valkey service below, bound to the DAC IP .164; oppy's
-      # vllm points at the same URL, so blocks written by either engine are
-      # readable by both over the direct 100G link. LMCache is pip-installed
-      # by the entrypoint at boot (--no-deps; see the entrypoint comment).
-      # Rollback = drop VLLM_KV_TRANSFER_CONFIG from both compose files and
-      # redeploy: the connector is additive, behavior reverts to today's
-      # per-node-only prefix cache with no other change.
-      - 'VLLM_KV_TRANSFER_CONFIG=${VLLM_KV_TRANSFER_CONFIG:-{"kv_connector":"LMCacheConnectorV1","kv_role":"kv_both","kv_connector_extra_config":{"remote_url":"redis://192.168.0.164:6379","max_local_cpu_size":8}}}'
-      - LMCACHE_VERSION=${LMCACHE_VERSION:-0.5.5}
-      # fp8 = matches oppy's production KV dtype so shared blocks are
-      # byte-identical on both sides of the DAC (also halves remote bytes).
-      - VLLM_KV_CACHE_DTYPE=${VLLM_KV_CACHE_DTYPE:-fp8}
     entrypoint: ["bash", "/usr/local/bin/vllm-entrypoint.sh"]   # MUST override image ENTRYPOINT (["vllm","serve"]) — otherwise Docker appends this as args to `vllm serve`, producing "unrecognized arguments" and a crash-loop. See Known Caveats / bring-up notes if you ever change how models are resolved.
     healthcheck:
       # ⚠ image ships only `python3` (no bare `python`) — the original CMD used python and could NEVER pass. Fixed 2026-09-20.
@@ -152,40 +135,7 @@ services:
     networks:
       - lab_network
       - lab_network_10g
-  # =========================================================================
-  # VALKEY — SHARED KV-CACHE STORE FOR THE 100G DAC (spark <-> oppy)
-  # ---------------------------------------------------------------------------
-  # Remote store for the LMCache connector on BOTH vLLM engines (this one +
-  # oppy_vllm, which points at the same URL): prefix-KV blocks are written
-  # here by either engine and fetched by the other over the direct 100G DAC
-  # (docs/scaling-inference-nodes.md "Shared KV cache"). Pure-RAM + LRU
-  # eviction, no persistence — KV cache blocks are ephemeral by definition,
-  # losing them on restart is a cache miss, not data loss.
-  # Bound to the DAC IP .164 so ALL store traffic rides the 100G direct
-  # link (enp1s0f1np1) instead of the 10G uplinks. Default 16 GB holds
-  # several thousand fp8 KV blocks; raise with VALKEY_MAXMEMORY if the
-  # prefix-cache hit rate plateaus (spark has ~50 GiB headroom).
-  valkey:
-    image: ${VALKEY_IMAGE:-valkey/valkey:8-alpine}
-    container_name: spark_valkey
-    command:
-      - valkey-server
-      - --maxmemory
-      - ${VALKEY_MAXMEMORY:-16gb}
-      - --maxmemory-policy
-      - allkeys-lru
-      - --appendonly
-      - "no"
-      - --save
-      - ""
-    ports:
-      - "192.168.0.164:6379:6379"   # DAC-bound; unreachable from the 10G/control LAN by design
-    healthcheck:
-      test: ["CMD", "valkey-cli", "ping"]
-      interval: 15s
-      timeout: 3s
-      retries: 5
-    restart: unless-stopped
+
   # ─── Ollama RETIRED 2026-09-20 ────────────────────────────────────────────
   # The former `ollama` service (spark_ollama, :11434) has been removed — vLLM is
   # the sole LLM inference engine and the bare-metal `ollama` systemd service was

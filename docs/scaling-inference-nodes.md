@@ -53,65 +53,7 @@ Tiered by effort vs. payoff; do these in order, don't skip ahead:
 2. **L7 router selecting upstream by `model` + failover — IMPLEMENTED as the LiteLLM router.** The concrete implementation of this tier is the `litellm` compose profile in [`hosts/oppy/docker-compose.yml`](../hosts/oppy/docker-compose.yml) (`config/litellm-config.yaml`): an OpenAI-compatible front door (`:4000`) that fans out to spark-902f `.163:8000` + oppy `.17:8000` with round-robin + failover, plus a `qwen3.8-long` alias pinned to the GB10. **Note (2026-10-05):** oppy now also holds the full 262K window via the local NVFP4 checkpoint, so the `qwen3.8-long` alias is best treated as a *routing preference* for the GB10's larger session budget rather than a hard host ceiling. **Note (2026-10-06): the router has moved to its production home on shannon.local** — the always-on gateway — so the single front door survives a spark/oppy restart. Compose service `core_litellm` (`hosts/shannon/docker-compose.yml`, `:4000`), config `hosts/shannon/services/litellm/config.yaml`, master key `LITELLM_MASTER_KEY` in `~/gateway-stack/.env`. Clients (OpenHands, Open WebUI, code-server's vllm-copilot) point at it via `http://litellm:4000/v1` (docker-internal, from lab containers) or `http://192.168.0.15:4000/v1` (LAN), NPM hostname `llm.robotics-lab.org` (see `docs/proxy-mapping.md`). The oppy `router` profile is now retired/legacy. Model quirk: `qwen3.8` responses carry `reasoning_content` — clients should send `max_tokens:200` + `reasoning_effort:"low"`, else the reasoning eats the token budget and `content` comes back empty.
 3. **Load-aware routing from `/metrics` (:9005).** vLLM exposes queue depth, running/waiting requests, prefix-cache hit rate, KV utilization — scrape both nodes into Prometheus (both are wired in `templates/prometheus.yml.j2` now: netdata at `.163:19999`/`.17:19999` and the `vllm` job at `.163:9005`/`.17:9005`), then switch the router's `routing_strategy` to `latency-based-routing`. Only worth enabling once tier 2 is proven stable and traffic is actually uneven enough that it matters.
 
-## Shared KV cache across the two nodes (2026-10-07)
-
-The two engines now share a prefix-KV cache over the 100 GbE DAC, so a
-conversation that the router routes from one node to the other does NOT pay
-full prefill cost: whichever engine got the prefix first publishes its KV
-blocks to a shared store, and the other engine fetches them on a cache miss.
-
-**Architecture:**
-
-| Piece | Where | Role |
-|---|---|---|
-| `valkey/valkey:8-alpine` service (`spark_valkey`) | spark-902f, bound to the DAC IP `192.168.0.164:6379` | shared remote KV store — pure RAM, `allkeys-lru`, 16 GB default (`VALKEY_MAXMEMORY`), no persistence (blocks are ephemeral) |
-| vLLM `--kv-transfer-config` `LMCacheConnectorV1`, `kv_role: kv_both` | both `vllm` services (`VLLM_KV_TRANSFER_CONFIG` in each compose, git-safe default) | each engine publishes its prefix-KV blocks to the store and fetches blocks published by the peer; LMCache also keeps a small local CPU tier (`max_local_cpu_size: 8` GB) |
-| LMCache 0.5.5 | pip-installed at boot by `vllm-entrypoint.sh` (`--no-deps`; the image ships all runtime deps) | the connector library; do NOT install with full deps — it upgrades the pinned torch/CUDA wheels and breaks the image |
-
-All store traffic rides the direct 100 GbE link (DAC `.164` ↔ `.156`), not
-the control LAN: both engines reach the store via `redis://192.168.0.164:6379`
-(host-kernel-routed onto the DAC on each side; containers verified reaching
-the peer's vLLM over the DAC in <5 ms). Both engines pin `fp8` KV cache
-(`VLLM_KV_CACHE_DTYPE`) so blocks are byte-identical on both sides (oppy
-already ran fp8 in production; spark's `auto` would resolve to fp8 for this
-FP8 checkpoint, but the pin makes it explicit and halves remote bytes vs bf16).
-
-**Behavior:** GPU prefix caching (vLLM-native) still works as the hot tier on
-each node; the shared store is the cross-node tier. A prefix first seen on
-node A lands in the store; when the router sends the next turn to node B,
-B's engine misses its local GPU cache, pulls the blocks from the store over
-the DAC, and skips re-prefill. (For hybrid attn+SSM models like `qwen3.8`,
-attention KV transfers but the SSM/mamba state is re-scanned on the receiving
-node — still far cheaper than full prefill.)
-
-**Verify:**
-
-```bash
-# store reachable over the DAC + holding blocks:
-ssh oppy-labadmin 'docker exec spark_valkey'   # (or from either host)
-valkey-cli -h 192.168.0.164 db-size            # > 0 once traffic flows
-valkey-cli -h 192.168.0.164 info memory | grep used_memory
-# DAC byte counters move with cache traffic:
-ip -s link show enp1s0f1np1 | grep -A1 received   # spark
-ip -s link show enp65s0f1np1 | grep -A1 received  # oppy
-# cross-node hit test: send a long prompt to one engine, then the same
-# prefix + a new question to the OTHER; its TTFT should drop and
-# vllm:prefix_cache_hits_total should climb.
-```
-
-**Rollback:** the connector is additive. Drop `VLLM_KV_TRANSFER_CONFIG`
-(and `LMCACHE_VERSION`) from both compose files, `git push`, and the GitOps
-deploys revert both engines to per-node-only prefix caching; `spark_valkey`
-retires with the spark redeploy. No other config depends on it.
-
-**Tuning knobs:** `VALKEY_MAXMEMORY` (store size; spark has ~50 GiB of headroom),
-`max_local_cpu_size` in `VLLM_KV_TRANSFER_CONFIG` (per-node CPU tier), and the
-router's `routing_strategy` (tier 3 above) — with a shared cache, round-robin
-is already far cheaper than it used to be; session-sticky routing on top is
-optional polish, not a prerequisite.
-
 ## What this design does NOT do (yet)
 
-- ~~No shared/replicated KV cache across the two nodes~~ — done 2026-10-07, see *Shared KV cache* above. What remains: the cache is shared, routing is still not cache-aware (round-robin), and the SSM/mamba state of hybrid models is re-scanned rather than transferred.
+- No shared/replicated KV cache across the two nodes — each engine builds its own prefix cache independently from whatever prompts arrive at it. If a given prompt hits node A first, node B still pays full prefill cost when the same prompt later lands there. This is fine for now (matches vLLM's single-node behavior exactly); cross-node cache sharing would require either sticky routing of identical conversation threads to one node (a tier-2 proxy policy choice, not new infra) or waiting for upstream vLLM/distributed-serving features — out of scope until needed.
 - No automatic failover: if node A dies mid-request, in-flight requests on that node are lost; clients retry against whichever URL they're pointed at next. Acceptable for this lab's current usage profile; revisit only if a client actually depends on zero-dropped-turn semantics.
-- The shared KV store has no replication: if the Valkey store (on spark) is unreachable — DAC down, spark down — the other engine simply falls back to its local GPU/CPU prefix cache (cache misses, not request failures). Re-cabling the DAC or reviving spark restores sharing with no config change.
