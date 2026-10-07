@@ -192,6 +192,23 @@ on the laptop as **break-glass** (and the UPSNap copy for remote power-off).
 Normal admin actions flow through the mesh as `labadmin` (bound to the `matr`
 authentik identity for audit).
 
+**D11 — Lab registry on the gateway; GitOps image refs are LAN-served only.**
+A `registry:2` container (`lab_registry`, port 5000, storage
+`/Users/labadmin/gateway-data/registry`, commit `fa208a4`) fronts every image a
+GitOps stack pulls: `lab/minio`, `lab/fermi-mlflow`, `lab/fermi-model-dispatcher`,
+`lab/postgres:16-alpine`, `lab/pgadmin4`, `lab/mariadb:10.11`,
+`lab/netdata:v2.0.3` (catalog as of the fermi cutover). Rationale: every
+GitOps auto-redeploy force-pulls EVERY ref (`compose pull` is hard-coded,
+no skip), and Docker Hub's unauthenticated pull quota (`toomanyrequests`) plus
+the quay.io minio delisting made external registries a deploy-time failure
+mode. Node daemons carry `insecure-registries: ["192.168.0.15:5000"]`
+(HTTP on the trusted LAN — no TLS; `fermi-registry-insecure.sh` writes
+`/etc/docker/daemon.json` and restarts the daemon the OS-appropriate way). No
+GitOps compose may reference an external registry: build + push the workload
+images to the lab registry FIRST (`scripts/fermi-gitops-cutover.sh` step 3,
+`scripts/registry-push.py` for the one-shot mirror path). Rebuild + re-push
+after any Dockerfile change, before the next GitOps deploy.
+
 ## 5. Phases
 
 ### Phase 1 — GitOps deploy pipeline, pilot = spark (THIS SESSION, repo-side done)
@@ -254,15 +271,25 @@ Same treatment as spark (agent split, `name:` + `env_file`, workflow, cutover).
   at `~/oppy-agent` because the host clone is stale/uncredentialed; compose
   defaults aligned with the live 2026-10-05 verified config — commit log
   `oppy: align compose defaults...`).
-- **fermi: PENDING user-sudo cutover** (Asustor docker is root-only): (1) `sudo
-  docker compose -f agent-compose.yml up -d` after placing
-  `hosts/fermi/agent-compose.yml` + `.env` on the host; (2) `sudo` seed
-  `/var/lab/gitops/fermi.env` (+ alias keys `AWS_SECRET_ACCESS_KEY`/
-  `PGPASSWORD`) AND the gateway copy; (3) `sudo docker compose ... build` the
-  `fermi-mlflow` + `fermi-model-dispatcher` images (GitOps cannot build — no
-  build context); (4) stop the old project; then `./scripts/gitops-setup.sh
-  fermi` arms the workflow.
-Deliverable: all four hosts converge from `main` automatically; rollback = revert
+- **fermi: DONE 2026-10-06 (LIVE)** — workflow `fermi-stack` (id 12) target
+  healthy; all 8 services under project `fermi-stack`; mlflow serving on :5000
+  (gunicorn up, S3 artifact path verified via boto3 against the three minio
+  buckets), minio-init creates `datasets`/`models`/`telemetry-mcap`, pgadmin
+  stable as root, dispatcher healthy; E2E comment-only no-op push with zero
+  container recreates (see §6.1). Path taken: `scripts/fermi-edge-hostnet-fix.sh`
+  (bridge-NAT broken → agent on host networking, AGENT_PORT 29001, `/etc/hosts`
+  `192.168.0.15 portainer` line) → `scripts/fermi-registry-insecure.sh`
+  (daemon `insecure-registries` + Asustor AppCentral `start-stop.sh reload`; no
+  systemctl/service on this OS) → `scripts/registry-push.py` (one-shot over the
+  edge API: 7 repos into the gateway lab registry, D11) → `scripts/
+  fermi-gitops-cutover.sh` (env seed with D3 alias keys, build + push workload
+  images, stop old project) → `./scripts/gitops-setup.sh fermi`. Two Asustor
+  deviations were found + mitigated in git (documented in the compose header):
+  embedded DNS (127.0.0.11:53) non-functional on ADM bridges → pinned IPAM IPs
+  + `extra_hosts` name→IP; ADM firewall blocks LAN inbound to published ports
+  (host loopback/bridge fine; edge agent is outbound so GitOps unaffected).
+Deliverable MET 2026-10-06: all four hosts converge from `main` automatically;
+rollback = revert
 in git (next sync redeploys) or `workflow pause` + local `compose up` from clone.
 
 ### Phase 3 — Centralized auth (authentik)
@@ -407,6 +434,23 @@ or API), then on spark: `docker compose -p spark-902f up -d` from the clone
   binds (commit `fix(oppy): absolute LAB_REPO_DIR binds`), gateway env-file
   mount (commit `shannon: bind .../gitops into portainer`), trailing-newline
   probe fix.
+- **2026-10-06 — fermi LIVE.** Asustor box, root-only docker socket reached via
+  the edge agent (no sudo on the deploy path; the one sudo step was the
+  `insecure-registries` daemon reload, run by the operator). Sequence:
+  `fermi-edge-hostnet-fix.sh` (agent → host networking, AGENT_PORT 29001, host
+  `/etc/hosts` `192.168.0.15 portainer`) → `fermi-registry-insecure.sh` (AppCentral
+  `start-stop.sh reload` restarts dockerd; Asustor has no systemctl/service)
+  → `registry-push.py` one-shot (7 repos into `192.168.0.15:5000`, commit
+  `fa208a4` had the registry live on the gateway) → all 8 compose refs flipped
+  to the lab registry (`7203010`, `b00193c`) → `fermi-gitops-cutover.sh`
+  (env seed + alias keys, workload images built + pushed, old project stopped)
+  → `gitops-setup.sh fermi` armed workflow `fermi-stack` (id 12). Follow-up
+  fixes found by post-deploy verification, all in git: Asustor embedded-DNS
+  workaround (pinned IPAM IPs + `extra_hosts`) + pgadmin root fix (`86b5368`),
+  minio-init compose-interpolation quoting of `$MINIO_ROOT_PASSWORD`
+  (`da2894c`), verification notes (`5601109`). End state: 8/8 services up and
+  stable, mlflow serving :5000 with verified S3 artifact path, three buckets
+  created, zero-recreate no-op push on the whole 4-host pipeline.
 
 ## 7. Risks & mitigations
 
@@ -418,7 +462,8 @@ or API), then on spark: `docker compose -p spark-902f up -d` from the clone
 | GitOps deploy loop: sync tears down the project, recreate fails (2026-10-06 incidents) | No relative binds in node composes (absolute `${LAB_REPO_DIR}` only); env files seeded on node AND gateway; forced redeploy `PUT /api/stacks/<id>/git/redeploy?endpointId=N` to un-stick; workflow `target` layer is the source of truth |
 | Stale node clone's boot unit starts a different project after reboot | Keep the clone's compose in step with git (same pinned `name:`); oppy clone synced 2026-10-06; fermi clone pending (needs creds) |
 | 60 s sync window = brief dual-state after a bad merge | Rollback = git revert (auto-redeploys) or workflow pause; Prometheus alert in Phase 8 catches not-healthy workflows |
-| Fermi (Asustor) build-from-git for `mlflow` | Verify in Phase 2; fallback: pre-built local image, service excluded from workflow |
+| Fermi (Asustor) cannot build images in the GitOps path | RESOLVED (2026-10-06): pre-built local images + lab registry (D11); `fermi-gitops-cutover.sh` builds on the host then pushes; rebuild+re-push is the documented re-deploy contract |
+| Asustor host deviations break GitOps assumptions (D11-era) | Documented in `hosts/fermi/docker-compose.yml` header + here: embedded DNS non-functional (mitigated: pinned IPAM + `extra_hosts`); ADM firewall blocks LAN inbound to published ports (LAN clients need ADM firewall rules; GitOps itself is unaffected — agent is outbound); daemon restart only via AppCentral `start-stop.sh reload` |
 | Vault passphrase currently laptop-only; control plane move requires it | Phase 4/7 ordering: passphrase moves with the control plane; until then vault-gated deploys skip (existing guard) |
 | shannon's maintenance key stale on nodes | Phase 7 bootstrap pass re-injects shannon's key; laptop keypair stays break-glass |
 | OpenHands/OpenWebUI per-user OIDC token passthrough maturity | Phase 3 ships outpost-gate (works with pinned versions); per-user passthrough in Phase 6 after testing pinned builds |
