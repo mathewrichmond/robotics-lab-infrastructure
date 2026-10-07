@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- ========================================================================
+     com.shannon.diskguard — System LaunchDaemon (runs as labadmin via
+     UserName; install to /Library/LaunchDaemons, sudo bootstrap system).
+
+     Runs scripts/diskguard.sh every 30 min: prunes the in-VM docker build
+     cache (OpenHands runtime builds accumulate ~12GB of it — the main thing
+     that re-fills the APFS Data volume) and fstrims the Colima datadisk,
+     returning unallocated ext4 blocks to APFS. Logs to
+     ~/gateway-stack/logs/diskguard.log; macOS-notifies when APFS free space
+     drops <5Gi (warn) / <1Gi (critical).
+
+     Why: APFS-full -> ext4 journal abort -> gateway stack I/O death (4x in
+     one day). See docs/remote-ops-runbook.md ("APFS-disk watch") and
+     memories/repo/apfs-full-datadisk-incident-2026-10-06.md.
+
+     Install:
+       sudo cp /Users/labadmin/robotics-lab-infrastructure/hosts/shannon/launchagents/com.shannon.diskguard.plist /Library/LaunchDaemons/
+       sudo launchctl bootstrap system /Library/LaunchDaemons/com.shannon.diskguard.plist
+     Verify:  sudo launchctl list | grep diskguard
+       tail /Users/labadmin/gateway-stack/logs/diskguard.log
+     Uninstall:
+       sudo launchctl bootout system /Library/LaunchDaemons/com.shannon.diskguard.plist
+       sudo rm /Library/LaunchDaemons/com.shannon.diskguard.plist
+     ======================================================================= -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.shannon.diskguard</string>
+    <key>UserName</key>
+    <string>labadmin</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/usr/local/bin:/opt/homebrew/bin:/usr/sbin:/sbin:/usr/bin:/bin</string>
+        <key>HOME</key>
+        <string>/Users/labadmin</string>
+    </dict>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Users/labadmin/robotics-lab-infrastructure/scripts/diskguard.sh</string>
+    </array>
+    <!-- Every 30 min; RunAtLoad runs once at boot/load too. -->
+    <key>StartInterval</key>
+    <integer>1800</integer>
+    <key>RunAtLoad</key>
+    <true/>
+</dict>
+</plist>
