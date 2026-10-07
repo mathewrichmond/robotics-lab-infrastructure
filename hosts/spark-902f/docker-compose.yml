@@ -130,7 +130,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 5
-      start_period: 90s   # first-time weight load from NFS can be slow; don't flap the container during initial bring-up
+      start_period: 900s  # 2026-10-06: measured full cold start ~9min (NFS weights ~2.5min + torch.compile + 51 CUDA graphs); 90s caused false "unhealthy" flaps after every host reboot
     restart: unless-stopped
     networks:
       - lab_network
