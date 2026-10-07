@@ -139,6 +139,12 @@ services:
       # Additive: unset VLLM_KV_TRANSFER_CONFIG to fall back to per-node-only
       # prefix caching.
       - 'VLLM_KV_TRANSFER_CONFIG=${VLLM_KV_TRANSFER_CONFIG:-{"kv_connector":"LMCacheMPConnector","kv_role":"kv_both","kv_connector_extra_config":{"lmcache.mp.server_urls":"tcp://192.168.0.164:5555"}}}'
+      # lmcache version the entrypoint upgrades to when the connector is enabled
+      # (image ships 0.5.4, which is not vLLM-0.29.0-compatible for this hybrid
+      # model; 0.5.5 is — matches oppy). The entrypoint pip-installs it
+      # --no-deps only when the running version differs, so this is a no-op when
+      # already at the target. See the entrypoint comment + the doc.
+      - LMCACHE_VERSION=${LMCACHE_VERSION:-0.5.5}
       # Pin fp8 KV dtype (matches oppy's production pin) so blocks shared across
       # the two engines are byte-identical in the shared store.
       - VLLM_KV_CACHE_DTYPE=${VLLM_KV_CACHE_DTYPE:-fp8}
