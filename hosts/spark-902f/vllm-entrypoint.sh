@@ -89,11 +89,33 @@ if [ -n "${VLLM_SPECULATIVE_CONFIG:-}" ]; then
     SPEC_ARGS+=(--speculative-config "${VLLM_SPECULATIVE_CONFIG}")
 fi
 
+# --- Cross-host shared KV cache over the 100G DAC (LMCache + Valkey store) ---
+# When VLLM_KV_TRANSFER_CONFIG is set (docker-compose.yml), this engine joins
+# the lab's shared prefix-KV cache: it publishes its prefix-KV blocks to the
+# shared store and fetches blocks published by the peer node, so a
+# conversation routed from one node to the other does not pay full prefill.
+# The vllm-openai image does NOT bundle LMCache. Install additively with
+# --no-deps: the image already ships every runtime dependency (redis, msgspec,
+# pyzmq, numba, cupy, ...), and a FULL-deps install would upgrade the pinned
+# torch/CUDA wheels and break the image (verified 2026-10-07: a full-deps
+# install pulled torch 2.14.1 + cu13 nvidia libs onto spark's cu129 pin).
+KV_ARGS=()
+if [ -n "${VLLM_KV_TRANSFER_CONFIG:-}" ]; then
+    if ! python3 -c "import lmcache" 2>/dev/null; then
+        echo "[vllm-entrypoint] installing lmcache==${LMCACHE_VERSION:-0.5.5} (--no-deps; image ships the runtime deps)..." >&2
+        pip install --no-cache-dir --no-deps "lmcache==${LMCACHE_VERSION:-0.5.5}"
+    fi
+    KV_ARGS+=(--kv-transfer-config "${VLLM_KV_TRANSFER_CONFIG}")
+fi
+KV_ARGS_EXPANDED=()
+if [ ${#KV_ARGS[@]} -gt 0 ]; then KV_ARGS_EXPANDED=("${KV_ARGS[@]}"); fi
+
 exec vllm serve \
     "${MODELS[@]}" \
     "${SERVED_ARGS[@]}" \
     "${BACKEND_ARGS[@]}" \
     "${SPEC_ARGS[@]}" \
+    "${KV_ARGS_EXPANDED[@]}" \
     --max-model-len "${VLLM_MAX_MODEL_LEN:-262144}" \
     --gpu-memory-utilization "${VLLM_GPU_MEMORY_UTILIZATION:-0.78}" \
     --kv-cache-dtype "${VLLM_KV_CACHE_DTYPE:-auto}" \
