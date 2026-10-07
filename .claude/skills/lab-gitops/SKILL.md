@@ -11,11 +11,18 @@ The lab deploys from `main` automatically: Portainer CE on shannon runs a **GitO
 Merged code deploys within ~1 minute with no SSH and no webhook plumbing.
 Design + cutover contract: [docs/gitops-central-ops-plan.md](../../docs/gitops-central-ops-plan.md).
 
-**Live state (2026-10-06):** workflows `spark-stack` (endpoint 4) and `oppy-stack`
-(endpoint 6) are LIVE and healthy; `fermi-stack` (endpoint 5) not yet armed —
-fermi's cutover awaits operator sudo steps (see plan §5 Phase 2). Canaries +
-workflow ids: `gitops-selftest`=8, `spark-stack`=10, `oppy-stack`=11 (ids
-change if Portainer data is wiped — re-list via `gitops_workflows()`).
+**Live state (2026-10-06):** all four workflows LIVE and healthy: `spark-stack`
+(endpoint 4), `fermi-stack` (endpoint 5), `oppy-stack` (endpoint 6) + canary
+`gitops-selftest` (local endpoint 3). Workflow ids: `gitops-selftest`=8,
+`spark-stack`=10, `oppy-stack`=11, `fermi-stack`=12 (ids change if Portainer
+data is wiped — re-list via `gitops_workflows()`). Fermi specifics: the edge
+agent runs on host networking (AGENT_PORT 29001) because Asustor's bridge NAT
+is broken; all 8 compose image refs are served by the gateway lab registry
+`192.168.0.15:5000` (node daemon has `insecure-registries`); Asustor's embedded
+bridge DNS is non-functional, so the compose pins IPAM IPs + uses `extra_hosts`
+for inter-service names (documented in the `hosts/fermi/docker-compose.yml`
+header); the ADM firewall blocks LAN inbound to published ports (host
+loopback/bridge access works; GitOps is unaffected — the agent is outbound).
 
 ## Tools (all read-only, on the lab MCP endpoint)
 
@@ -43,6 +50,8 @@ change if Portainer data is wiped — re-list via `gitops_workflows()`).
 - **Project naming:** each workload compose has a top-level `name:` (e.g. `spark-stack`). Local/ansible deploys and Portainer deploys must manage the SAME project because `container_name`s are pinned — a second project would collide on container names.
 - **Env model (D3):** no `.env` travels with a GitOps deploy. Every `${VAR}` in a workload compose carries a git-safe default (`${VAR:-...}`); the production value IS the default. True secrets (e.g. spark's `MINIO_ROOT_PASSWORD`) come from a per-service `env_file:` at the canonical host path `/var/lab/gitops/<hostdir>.env` (seeded by `scripts/gitops-env-seed.sh`, Vault-rendered in Phase 4). A missing env file fails compose up fast — that's a deploy error you'll see in the workflow's `target` error text. **Resolution happens on the GATEWAY:** Portainer runs the node's compose inside its own container, so the env file must exist BOTH on the node (`/var/lab/gitops/<hostdir>.env`) AND in the portainer container — the gateway keeps byte-identical copies at `/Users/labadmin/gateway-stack/gitops/<hostdir>.env`, bind-mounted into the `portainer` container as `/var/lab/gitops:ro` (`hosts/shannon/docker-compose.yml`). If you add a host or rotate a secret, update BOTH copies.
 - **No relative binds in node composes.** GitOps staging places only the compose file, so `./file` bind sources resolve against nonexistent paths: each 60 s sync then tears down the running project and fails to recreate it (2026-10-06 oppy incident: vLLM down for hours). Node composes use absolute `${LAB_REPO_DIR:-<host clone>}/hosts/<hostdir>/...` sources instead.
+- **Every image ref must be pullable from the lab registry (D11).** Each auto-redeploy force-pulls every ref (`compose pull` is hard-coded into the deploy), so no GitOps compose may point at Docker Hub/quay.io — unauthenticated Hub quota (`toomanyrequests`) and the quay.io minio delisting both break deploys. The gateway `registry:2` container (`lab_registry`, `192.168.0.15:5000`, storage `/Users/labadmin/gateway-data/registry`) fronts them; node daemons carry `insecure-registries: ["192.168.0.15:5000"]` (HTTP, trusted LAN). Contract: build workload images on the host FIRST, tag+push to `192.168.0.15:5000/lab/*` (`scripts/fermi-gitops-cutover.sh` step 3, or `scripts/registry-push.py` as a one-shot over the edge API), and re-push after ANY Dockerfile change — before the next GitOps deploy. Verify the catalog with `curl http://127.0.0.1:5000/v2/_catalog` on shannon. An image-pull `target: error` mentioning `toomanyrequests`/registry = a ref escaped the lab registry.
+- **Asustor (fermi) host deviations — read the compose header before debugging fermi.** Embedded bridge DNS (127.0.0.11:53) is non-functional: inter-container service names do NOT resolve, so `hosts/fermi/docker-compose.yml` pins fixed `ipv4_address` per service and maps names→IP via `extra_hosts` on the consuming services (this is intentional, not a bug — don't "fix" it away without re-verifying). The ADM firewall blocks LAN inbound to published ports (probe from the host itself, not across the LAN). Daemon restart is `/usr/local/AppCentral/docker-ce/CONTROL/start-stop.sh reload` — there is no systemctl/service on this OS. `nc -z`/`/dev/tcp` probes are unreliable on its busybox; use `wget`/`curl` from the host.
 - **Boot-unit consistency.** Each node's boot systemd unit force-recreates its stack from the local clone. Keep that clone's compose in step with git so the boot unit converges the SAME pinned project GitOps owns — a stale clone starting a different project name-conflicts the GitOps deploy after every reboot (oppy clone synced 2026-10-06; spark host file already equals git; fermi clone pending).
 - **The edge agent is never in a workload stack** (D4). It lives in `agent-compose.yml`, managed by Ansible (`roles/mgmt-stack`). If the agent is down, the endpoint shows disconnected and the workflow's `target` layer degrades.
 - **Canary:** workflow `gitops-selftest` → alpine container on shannon's local endpoint. It's the always-on end-to-end probe (git → portainer → deploy). If the real workflows are healthy but the canary is not, suspect Portainer itself.
