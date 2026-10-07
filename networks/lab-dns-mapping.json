@@ -2,7 +2,7 @@
   "domain": "robotics-lab.org",
   "control_subnet": "192.168.0.0/24",
   "data_subnet": "192.168.10.0/24",
-  "_note_data_subnet": "PLANNED, not yet implemented — all live traffic (including Spark .165/.164 and Fermi .149 data uplinks) currently rides the control subnet 192.168.0.0/24 with role-separated NICs.",
+  "_note_data_subnet": "PLANNED, not yet implemented \u2014 all live traffic (including Spark .165/.164 and Fermi .149 data uplinks) currently rides the control subnet 192.168.0.0/24 with role-separated NICs.",
   "nodes": {
     "shannon": {
       "ip": "192.168.0.15",
@@ -18,7 +18,9 @@
     "spark": {
       "ip": "192.168.0.163",
       "data_ip": "192.168.0.165",
-      "additional_uplinks": ["192.168.0.164"],
+      "additional_uplinks": [
+        "192.168.0.164"
+      ],
       "role": "Autonomous Compute Inference Engine (Multi-uplink: 2.5GbE control + two SFP+/10GbE data NICs; .165 is the NFS dataset-library mount path)",
       "os": "Ubuntu Server Linux"
     },
@@ -31,18 +33,32 @@
     }
   },
   "subdomains": {
+    "_note": "Synced with live NPM ruleset (gateway_proxy MariaDB audit, 2026-10-07). 'gateway' = physical router. _retired kept for history only.",
     "vault.robotics-lab.org": "192.168.0.15:8200",
-    "portainer.robotics-lab.org": "192.168.0.15:9000",
-    "authentik.robotics-lab.org": "192.168.0.15:9000",
-    "code.robotics-lab.org": "192.168.0.15:8443 (code-server Web IDE — NPM rule requires websocket upgrade enabled)",
-    "docker.robotics-lab.org": "192.168.0.15:5001 (Dockge compose-stack manager)",
-    "nginx.robotics-lab.org": "192.168.0.15:81",
-    "spark-admin.robotics-lab.org": "192.168.0.163:3000",
-    "openhands.spark.lab": "192.168.0.163:3001",
-    "datasets.spark.lab": "192.168.0.165",
+    "authentik.robotics-lab.org": "192.168.0.15:9002 (AUTHENTIK_PORT_HTTP host-mapped)",
+    "portainer.robotics-lab.org": "192.168.0.15:9443 (https, forward_scheme=https)",
+    "prometheus.robotics-lab.org": "192.168.0.15:9090",
+    "proxy.robotics-lab.org": "192.168.0.15:81 (NPM admin)",
+    "homebridge.robotics-lab.org": "192.168.0.15:8510",
+    "gateway.robotics-lab.org": "192.168.0.1:443 (physical router)",
+    "upsnap.robotics-lab.org": "192.168.0.15:8090",
+    "nas.robotics-lab.org": "192.168.0.148:8001 (https)",
+    "ui.robotics-lab.org": "192.168.0.163:3000 (Open WebUI on spark)",
+    "openhands.robotics-lab.org": "192.168.0.15:3001 (OpenHands agent on shannon, WebSocket upgrade ON)",
+    "hands.robotics-lab.org": "192.168.0.15:3001 (OpenHands short-form alias, WebSocket upgrade ON)",
+    "llm.robotics-lab.org": "192.168.0.15:4000 (LiteLLM router on shannon, auth LITELLM_MASTER_KEY)",
+    "code.robotics-lab.org": "192.168.0.15:8443 (code-server Web IDE, WebSocket upgrade ON)",
+    "docker.robotics-lab.org": "192.168.0.15:5001 (Dockge)",
+    "netdata.robotics-lab.org": "192.168.0.163:19999",
     "spark-10g.robotics-lab.org": "192.168.0.165",
+    "datasets.spark.lab": "192.168.0.165",
+    "_retired": {
+      "openhands.spark.lab": "192.168.0.163:3001 - RETIRED 2026-10-06 (OpenHands re-homed to shannon; use openhands.robotics-lab.org)",
+      "spark-admin.robotics-lab.org": "192.168.0.163:3000 - RETIRED (renamed ui.robotics-lab.org; no live NPM rule)",
+      "router.robotics-lab.org": "PLANNED-ABANDONED - LiteLLM router is live on shannon as llm.robotics-lab.org"
+    },
     "_planned_proxy_rules": {
-      "minio.robotics-lab.org": "192.168.0.148:9000 (S3 API) / :9001 console — create NPM rule at bringup, see docs/service-registry.md",
+      "minio.robotics-lab.org": "192.168.0.148:9000 (S3 API) / :9001 console",
       "mlflow.robotics-lab.org": "192.168.0.148:5000",
       "fiftyone.robotics-lab.org": "192.168.0.148:5151",
       "triton.robotics-lab.org": "192.168.0.163:8000 (+ subfilter rewrite for internal http:// refs)",
