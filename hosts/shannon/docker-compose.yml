@@ -499,6 +499,9 @@ services:
       #   lab-repo      infra repo tree (rw) for git pull/push
       #   agent-tools   mcp.py helper + lab_mcp token
       #   .git-cred     .git-credentials fallback at both /home/user and /root
+      #   /root/.ssh    agent shell runs as root (HOME=/root), so ssh reads
+      #                  /root/.ssh — mount the same key+config+known_hosts
+      #                  there so `ssh spark-labadmin` etc. work out of the box
       #                  (sandbox HOME varies; git's store helper reads $HOME/.git-credentials)
       SANDBOX_VOLUMES: "${OPENHANDS_SANDBOX_VOLUMES:-/Users/labadmin/.ssh:/home/user/.ssh:ro,/Users/labadmin/robotics-lab-infrastructure:/home/user/lab-repo,/Users/labadmin/gateway-stack/services/openhands/agent-tools:/home/user/agent-tools:ro,/Users/labadmin/gateway-stack/services/openhands/git-credentials:/home/user/.git-credentials:ro,/Users/labadmin/gateway-stack/services/openhands/git-credentials:/root/.git-credentials:ro}"
     deploy:
