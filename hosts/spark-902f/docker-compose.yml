@@ -123,6 +123,25 @@ services:
       - VLLM_LINEAR_BACKEND=${VLLM_LINEAR_BACKEND:-triton}   # ⚠ default is triton here (NOT b12x): base image lacks the vllm[b12x] extra; cutlass crashes on sm_120. See .env comment.
       - VLLM_TOOL_PARSER=${VLLM_TOOL_PARSER:-qwen3_xml}       # structured OpenAI tool_calls for Qwen3_5 (hermes does NOT structure it); see .env comment
       - VLLM_REASONING_PARSER=${VLLM_REASONING_PARSER:-qwen3}  # routes CoT into separate `reasoning` field like Ollama's reasoning_content
+      # --- Cross-node shared KV cache over the 100G DAC (2026-10-07) --------
+      # docs/scaling-inference-nodes.md "Shared KV cache". Both lab engines (this
+      # one + oppy) point their LMCacheMPConnector at the `lmcache` service below
+      # (published on the DAC IP .164), so prefix-KV blocks produced on either
+      # node are reusable on the other: a conversation routed from one node to
+      # the next no longer pays full prefill. kv_both = publish + fetch.
+      # MUST be LMCacheMPConnector (not the plain LMCacheConnectorV1): the MP
+      # connector declares HMA (hybrid-KV-cache-manager) support, which this
+      # model (Qwen3.8 GDN hybrid attention) requires — the V1 connector crashes
+      # engine startup with "Failed to promote local KV cache specs" (verified
+      # 2026-10-07). The connector is bundled in vLLM 0.29.0 and the lmcache
+      # package ships in this image, so no pip install happens at boot. The
+      # flag is wired into the serve line by vllm-entrypoint.sh (KV_ARGS). 
+      # Additive: unset VLLM_KV_TRANSFER_CONFIG to fall back to per-node-only
+      # prefix caching.
+      - 'VLLM_KV_TRANSFER_CONFIG=${VLLM_KV_TRANSFER_CONFIG:-{"kv_connector":"LMCacheMPConnector","kv_role":"kv_both","kv_connector_extra_config":{"lmcache.mp.server_urls":"tcp://192.168.0.164:5555"}}}'
+      # Pin fp8 KV dtype (matches oppy's production pin) so blocks shared across
+      # the two engines are byte-identical in the shared store.
+      - VLLM_KV_CACHE_DTYPE=${VLLM_KV_CACHE_DTYPE:-fp8}
     entrypoint: ["bash", "/usr/local/bin/vllm-entrypoint.sh"]   # MUST override image ENTRYPOINT (["vllm","serve"]) — otherwise Docker appends this as args to `vllm serve`, producing "unrecognized arguments" and a crash-loop. See Known Caveats / bring-up notes if you ever change how models are resolved.
     healthcheck:
       # ⚠ image ships only `python3` (no bare `python`) — the original CMD used python and could NEVER pass. Fixed 2026-09-20.
@@ -135,6 +154,44 @@ services:
     networks:
       - lab_network
       - lab_network_10g
+
+  # =========================================================================
+  # LMCACHE SERVER — lab-wide shared prefix-KV cache (2026-10-07)
+  # -------------------------------------------------------------------------
+  # LMCache's multiprocess server: both vLLM engines (spark + oppy) run their
+  # LMCacheMPConnector as thin clients to this single server over the 100G DAC
+  # (published on the DAC IP .164:5555), so prefix-KV blocks produced on either
+  # node are reusable on the other (cross-node prefix caching; see docs/
+  # scaling-inference-nodes.md "Shared KV cache").
+  # - The CLI (/usr/local/bin/lmcache_server) ships in the vllm image, so this
+  #   service reuses it — no extra image to pull. The image ENTRYPOINT is
+  #   ["vllm","serve"], hence the explicit entrypoint override (without it the
+  #   CLI args get appended to `vllm serve` and it crash-loops "unrecognized
+  #   arguments").
+  # - runtime: nvidia is REQUIRED: the server's import chain infers the device
+  #   at startup and crashes CPU-only (verified 2026-10-07).
+  # - Storage is an in-RAM dict on spark with NO eviction and NO persistence:
+  #   cache LOSS on server restart = cache misses only, never request failures
+  #   (the connector degrades to local prefix caching). Watch spark_lmcache RSS
+  #   under heavy sustained traffic; restart the container (or the host) to
+  #   reclaim it. No Valkey/redis needed — the server IS the shared store.
+  lmcache:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.29.0-aarch64-cu129-ubuntu2404}   # ships the lmcache server CLI; reuses the vllm image
+    container_name: spark_lmcache
+    entrypoint: ["/usr/local/bin/lmcache_server"]
+    command: ["0.0.0.0", "5555", "cpu"]   # <host> <port> <storage>; storage=cpu (RAM dict)
+    runtime: nvidia          # import-time device inference needs a visible GPU (crashes CPU-only — verified)
+    ports:
+      - "192.168.0.164:${LMCACHE_MP_PORT:-5555}:5555"   # DAC IP so oppy's engine reaches it peer-to-peer on the 100G link, not the uplink
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import socket,sys; s=socket.create_connection(('127.0.0.1', 5555), 3); s.close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - lab_network
 
   # ─── Ollama RETIRED 2026-09-20 ────────────────────────────────────────────
   # The former `ollama` service (spark_ollama, :11434) has been removed — vLLM is

@@ -53,7 +53,59 @@ Tiered by effort vs. payoff; do these in order, don't skip ahead:
 2. **L7 router selecting upstream by `model` + failover — IMPLEMENTED as the LiteLLM router.** The concrete implementation of this tier is the `litellm` compose profile in [`hosts/oppy/docker-compose.yml`](../hosts/oppy/docker-compose.yml) (`config/litellm-config.yaml`): an OpenAI-compatible front door (`:4000`) that fans out to spark-902f `.163:8000` + oppy `.17:8000` with round-robin + failover, plus a `qwen3.8-long` alias pinned to the GB10. **Note (2026-10-05):** oppy now also holds the full 262K window via the local NVFP4 checkpoint, so the `qwen3.8-long` alias is best treated as a *routing preference* for the GB10's larger session budget rather than a hard host ceiling. **Note (2026-10-06): the router has moved to its production home on shannon.local** — the always-on gateway — so the single front door survives a spark/oppy restart. Compose service `core_litellm` (`hosts/shannon/docker-compose.yml`, `:4000`), config `hosts/shannon/services/litellm/config.yaml`, master key `LITELLM_MASTER_KEY` in `~/gateway-stack/.env`. Clients (OpenHands, Open WebUI, code-server's vllm-copilot) point at it via `http://litellm:4000/v1` (docker-internal, from lab containers) or `http://192.168.0.15:4000/v1` (LAN), NPM hostname `llm.robotics-lab.org` (see `docs/proxy-mapping.md`). The oppy `router` profile is now retired/legacy. Model quirk: `qwen3.8` responses carry `reasoning_content` — clients should send `max_tokens:200` + `reasoning_effort:"low"`, else the reasoning eats the token budget and `content` comes back empty.
 3. **Load-aware routing from `/metrics` (:9005).** vLLM exposes queue depth, running/waiting requests, prefix-cache hit rate, KV utilization — scrape both nodes into Prometheus (both are wired in `templates/prometheus.yml.j2` now: netdata at `.163:19999`/`.17:19999` and the `vllm` job at `.163:9005`/`.17:9005`), then switch the router's `routing_strategy` to `latency-based-routing`. Only worth enabling once tier 2 is proven stable and traffic is actually uneven enough that it matters.
 
+## Shared KV cache across the two nodes (2026-10-07)
+
+DONE — the two engines share one prefix-KV store over the 100G DAC, so a
+conversation routed from spark to oppy (or back) does not pay full prefill on
+the second node. Architecture:
+
+| Piece | Where | What |
+|---|---|---|
+| `spark_lmcache` service | spark-902f (`hosts/spark-902f/docker-compose.yml`, service `lmcache`) | LMCache **multiprocess server** (the `lmcache_server` CLI shipped in the vllm image; in-RAM dict storage, no eviction/persistence). Published on the **DAC IP** `192.168.0.164:5555` so oppy reaches it peer-to-peer on the 100G link. |
+| `LMCacheMPConnector` | both vLLM engines (`VLLM_KV_TRANSFER_CONFIG` env → `--kv-transfer-config`, wired by each `vllm-entrypoint.sh`) | `kv_role: kv_both` (publish + fetch) pointing at `tcp://192.168.0.164:5555`. |
+| `VLLM_KV_CACHE_DTYPE=fp8` | both | pins identical block dtype so shared blocks are byte-identical across engines. |
+
+**Why the MP connector specifically (not the plain `LMCacheConnectorV1`):** this
+model (Qwen3.8, GDN hybrid-attention) runs on vLLM's *hybrid* KV-cache manager.
+A connector that doesn't declare `SupportsHMA` forces the hybrid manager off, and
+vLLM then dies at engine startup with `ValueError: Failed to promote local KV
+cache specs to one unified type` (verified 2026-10-07: the V1 connector
+crash-looped spark; the MP connector — which ships in vLLM 0.29.0 and declares
+HMA — boots cleanly). The lmcache package (0.5.4) ships in the aarch64 image;
+the x86 image's connector works the same way via vLLM's built-in fallback — no
+pip install anywhere (a full-deps `pip install lmcache` upgrades the pinned
+torch/CUDA wheels and breaks the image).
+
+**Verify data is actually moving:**
+
+```bash
+# server is healthy + reachable on the DAC IP (from oppy):
+ssh oppy-labadmin 'python3 -c "import socket; socket.create_connection((\"192.168.0.164\", 5555), 3).close(); print(\"ok\")"'
+# server RSS grows as KV chunks accumulate (no eviction — see caveat):
+ssh spark-labadmin 'docker stats --no-stream --format "{{.Name}} {{.MemUsage}}" spark_lmcache'
+# DAC link activity: rx bytes on enp1s0f1np1 (spark) / enp65s0f1np1 (oppy) climb
+# while both engines serve:
+ssh spark-labadmin 'ip -s link show enp1s0f1np1 | grep -A1 "RX:"'
+# cross-node proof: run the same long prompt at the router, forcing each node to
+# serve one turn; the second node's TTFT drops and
+# `vllm:prefix_cache_hits_total` on that node climbs (scrape :9005 or the
+# Prometheus vllm job).
+```
+
+**Caveats (by design, today):**
+- The store is the server's RAM: **no eviction, no persistence.** Server restart
+  = total cache miss (never a request failure — an unreachable server just means
+  each engine falls back to its local prefix cache). Watch `spark_lmcache` RSS
+  under sustained traffic; `docker restart spark_lmcache` to reclaim.
+- No replication: the store lives on spark. If spark's DAC link or the server
+  dies, oppy's engine degrades to local-only caching until it's back.
+
+**Rollback (minimal interruption):** the connector is additive — drop
+`VLLM_KV_TRANSFER_CONFIG` from both composes (and optionally remove the `lmcache`
+service) and push; GitOps redeploys each host and engines return to per-node-only
+prefix caching. No client/config changes needed.
+
 ## What this design does NOT do (yet)
 
-- No shared/replicated KV cache across the two nodes — each engine builds its own prefix cache independently from whatever prompts arrive at it. If a given prompt hits node A first, node B still pays full prefill cost when the same prompt later lands there. This is fine for now (matches vLLM's single-node behavior exactly); cross-node cache sharing would require either sticky routing of identical conversation threads to one node (a tier-2 proxy policy choice, not new infra) or waiting for upstream vLLM/distributed-serving features — out of scope until needed.
+- ~~No shared/replicated KV cache across the two nodes~~ — **DONE 2026-10-07** via the shared LMCache MP server above (single store on spark over the 100G DAC; no replication beyond that — see its caveats). Each engine still keeps its own local prefix cache as the fallback.
 - No automatic failover: if node A dies mid-request, in-flight requests on that node are lost; clients retry against whichever URL they're pointed at next. Acceptable for this lab's current usage profile; revisit only if a client actually depends on zero-dropped-turn semantics.
