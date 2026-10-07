@@ -97,6 +97,13 @@ tail /Users/labadmin/gateway-stack/logs/diskguard.log
 
 **Known limitation:** the guard reclaims Docker-side space only. If the Mac base volume fills from user data/other apps, free space manually — the one-time reclaim is `sudo rm -rf /usr/local/var/homebrew/tmp/.caskroom/docker-desktop` (4.2G Docker Desktop remnant, still present as of 2026-10-06). Keep APFS free ≥ ~8Gi for a month unattended; below that, the next OpenHands pull/build hits the wall again. For a harder guarantee, add a Prometheus `node_filesystem_avail_bytes` alert on the Mac (needs a node_exporter) or an UPSNap dashboard tile.
 
+## LiteLLM router — client gotchas (2026-10-06)
+
+- **Two model names are by design:** `qwen3.8` (shuffled across spark+oppy) and `qwen3.8-long` (pinned to spark for long context). Same base model; day-to-day clients only need `qwen3.8`.
+- **Cap `max_tokens` client-side (≈8192).** `/v1/models` advertises `max_output_tokens: 262144` (= the whole context budget). Extensions that auto-fill "max tokens" from the model list send it as `max_tokens`, and vLLM then rejects **every** chat call with 400 `ContextWindowExceeded` (prompt + 262144 > 262144). Symptom: model list works, all chats error (observed 2026-10-06 on the laptop VS Code).
+- `GET /key/info` / `/user/daily/activity` return 500 without a LiteLLM database — only matters for clients that validate keys over those admin endpoints; chat/completions is unaffected.
+- Short probes: `max_tokens:200` + `"reasoning_effort":"low"` (qwen3.8 emits `reasoning_content` before `content`).
+
 ## After any gateway recovery
 
 1. `df -h /System/Volumes/Data` — confirm headroom.
