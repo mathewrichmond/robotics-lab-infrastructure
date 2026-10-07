@@ -193,7 +193,14 @@ services:
       # nodes.md "Shared KV cache"). The server URL below is THIS host's IP
       # (same-host, no wire traffic). Rollback = set VLLM_KV_TRANSFER_CONFIG
       # to empty and redeploy; the connector is additive.
-      - 'VLLM_KV_TRANSFER_CONFIG=${VLLM_KV_TRANSFER_CONFIG:-{"kv_connector":"LMCacheMPConnector","kv_role":"kv_both","kv_connector_extra_config":{"lmcache.mp.server_urls":"tcp://192.168.0.17:5555","lmcache.mp.isolated_ipc":true}}}'
+      # DISABLED 2026-10-07: cross-node shared KV cache garbled the P620's
+      # reasoning output (corrupted tokens that "snapped back" mid-stream).
+      # Hard-set to empty (no `:-` default) so an empty/absent .env value does
+      # NOT fall through to the LMCacheMPConnector JSON. vllm-entrypoint.sh
+      # only adds `--kv-transfer-config` when this is non-empty, so the engine
+      # now uses its local prefix cache only. To RE-ENABLE, restore the JSON:
+      #   {"kv_connector":"LMCacheMPConnector","kv_role":"kv_both","kv_connector_extra_config":{"lmcache.mp.server_urls":"tcp://192.168.0.17:5555","lmcache.mp.isolated_ipc":true}}
+      - 'VLLM_KV_TRANSFER_CONFIG='
       - LMCACHE_VERSION=${LMCACHE_VERSION:-0.5.5}
     entrypoint: ["bash", "/usr/local/bin/vllm-entrypoint.sh"]   # MUST override image ENTRYPOINT (["vllm","serve"])
     healthcheck:
