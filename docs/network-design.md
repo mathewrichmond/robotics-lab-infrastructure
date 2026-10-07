@@ -30,11 +30,11 @@ Two subnets are defined for the lab — **Control plane** `192.168.0.0/24` is li
 | NVIDIA DGX Spark | spark-902f.local | 192.168.0.163 | ssh | 22 |  | Multi-uplink: 2.5GbE control plane + two SFP/10GbE NICs |
 |  |  |  | http | 3000 | [https://spark-admin.robotics-lab.org](https://spark-admin.robotics-lab.org) | Open WebUI Model Dashboard |
 |  |  |  | vllm | 8000 |  | OpenAI-compatible inference |
-|  |  | 192.168.0.164 |  |  |  | Second SFP/10GbE uplink (redundant capacity on the data link) |
-|  |  | 192.168.0.165 |  |  |  | Primary SFP/10GbE data path — NFS dataset-library mount client address |
+|  |  | 192.168.0.164 |  |  |  | 100 GbE direct DAC data link to oppy (`.156`) — re-cabled 2026-10-06, no longer a switch uplink |
+|  |  | 192.168.0.165 |  |  |  | Mellanox 100 GbE data uplink — **no lease, switch under repair**; Fermi NFS no longer rides this (now on 10 GbE uplinks `.167`/`.166`) |
 | Second vLLM Inference Workstation | oppy.local | 192.168.0.17 | ssh | 22 |  | Ubuntu 26.04 (x86_64) control plane — re-imaged from Windows 2026-10-01 (old `.108` assignment stale); earlier drafts also listed `isaac.local` @ `.186`, equally stale |
 |  |  |  | vllm | 8000 |  | OpenAI-compatible inference (RTX 5090); metrics 9005, LiteLLM router 4000 (opt-in) |
-|  |  | 192.168.0.156 |  |  |  | **100GbE Mellanox data uplink to spark-902f — IN PLACE, DOWN** (Mellanox leaf switches overheating; replacement fan pending). Not required for request routing (uses the 2.5GbE control path) |
+|  |  | 192.168.0.156 |  |  |  | **100 GbE direct DAC data link to spark-902f — LIVE** (re-cabled 2026-10-06, now switch- and DHCP-independent). Not required for request routing (uses the 2.5GbE control path) |
 
 > **Canonical source:** For the authoritative structured DNS/IP mapping, see [`networks/lab-dns-mapping.json`](../networks/lab-dns-mapping.json). This table provides a human-readable summary for architectural context.
 
@@ -45,12 +45,14 @@ Spark (NVIDIA DGX Spark) operates a **multi-uplink** configuration to separate c
 | Interface | IP Address | Speed | Purpose |
 | :---- | :---- | :---- | :---- |
 | 2.5GbE NIC | `192.168.0.163` | 2.5 GbE | Control plane — SSH, API access (ports 3000/3001), Portainer agent, vLLM inference |
-| SFP+/10GbE NIC #1 | `192.168.0.164` | 10 GbE | Second data uplink — redundant capacity on the high-speed segment |
-| SFP+/10GbE NIC #2 | `192.168.0.165` | 10 GbE | Primary NFS data path client address — mounts Fermi's `dataset-library` volume at `/mnt/datasets:/datasets:ro` with tuned kernel options (`rsize=1M`, `wsize=1M`, `noatime`) for bulk dataset transfers; Fermi-side endpoint is `bond0` @ `.148` (2×2.5GbE LACP, **not** a single 10GbE SFP+ — see *Fermi bond0* below) |
+| 100 GbE NIC (CX-7, f1) | `192.168.0.164` | 100 GbE | **Direct attach DAC to oppy's `.156`** (re-cabled 2026-10-06) — point-to-point high-bandwidth oppy↔spark link; static, switch/DHCP-independent |
+| 100 GbE NIC (CX-7, f1) | `192.168.0.165` | 100 GbE | Mellanox data uplink — **no lease** (switch under repair, replacement fan pending); Fermi NFS no longer rides this |
+| SFP/10 GbE NIC #1 | `192.168.0.167` | 10 GbE | Primary Fermi NFS data path (re-pointed 2026-10-06) — `.148` route-pinned here (default route) |
+| SFP/10 GbE NIC #2 | `192.168.0.166` | 10 GbE | Secondary Fermi data uplink — `.149` route-pinned here |
 
 The `lab_network_10g` Docker bridge network (defined in [`hosts/spark-902f/docker-compose.yml`](../hosts/spark-902f/docker-compose.yml)) is bound to the `.165` data interface, ensuring all container-to-NFS traffic traverses the 10GbE link rather than competing with control-plane operations. DNS subdomains `datasets.spark.lab` and `spark-10g.robotics-lab.org` both resolve to `192.168.0.165`.
 
-Oppy (second vLLM inference node) follows the same control/data split: 2.5GbE control plane at `.17`, and a **100GbE Mellanox** data uplink at `.156` aimed at high-bandwidth oppy↔spark transfer. The link is verified **up** on the host and is not required for request-level routing, which rides the control path (see [`hosts/oppy/SETUP.md`](../hosts/oppy/SETUP.md) "Host reality").
+Oppy (second vLLM inference node) follows the same control/data split: 2.5GbE control plane at `.17`, and a **100 GbE direct attach DAC** at `.156` for high-bandwidth oppy↔spark transfer. As of 2026-10-06 the link is a **point-to-point DAC** between oppy's `enp65s0f1np1` and spark-902f's `enp1s0f1np1` (`.164`) — no switch, no DHCP, so it stays up regardless of Mellanox switch state. Measured ~91.7 Gbit/s aggregate (8 parallel iperf3 streams). It is not required for request-level routing, which rides the control path (see [`hosts/oppy/SETUP.md`](../hosts/oppy/SETUP.md) "Host reality").
 
 The WiFi NIC (`.221`) is **disabled** — it previously provided redundant management connectivity but has been decommissioned in favor of the dedicated wired SFP+ link.
 

@@ -25,7 +25,7 @@ This guide covers the complete first-time provisioning of **Spark** (`spark-902f
 | Property | Value |
 |---|---|
 | **Hostname** | `spark-902f.local` (`spark-902f`) |
-| **IP Address** | `192.168.0.163` — mgmt/control, 2.5 GbE (`enP7s7`) · `192.168.0.164` — NFS-data-A, 10 GbE SFP+ (`enp1s0f1np1`, route-pinned to Fermi `.148`) · `192.168.0.165` — NFS-data-B, 10 GbE SFP+ (`enP2p1s0f1np1`, route-pinned to Fermi `.149`) |
+| **IP Address** | `192.168.0.163` — mgmt/control, 2.5 GbE (`enP7s7`) · `192.168.0.164` — 100 GbE direct DAC to oppy (`enp1s0f1np1`, static, route-pinned to oppy `.156/32`; **re-cabled 2026-10-06, no longer a Fermi uplink**) · `192.168.0.165` — Mellanox 100 GbE uplink, **no lease (switch down)** (`enP2p1s0f1np1`) · Fermi NFS now rides the 10 GbE uplinks `.167` (`enP2p1s0f0np0`, primary) + `.166` (`enp1s0f0np0`, secondary) |
 | **OS** | Ubuntu Server 24.04 LTS (noble), aarch64/ARM64 |
 | **UID/GID** | `labadmin` = 1001:1001 |
 | **GPU** | NVIDIA GB10 (Blackwell unified memory) — DGX Spark; toolkit preinstalled (`install_nvidia_toolkit=true` in inventory.ini) |
@@ -247,19 +247,19 @@ Spark mounts two of Fermi's exports over the SFP+/10GbE data NICs for ML trainin
 
 | Export | Mount point | Route pinned via | Purpose |
 |---|---|---|---|
-| `.148:/volume1/model-mgr` | `/mnt/nas/model_weights` | `enp1s0f1np1` / src `.164` | HF safetensors weights — bound read-only into vLLM as `/models`, Triton when enabled, dispatcher file-drop target |
-| `.148:/volume1/dataset-mgr` | `/mnt/datasets` | same NIC (same source IP) | ML training data — bound read-write into Open Web UI + OpenHands as `/datasets` |
+| `.148:/volume1/model-mgr` | `/mnt/nas/model_weights` | `enP2p1s0f0np0` / src `.167` (10 GbE; re-pointed 2026-10-06) | HF safetensors weights — bound read-only into vLLM as `/models`, Triton when enabled, dispatcher file-drop target |
+| `.148:/volume1/dataset-mgr` | `/mnt/datasets` | same as above (src `.167`) | ML training data — bound read-write into Open Web UI + OpenHands as `/datasets` |
 
 ```bash
 cd /path/to/robotics-lab-infrastructure/scripts
 ./setup-nfs-mount.sh   # mounts both exports with tuned options AND installs the route-pinning unit
 # Verify:
-mount | grep -E 'model_weights|/mnt/datasets'    # expect vers=4.2, rsize/wsize 1M, clientaddr=.164
-ip route get 192.168.0.148                        # → dev enp1s0f1np1 src 192.168.0.164
+mount | grep -E 'model_weights|/mnt/datasets'    # expect vers=4.2, rsize/wsize 1M, clientaddr=.167
+ip route get 192.168.0.148                        # → dev enP2p1s0f0np0 src 192.168.0.167  (10 GbE; 2026-10-06 re-point)
 ls /mnt/nas/model_weights/weights/qwen3.8/<version>/   # config.json + tokenizer files + *.safetensors (once pulled)
 ```
 
-**Dual-route pinning:** the script generates `/usr/local/sbin/spark-fermi-nfs-route.sh` and a oneshot systemd unit `spark-fermi-nfs-route.service` (enabled, runs at boot before mounts). It pins Fermi's two IPs to specific data NICs so NFS traffic never falls onto the 2.5 GbE mgmt link: `.148 → dev enp1s0f1np1 src .164`, `.149 → dev enP2p1s0f1np1 src .165`. Both exports are currently served from Fermi's primary IP (.148); the second route exists for when Fermi brings up its second interface / LAG leg. **2026-10-06:** the script now waits up to 60s for the uplinks' DHCP source IPs before pinning (boot-race fix) and is re-run every 5 min by `spark-fermi-nfs-route.timer` so the pins self-heal once the 100G uplinks hold leases. Mount options: `/mnt/datasets` is `soft` (see Known Caveats — 2026-10-06 incident), `/mnt/nas/model_weights` stays hard; a 30s `spark-nfs-watchdog` lazy-unmounts both exports on sustained Fermi path loss.
+**Dual-route pinning:** the script generates `/usr/local/sbin/spark-fermi-nfs-route.sh` and a oneshot systemd unit `spark-fermi-nfs-route.service` (enabled, runs at boot before mounts). It pins Fermi's two IPs to specific data NICs so NFS traffic never falls onto the 2.5 GbE mgmt link. **2026-10-06 re-point:** with `enp1s0f1np1` (.164) re-cabled as the direct DAC to oppy and the Mellanox 100 GbE uplinks still lease-less (switch down), the pins now ride the 10 GbE uplinks — `.148 → dev enP2p1s0f0np0 src .167`, `.149 → dev enp1s0f0np0 src .166`. Pinning Fermi through the DAC is deliberately avoided: it would hairpin NFS via oppy's IP forwarder and drop whenever oppy sleeps on UPSnap. Both exports are currently served from Fermi's primary IP (.148); the second route exists for when Fermi brings up its second interface / LAG leg. The script waits up to 60s for the uplinks' DHCP source IPs before pinning (boot-race fix) and is re-run every 5 min by `spark-fermi-nfs-route.timer` so the pins self-heal once leases reappear; re-point the pins back to the 100 GbE uplinks only after the Mellanox switches are replaced and leasing resumes. Mount options: `/mnt/datasets` is `soft` (see Known Caveats — 2026-10-06 incident), `/mnt/nas/model_weights` stays hard; a 30s `spark-nfs-watchdog` lazy-unmounts both exports on sustained Fermi path loss.
 
 > **Bandwidth caveat:** measured throughput on this path is ~2 Gbps (iperf3 `-P 4` ≈ 2.66 Gbits/s raw TCP; NFS dd ≈ 277–280 MB/s multi-stream) — below the 10GbE expectation, most likely a 2.5 GbE segment in Fermi's uplink/switch between nodes. Impact: initial weight load only (~4 min per 30 GB at current rate). Steady-state serving is unaffected because vLLM keeps weights + KV cache resident in GPU memory after load. Debug owned separately by operator; see "Known Caveats" section.
 >
