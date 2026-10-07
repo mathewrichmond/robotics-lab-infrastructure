@@ -3,7 +3,7 @@
 ## Purpose
 This document describes how local administrative access is established on lab nodes as a fallback mechanism when SSSD fails or Authentik LDAP is unavailable. SSH key provisioning has been **consolidated** into the `roles/ssh-keys/` role, which is included in `playbook.yml` for all host groups (gateway, compute, storage).
 
-> **DEPRECATED:** The standalone `configure-breakglass.yml` playbook has been archived to `archive/configure-breakglass.yml.deprecated`. Use the consolidated Ansible workflow below instead.
+> **DEPRECATED:** The standalone `configure-breakglass.yml` playbook has been removed. Use the consolidated Ansible workflow below instead.
 
 ## How It Works Now
 

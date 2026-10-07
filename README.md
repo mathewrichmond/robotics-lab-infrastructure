@@ -281,10 +281,10 @@ All secrets live in `provisioning/ansible/vars/vault.yml`. This file ships with 
 With `.vault_pass.txt` in place, no `--ask-vault-pass` flag is needed:
 ```bash
 ansible-playbook -i inventory.ini playbook.yml          # auto-decrypts via .vault_pass.txt
-ansible-playbook -i inventory.ini configure-breakglass.yml  # consumes vault_breakglass_public_key
+ansible-playbook -i inventory.ini --tags ssh-keys playbook.yml  # provisions the maintenance key (consumes vault_breakglass_public_key)
 ```
 
-Note: while `.vault_pass.txt` still holds its committed placeholder sentinel, playbooks skip loading `vars/vault.yml` (secret-dependent tasks are guarded) — set your passphrase first if a run fails on missing vault variables. If you prefer interactive prompting instead of the password file, pass `--ask-vault-pass`. The `configure-breakglass.yml` playbook loads `vars/vault.yml` via `vars_files`, so it works standalone once a usable key is available.
+Note: while `.vault_pass.txt` still holds its committed placeholder sentinel, playbooks skip loading `vars/vault.yml` (secret-dependent tasks are guarded) — set your passphrase first if a run fails on missing vault variables. If you prefer interactive prompting instead of the password file, pass `--ask-vault-pass`. The `ssh-keys` role loads `vars/vault.yml` via `include_vars`, so it works standalone once a usable key is available.
 
 ### Critical Hardening Measures
 
@@ -310,10 +310,10 @@ Your compute nodes (Spark, Isaac) rely on SSSD to communicate with Shannon's Aut
 
 2. **Emergency Break-Glass User**: A local `labadmin` user with UID/GID sync exists on all compute nodes with a dedicated SSH key for direct access when SSSD is unavailable.
 
-Run the break-glass configuration playbook to establish these fallback mechanisms:
+Run the break-glass configuration (the `ssh-keys` role) to establish these fallback mechanisms:
 ```bash
 cd provisioning/ansible
-ansible-playbook -i inventory.ini configure-breakglass.yml
+ansible-playbook -i inventory.ini --tags ssh-keys playbook.yml
 ```
 
 ### Colima Network Bridge Configuration (WoL Broadcast)
