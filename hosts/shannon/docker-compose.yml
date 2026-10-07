@@ -503,7 +503,12 @@ services:
       #                  /root/.ssh — mount the same key+config+known_hosts
       #                  there so `ssh spark-labadmin` etc. work out of the box
       #                  (sandbox HOME varies; git's store helper reads $HOME/.git-credentials)
-      SANDBOX_VOLUMES: "${OPENHANDS_SANDBOX_VOLUMES:-/Users/labadmin/.ssh:/home/user/.ssh:ro,/Users/labadmin/robotics-lab-infrastructure:/home/user/lab-repo,/Users/labadmin/gateway-stack/services/openhands/agent-tools:/home/user/agent-tools:ro,/Users/labadmin/gateway-stack/services/openhands/git-credentials:/home/user/.git-credentials:ro,/Users/labadmin/gateway-stack/services/openhands/git-credentials:/root/.git-credentials:ro}"
+      #   microagents   always-active lab-ops microagent — mounts the gateway's
+      #                  mcpconfig/microagents dir into the sandbox's repo-microagent
+      #                  dir (/workspace/.openhands/microagents), where OpenHands 0.59
+      #                  scans for repo microagents, so the lab-ops context (skills +
+      #                  lab-mcp + GitOps loop) is always in the agent's prompt.
+      SANDBOX_VOLUMES: "${OPENHANDS_SANDBOX_VOLUMES:-/Users/labadmin/.ssh:/home/user/.ssh:ro,/Users/labadmin/robotics-lab-infrastructure:/home/user/lab-repo,/Users/labadmin/gateway-stack/services/openhands/agent-tools:/home/user/agent-tools:ro,/Users/labadmin/gateway-stack/services/openhands/git-credentials:/home/user/.git-credentials:ro,/Users/labadmin/gateway-stack/services/openhands/git-credentials:/root/.git-credentials:ro,/Users/labadmin/.ssh:/root/.ssh:ro,/Users/labadmin/gateway-stack/services/openhands/mcpconfig/microagents:/workspace/.openhands/microagents:ro}"
     deploy:
       resources:
         limits:
