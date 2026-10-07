@@ -55,71 +55,87 @@ Tiered by effort vs. payoff; do these in order, don't skip ahead:
 
 ## Shared KV cache across the two nodes (2026-10-07)
 
-BLOCKED — the LMCache MP connector works for spark with its local server, but
-it cannot share KV between spark and oppy's different physical GPUs. Oppy's
-connector is intentionally disabled and its engine uses local prefix caching.
-The attempted remote registration failed with `Device UUID ... not found in the
-discovered devices`: CUDA IPC handles are host/device-local; the 100G DAC does
-not make oppy's GPU visible to spark. A cross-host solution needs an
-HMA-capable transport that copies/transfers KV data between distinct GPUs.
-The configuration below records the tested spark-local setup and the failed
-cross-host attempt; do not re-enable the oppy connector with this MP server.
+LIVE — the two engines share a prefix-KV store across the 100G DAC. Each host
+runs its **own** LMCache MP server (zero-copy L1 over driver-level CUDA IPC to
+its own engine) and both servers attach a **shared Valkey L2** on spark's DAC
+IP, so a prefix-KV chunk computed on either node is retrievable on the other:
+
+| Piece | Where | What |
+|---|---|---|
+| `spark_lmcache` / `oppy_lmcache` | one LMCache MP server per host (`lmcache` service in each host's compose) | LMCache **ZMQ+HTTP multiprocess server** — the `lmcache server` CLI in the vllm image, upgraded to **lmcache ${LMCACHE_VERSION:-0.5.5}** by `lmcache-server-entrypoint.sh` (host bind-mount, same `--no-deps` version guard as the engine entrypoint; the images ship 0.5.4, which is wire-incompatible with 0.5.5 — server and client must run one version). L1 = pinned host RAM (spark ${LMCACHE_L1_GB:-8} GiB, oppy ${LMCACHE_L1_GB:-4} GiB), LRU-evicted, no persistence. Chunk size MUST be a multiple of the vLLM block size (1568 for qwen3.8/fp8 — server default 256 is not; `--chunk-size ${LMCACHE_CHUNK_SIZE:-1568}`). ⚠ Must be the ZMQ `lmcache server`, NOT the legacy plain-socket `lmcache_server` CLI (the connector speaks ZMQ; the plain-socket server's port accepts a raw connect but the ZMQ handshake never completes → 300s timeout + engine crash-loop — verified 2026-10-07). |
+| `spark_valkey` | spark-902f (`hosts/spark-902f/docker-compose.yml`, service `valkey`) | **Shared L2 store**: Valkey 8 (`valkey/valkey:8-alpine`, pinned in the lab registry), `${VALKEY_MAXMEMORY:-17179869184}` = 16 GiB, `allkeys-lru`, no persistence. Published on the **DAC IP** `192.168.0.164:${VALKEY_PORT:-6390}` so oppy's server reaches it on the 100G link; spark's server reaches it locally (same host). Both LMCache servers attach it via `--l2-adapter` (the `resp` adapter = LMCache's native C++ RESP connector — no pip deps; the `valkey` L2 type needs `valkey-glide`, which is NOT in the image). |
+| `LMCacheMPConnector` | both vLLM engines (`VLLM_KV_TRANSFER_CONFIG` env → `--kv-transfer-config`, wired by each `vllm-entrypoint.sh`) | `kv_role: kv_both` (publish + fetch). spark's engine → `tcp://192.168.0.164:5555` (its own local server); oppy's engine → `tcp://192.168.0.17:5555` (its own local server). Both entrypoints upgrade the client to lmcache 0.5.5 `--no-deps` when the connector is enabled. |
+| Isolated IPC | server `--isolated-ipc` flag + `"lmcache.mp.isolated_ipc":true` in each engine's `kv_connector_extra_config` | The vLLM engine and its LMCache server run in **separate `ipc=private` containers** (each with its own 64MB /dev/shm). The default CudaIPCWrapper (torch `_share_cuda_` storage IPC) needs a shared /dev/shm → register fails with `CUDA error: mapping of buffer object failed`, 300s register timeout, `EngineCore` crash (verified 2026-10-07, both 0.5.4 and 0.5.5 servers — the cause is the IPC namespace, not the version). The `--isolated-ipc`/`lmcache.mp.isolated_ipc` switches select the driver-level `RawCudaIPCWrapper` (`cudaIpcGetMemHandle`/`OpenMemHandle` rendezvous in the nvidia kernel driver) — works across fully isolated containers. The two switches MUST match (server flag ↔ client extra config). |
+| `VLLM_KV_CACHE_DTYPE=fp8` | both | pins identical block dtype so shared blocks are byte-identical across engines. |
+
+**Why TWO servers instead of one shared server:** the zero-copy L1 path moves
+GPU KV-cache handles (CUDA IPC), which rendezvous inside the nvidia kernel
+driver and can only be resolved for GPUs the server process can see locally.
+A single server on spark therefore cannot register oppy's engine: it dies with
+`Device UUID ... not found in the discovered devices` (verified 2026-10-07).
+The 100G DAC is a NIC, not a GPU fabric — no container/host IPC mode changes
+that. So the design is: **zero-copy L1 per host** (each engine ↔ its own
+server) + **copy-based L2 across hosts** (chunks as plain fp8 bytes over the
+DAC into shared Valkey). One 1568-token fp8 chunk ≈ 3.2 MiB ≈ ~12 ms on the
+100G DAC — a 100k-token prefix is ~64 chunks ≈ 205 MB ≈ 20–30 ms of transfer
+vs. multi-second full prefill. Cross-node TTFT ≈ L2 transfer time when the
+prefix is in Valkey.
+
+**HMA note (why the MP connector):** this model (Qwen3.8, GDN hybrid-attention)
+runs on vLLM's *hybrid* KV-cache manager; a connector without `SupportsHMA`
+forces the hybrid manager off and vLLM dies at startup with `ValueError:
+Failed to promote local KV cache specs to one unified type` (verified:
+`LMCacheConnectorV1` crash-looped spark). The MP connector declares HMA; its
+register path also carries the "mamba unified view" KV-layout edits that make
+GDN chunks storable as ordinary L2 objects.
 
 | Piece | Where | What |
 |---|---|---|
 | `spark_lmcache` service | spark-902f (`hosts/spark-902f/docker-compose.yml`, service `lmcache`) | LMCache **ZMQ+HTTP multiprocess server** — the `lmcache server` CLI shipped in the vllm image, upgraded to **lmcache ${LMCACHE_VERSION:-0.5.5}** by `lmcache-server-entrypoint.sh` (host bind-mount, same `--no-deps` version guard as the engine entrypoint — the image ships 0.5.4; server and client must run one version for register wire-protocol compatibility); L1 store = pinned host RAM, LRU-evicted, no persistence (`--l1-size-gb ${LMCACHE_L1_GB:-8}`), chunk size `--chunk-size ${LMCACHE_CHUNK_SIZE:-1568}`. ⚠ Must be the ZMQ `lmcache server`, NOT the legacy plain-socket `lmcache_server` CLI: the connector speaks ZMQ, so a plain-socket port accepts a raw connect but the ZMQ handshake never completes → 300s connector timeout + engine crash-loop (verified 2026-10-07). The chunk size must be a multiple of the model's vLLM block size (1568 for qwen3.8/fp8 on this image; server default 256 is not, so set it explicitly). Published on the **DAC IP** `192.168.0.164:5555` so oppy reaches it peer-to-peer on the 100G link. |
-| `LMCacheMPConnector` | both vLLM engines (`VLLM_KV_TRANSFER_CONFIG` env → `--kv-transfer-config`, wired by each `vllm-entrypoint.sh`) | `kv_role: kv_both` (publish + fetch) pointing at `tcp://192.168.0.164:5555`. ⚠ The aarch64 image ships **lmcache 0.5.4**, whose hybrid-model KV-layout detection is not vLLM-0.29.0-compatible (it imports a removed vLLM symbol → `Unsupported kv_layout: none` crash for this GDN model). The spark entrypoint therefore upgrades the **client** to **lmcache ${LMCACHE_VERSION:-0.5.5}** (what oppy ships) with `pip install --no-deps` when the connector is enabled — matches oppy and fixes the layout bug. ⚠ The ZMQ **server must run the SAME version as its clients** (register wire-protocol compatibility): `lmcache-server-entrypoint.sh` upgrades the server to ${LMCACHE_VERSION:-0.5.5} with the same `--no-deps` guard (the image ships 0.5.4). |
-| Isolated IPC | server `--isolated-ipc` flag + `"lmcache.mp.isolated_ipc":true` in each engine's `kv_connector_extra_config` | The vLLM engine and the LMCache server run in **separate `ipc=private` containers** (each with its own 64MB /dev/shm). LMCache's default CUDA wrapper (`CudaIPCWrapper`, torch `_share_cuda_` storage IPC) needs a **shared /dev/shm** to map the client's KV-cache handles into the server process → with private IPC namespaces the register fails with `CUDA error: mapping of buffer object failed` in the server log, the engine's `register_kv_caches` times out after 300s, and `EngineCore` fails to start (verified 2026-10-07, on both a 0.5.4 and a 0.5.5 server — the cause is the IPC namespace, not the version). The `--isolated-ipc`/`lmcache.mp.isolated_ipc` switches select the driver-level `RawCudaIPCWrapper` (`cudaIpcGetMemHandle`/`OpenMemHandle` rendezvous in the nvidia kernel driver), which works across fully isolated containers. The two switches MUST match (server flag ↔ client extra config). |
-| `VLLM_KV_CACHE_DTYPE=fp8` | both | pins identical block dtype so shared blocks are byte-identical across engines. |
-| Client version correction (2026-10-07) | both engine entrypoints | The earlier note that oppy's image ships 0.5.5 was incorrect: the running package was 0.5.4, whose `RequestType.GET_EXPERIMENTAL=40` caused spark's 0.5.5 server to fail decoding requests (`Invalid enum value 40`). Both engine entrypoints now upgrade to `${LMCACHE_VERSION:-0.5.5}` with `pip install --no-deps` when KV sharing is enabled. |
 
-**Why the MP connector specifically (not the plain `LMCacheConnectorV1`):** this
-model (Qwen3.8, GDN hybrid-attention) runs on vLLM's *hybrid* KV-cache manager.
-A connector that doesn't declare `SupportsHMA` forces the hybrid manager off, and
-vLLM then dies at engine startup with `ValueError: Failed to promote local KV
-cache specs to one unified type` (verified 2026-10-07: the V1 connector
-crash-looped spark; the MP connector — which ships in vLLM 0.29.0 and declares
-HMA — boots cleanly). The aarch64 image ships **lmcache 0.5.4**, but that build
-is not vLLM-0.29.0-compatible for this hybrid model: its KV-layout lookup imports
-a vLLM symbol (`get_kv_cache_layout`) that no longer exists, so the engine
-crash-loops at `register_kv_caches` with `ValueError: Unsupported kv_layout:
-none`. Both engine entrypoints therefore upgrade lmcache to
-**${LMCACHE_VERSION:-0.5.5}** (whose layout lookup uses the current vLLM API and
-whose MP request enum matches the server) via `pip install --no-deps` — the image already
-ships every runtime dependency, so the upgrade is safe (a *full-deps* install is
-what would break the pinned torch/CUDA wheels; `--no-deps` avoids that).
 
-**Future verification (after a remote-GPU HMA-capable transport is implemented):**
+**Verify data is actually moving cross-node:**
 
 ```bash
-# server is healthy + reachable on the DAC IP (from oppy):
-ssh oppy-labadmin 'python3 -c "import socket; socket.create_connection((\"192.168.0.164\", 5555), 3).close(); print(\"ok\")"'
-# server RSS grows as KV chunks accumulate (LRU-evicted at the L1 ceiling — see caveat):
-ssh spark-labadmin 'docker stats --no-stream --format "{{.Name}} {{.MemUsage}}" spark_lmcache'
-# DAC link activity: rx bytes on enp1s0f1np1 (spark) / enp65s0f1np1 (oppy) climb
-# while both engines serve:
+# 1. shared store is alive + receiving chunks (DBSIZE / used_memory grow after
+#    long-prompt traffic on EITHER node):
+ssh spark-labadmin 'docker exec spark_valkey valkey-cli -p 6379 dbsize'
+ssh spark-labadmin 'docker exec spark_valkey valkey-cli -p 6379 info memory | grep used_memory_human'
+# 2. DAC link activity: rx bytes on enp1s0f1np1 (spark) / enp65s0f1np1 (oppy)
+#    climb while L2 stores/retrieves flow:
 ssh spark-labadmin 'ip -s link show enp1s0f1np1 | grep -A1 "RX:"'
-# cross-node proof: run the same long prompt at the router, forcing each node to
-# serve one turn; the second node's TTFT drops and
-# `vllm:prefix_cache_hits_total` on that node climbs (scrape :9005 or the
-# Prometheus vllm job).
+# 3. cross-node proof: run a long prompt at the router until node A serves it,
+#    then send the same prefix to node B (pin the node via the router or hit
+#    the node's :8000 directly). B's TTFT should drop to ≈ L2 transfer time
+#    (tens of ms for ~100k tokens) instead of full-prefill seconds.
+# 4. per-server L1 RSS (each host's own pinned pool):
+ssh spark-labadmin 'docker stats --no-stream --format "{{.Name}} {{.MemUsage}}" spark_lmcache'
+ssh oppy-labadmin 'docker stats --no-stream --format "{{.Name}} {{.MemUsage}}" oppy_lmcache'
 ```
 
-**Spark-local cache caveats:**
-- The store is pinned host RAM: **LRU-evicted, no persistence.** A server restart
-   loses cached entries; it does not restart the model API. Watch `spark_lmcache`
-   RSS and adjust `LMCACHE_L1_GB` if needed; restarting it reclaims the pool.
-- The store is local to spark. Oppy does not depend on it; oppy currently uses
-   only its own prefix cache.
+**Caveats (by design, today):**
+- Cross-node reuse is the **L2 copy path**: chunk bytes over the DAC, not
+  zero-copy. L2 stores are async (background); a retrieve bounds that node's
+  prefill. The L1 pools and the Valkey L2 are all **LRU-evicted, no
+  persistence** — a restart of any of them = cache misses, never request
+  failures (engines fall back to local prefix caching).
+- Shared L2 capacity is ${VALKEY_MAXMEMORY} (16 GiB default) for BOTH nodes' KV
+  chunks combined — sized to the hot working set, evicted LRU when full.
+- No replication of the GPU L1 pools: each host's L1 is local. Only the Valkey
+  L2 is shared.
 
-**Current state and rollback:** oppy's connector is already disabled; oppy uses
-local prefix caching and is serving normally. Spark's local LMCache MP connector
-and server remain enabled. To remove that local spark integration too, unset
-`VLLM_KV_TRANSFER_CONFIG` in spark's compose (and optionally remove the `lmcache`
-service) and push; GitOps redeploys spark and returns it to per-node-only prefix
-caching. The failed cross-host setup must not be re-enabled on oppy.
+**Rollback (additive at every tier):**
+- Drop `--l2-adapter` from both LMCache server commands (and optionally the
+  `valkey` service) → back to per-host local sharing only (oppy's blocks stop
+  reaching spark and vice-versa; each engine keeps zero-copy L1 to its own
+  server).
+- Drop/empty `VLLM_KV_TRANSFER_CONFIG` on a host (and optionally its `lmcache`
+  service) → that engine returns to per-node-only vLLM prefix caching. GitOps
+  redeploys; no engine-internal config changes.
+- Restart `spark_valkey` / either `*_lmcache` container to reclaim memory —
+  total cache miss, no request impact.
 
 ## What this design does NOT do (yet)
 
-- ~~No shared/replicated KV cache across the two nodes~~ — **DONE 2026-10-07** via the shared LMCache MP server above (single store on spark over the 100G DAC; no replication beyond that — see its caveats). Each engine still keeps its own local prefix cache as the fallback.
+- ~~No shared/replicated KV cache across the two nodes~~ — **DONE 2026-10-07** via two per-host LMCache MP servers (zero-copy L1) + a shared Valkey L2 on the DAC (see the section above and its caveats). Each engine still keeps its own local prefix cache as the fallback.
 - No automatic failover: if node A dies mid-request, in-flight requests on that node are lost; clients retry against whichever URL they're pointed at next. Acceptable for this lab's current usage profile; revisit only if a client actually depends on zero-dropped-turn semantics.
