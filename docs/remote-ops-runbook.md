@@ -48,9 +48,9 @@ GitOps: merge to `main` in `robotics-lab-infrastructure` → Portainer source id
 
 ## APFS-disk watch (the recurring incident)
 
-The Colima **datadisk is a sparse file on the Mac's APFS volume. When APFS runs out of space, the ext4 journal aborts and the whole gateway stack (in the VM) dies.** This has happened **3× in ~24h** (see `memories/repo/apfs-full-datadisk-incident-2026-10-06.md`).
+The Colima **datadisk is a sparse file on the Mac's APFS volume. When APFS runs out of space, the ext4 journal aborts and the whole gateway stack (in the VM) dies.** This has happened **4× in ~24h** (see `memories/repo/apfs-full-datadisk-incident-2026-10-06.md`).
 
-**Durable fix already applied:** Docker-Desktop remnants freed (~6.6G) → APFS has ~11Gi headroom. **Do not let it drop back below ~5Gi.**
+**Status (2026-10-06):** `Docker.app` deleted; `com.shannon.diskguard` installed (prunes the ~12GB build-cache loop + fstrims every 30 min). **Still outstanding:** `sudo rm -rf /usr/local/var/homebrew/tmp/.caskroom/docker-desktop` (~4.2G) for durable base headroom. **Do not let APFS free drop back below ~5Gi** (target ≥8Gi while unattended).
 
 **Check it** (any host with access to the Mac, or the OpenHands terminal):
 ```bash
@@ -70,32 +70,32 @@ colima ssh sudo sh -c 'fstrim /mnt/lima-colima'   # trim datadisk -> APFS
 colima start
 # in-VM:
 printf '%s\n' '#!/bin/sh' 'systemctl stop docker; systemctl stop containerd' \
- 'umount /var/lib/{docker,containerd,rancher,cni,ramalama}; umount /mnt/lima-colima' \
+ 'umount /var/lib/docker /var/lib/containerd /var/lib/rancher /var/lib/cni /var/lib/ramalama; umount /mnt/lima-colima' \
  'e2fsck -f -y /dev/vdb1; echo RC=$?' \
- 'mount /dev/vdb1 /mnt/lima-colima; for d in docker containerd rancher cni ramalama; do mount --bind /mnt/lima-colima/$d /var/lib/$d; done' \
+ 'mount /dev/vdb1 /mnt/lima-colima; mount --bind /mnt/lima-colima/docker /var/lib/docker; mount --bind /mnt/lima-colima/containerd /var/lib/containerd; mount --bind /mnt/lima-colima/rancher /var/lib/rancher; mount --bind /mnt/lima-colima/cni /var/lib/cni; mount --bind /mnt/lima-colima/ramalama /var/lib/ramalama' \
  'systemctl start containerd; systemctl start docker' | colima ssh sudo tee /tmp/f.sh
 colima ssh sudo sh /tmp/f.sh
 # then: docker builder prune -f && fstrim, docker compose up -d, verify :4000 ROUTER-OK
 ```
 Gotchas: `colima ssh` swallows multi-line/flags (use the `printf|tee` pattern); `rm -rf` of a bind-mount point fails busy (use `find -mindepth 1 -delete`); recreating the portainer container rotates the lab_mcp cached JWT (401s) → force-recreate `lab_mcp`.
 
-## Recommended: an automated APFS-space guard (turnkey)
+## The automated APFS-space guard (installed 2026-10-06)
 
-Install on the Mac so the next full-disk event can't take the stack down silently. A launchd job that prunes build cache + fstrims on a schedule and logs a warning when free space dips:
+`com.shannon.diskguard` (system LaunchDaemon, runs as labadmin) runs `scripts/diskguard.sh` every 30 min and at boot. Each pass:
 
-`/Users/labadmin/Library/LaunchAgents/com.lab.diskguard.plist` → runs `/Users/labadmin/gateway-stack/scripts/diskguard.sh` every 30 min. The script (create it):
+1. `docker builder prune -f` — the key countermeasure: **OpenHands runtime builds accumulate ~12GB of in-VM docker build cache** (verified 2026-10-06: the cache alone grew the datadisk 17G→29G and re-consumed all APFS headroom). Pruning keeps it at ~0.
+2. `fstrim /mnt/lima-colima` (via the `colima ssh sudo tee` pattern) — returns unallocated ext4 blocks to APFS.
+3. Logs APFS-free + datadisk size to `~/gateway-stack/logs/diskguard.log`; macOS-notifies at **<5Gi (warn)** / **<1Gi (critical)**.
+
+Install (repeat after a repo clone elsewhere):
 ```bash
-#!/bin/sh
-# Prune docker build cache + fstrim the colima datadisk; warn if APFS is tight.
-export DOCKER_HOST="unix://$HOME/.colima/default/docker.sock"
-docker builder prune -f >/dev/null 2>&1
-colima ssh sudo sh -c 'fstrim /mnt/lima-colima' >/dev/null 2>&1
-free_kb=$(df -k /System/Volumes/Data | awk 'NR==2{print $4}')
-if [ "$free_kb" -lt $((5*1024*1024)) ]; then
-  echo "$(date) DISK GUARD: APFS free ${free_kb}KB (<5Gi) — prune+trim ran; consider freeing more." >> ~/gateway-stack/logs/diskguard.log
-fi
+sudo cp /Users/labadmin/robotics-lab-infrastructure/hosts/shannon/launchagents/com.shannon.diskguard.plist /Library/LaunchDaemons/
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.shannon.diskguard.plist
+sudo launchctl list | grep diskguard        # verify
+tail /Users/labadmin/gateway-stack/logs/diskguard.log
 ```
-> Note: `colima ssh sudo …` in a launchd context needs the colima VM already up; keep this job tolerant of a down VM (it just skips). For a hard guarantee, add a Prometheus `node_filesystem_avail_bytes` alert on the Mac (needs a node_exporter) or an UPSNap dashboard tile.
+
+**Known limitation:** the guard reclaims Docker-side space only. If the Mac base volume fills from user data/other apps, free space manually — the one-time reclaim is `sudo rm -rf /usr/local/var/homebrew/tmp/.caskroom/docker-desktop` (4.2G Docker Desktop remnant, still present as of 2026-10-06). Keep APFS free ≥ ~8Gi for a month unattended; below that, the next OpenHands pull/build hits the wall again. For a harder guarantee, add a Prometheus `node_filesystem_avail_bytes` alert on the Mac (needs a node_exporter) or an UPSNap dashboard tile.
 
 ## After any gateway recovery
 
