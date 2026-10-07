@@ -202,8 +202,16 @@ services:
   #   the GPU-mem ceiling — it's host RAM, not GPU). Cache LOSS on server
   #   restart = cache misses only, never request failures (the connector
   #   degrades to local prefix caching). Watch spark_lmcache RSS under heavy
-  #   sustained traffic; restart the container to reclaim. No Valkey/redis
-  #   needed — this server IS the shared store.
+  #   sustained traffic; restart the container to reclaim.
+  # - CROSS-NODE L2 SHARING (2026-10-07): CUDA IPC (L1) is device-local, so a
+  #   single server cannot share GPU KV across spark/oppy ("Device UUID not
+  #   found" — verified). The supported pattern: each host runs its OWN local
+  #   MP server (zero-copy L1), and both servers attach the `valkey` service
+  #   below as a shared L2 store via `--l2-adapter` (resp adapter = LMCache's
+  #   native C++ RESP connector, no extra pip deps). Chunks copied over the
+  #   100G DAC as plain bytes (1568-token fp8 chunk ≈ 3.2 MiB ≈ 12 ms on the
+  #   link), so a prefix computed on one node is retrievable on the other.
+  #   Server-side L2 eviction is owned by Valkey (allkeys-lru, ${VALKEY_MAXMEMORY});
   # - Chunk size MUST be a multiple of this model's vLLM attention block size.
   #   vLLM pins the block size to 1568 tokens for qwen3.8/fp8 on this image
   #   ("Setting attention block size to 1568 tokens ... to ensure attention
@@ -228,7 +236,12 @@ services:
     # driver-level RawCudaIPCWrapper, which rendezvous in the nvidia kernel
     # driver and work across fully isolated containers. MUST match the
     # clients' `lmcache.mp.isolated_ipc` connector config.
-    command: ["server", "--host", "0.0.0.0", "--port", "5555", "--chunk-size", "${LMCACHE_CHUNK_SIZE:-1568}", "--l1-size-gb", "${LMCACHE_L1_GB:-8}", "--eviction-policy", "LRU", "--disable-observability", "--isolated-ipc"]
+    # `--l2-adapter`: shared cross-node L2 = the `valkey` service below (resp
+    # adapter, native C++ client — no pip deps; the valkey-glide-based
+    # "valkey" L2 type is NOT in the image). `.164` = this host's DAC IP, so
+    # this server reaches the store locally (no wire traffic) and oppy's
+    # server reaches it over the 100G DAC. Same JSON on both hosts' servers.
+    command: ["server", "--host", "0.0.0.0", "--port", "5555", "--chunk-size", "${LMCACHE_CHUNK_SIZE:-1568}", "--l1-size-gb", "${LMCACHE_L1_GB:-8}", "--eviction-policy", "LRU", "--disable-observability", "--isolated-ipc", "--l2-adapter", "${LMCACHE_L2_ADAPTER:-{\"type\":\"resp\",\"host\":\"192.168.0.164\",\"port\":6390}}"]
     environment:
       # Same knob as the vllm service — server and client must run one version.
       - LMCACHE_VERSION=${LMCACHE_VERSION:-0.5.5}
@@ -244,6 +257,32 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+    restart: unless-stopped
+    networks:
+      - lab_network
+
+  # =========================================================================
+  # VALKEY — shared L2 KV-chunk store for the LMCache MP servers (2026-10-07)
+  # -------------------------------------------------------------------------
+  # The shared prefix-KV cache across spark + oppy. Each host's LMCache MP
+  # server (spark `lmcache` above, oppy `lmcache`) stores/retrieves chunks
+  # here as L2 via the `resp` adapter, so a prefix computed on one node is
+  # retrievable on the other — L1 (zero-copy GPU IPC) is device-local, L2 is
+  # plain bytes over the DAC. See docs/scaling-inference-nodes.md "Shared KV
+  # cache". Cache only: no persistence, LRU-evicted at ${VALKEY_MAXMEMORY}
+  # (16 GiB default); restart = total cache miss (misses, never failures).
+  valkey:
+    image: ${VALKEY_IMAGE:-valkey/valkey:8-alpine}   # pinned in the lab registry (aarch64 present on host, verified 2026-10-07)
+    container_name: spark_valkey
+    command: ["valkey-server", "--maxmemory", "${VALKEY_MAXMEMORY:-17179869184}", "--maxmemory-policy", "allkeys-lru", "--save", "", "--appendonly", "no"]
+    ports:
+      - "192.168.0.164:${VALKEY_PORT:-6390}:6379"   # DAC IP: oppy's LMCache server reaches it on the 100G link; spark's server reaches it locally via the host IP
+    healthcheck:
+      test: ["CMD", "valkey-cli", "-p", "6379", "ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     restart: unless-stopped
     networks:
       - lab_network
