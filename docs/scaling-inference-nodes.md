@@ -89,7 +89,7 @@ whose MP request enum matches the server) via `pip install --no-deps` — the im
 ships every runtime dependency, so the upgrade is safe (a *full-deps* install is
 what would break the pinned torch/CUDA wheels; `--no-deps` avoids that).
 
-**Verify data is actually moving:**
+**Future verification (after a remote-GPU HMA-capable transport is implemented):**
 
 ```bash
 # server is healthy + reachable on the DAC IP (from oppy):
@@ -105,20 +105,19 @@ ssh spark-labadmin 'ip -s link show enp1s0f1np1 | grep -A1 "RX:"'
 # Prometheus vllm job).
 ```
 
-**Caveats (by design, today):**
-- The store is the server's pinned host RAM: **LRU-evicted, no persistence.**
-  When L1 fills, the least-recently-used blocks are evicted; a server restart
-  = total cache miss. Neither case is a request failure — an unreachable/full
-  store just means each engine falls back to its local prefix cache. Watch
-  `spark_lmcache` RSS and bump `LMCACHE_L1_GB` if you want a bigger shared pool;
-  `docker restart spark_lmcache` to reclaim.
-- No replication: the store lives on spark. If spark's DAC link or the server
-  dies, oppy's engine degrades to local-only caching until it's back.
+**Spark-local cache caveats:**
+- The store is pinned host RAM: **LRU-evicted, no persistence.** A server restart
+   loses cached entries; it does not restart the model API. Watch `spark_lmcache`
+   RSS and adjust `LMCACHE_L1_GB` if needed; restarting it reclaims the pool.
+- The store is local to spark. Oppy does not depend on it; oppy currently uses
+   only its own prefix cache.
 
-**Rollback (minimal interruption):** the connector is additive — drop
-`VLLM_KV_TRANSFER_CONFIG` from both composes (and optionally remove the `lmcache`
-service) and push; GitOps redeploys each host and engines return to per-node-only
-prefix caching. No client/config changes needed.
+**Current state and rollback:** oppy's connector is already disabled; oppy uses
+local prefix caching and is serving normally. Spark's local LMCache MP connector
+and server remain enabled. To remove that local spark integration too, unset
+`VLLM_KV_TRANSFER_CONFIG` in spark's compose (and optionally remove the `lmcache`
+service) and push; GitOps redeploys spark and returns it to per-node-only prefix
+caching. The failed cross-host setup must not be re-enabled on oppy.
 
 ## What this design does NOT do (yet)
 
