@@ -1,7 +1,7 @@
 # Remote-ops / Travel Runbook (shannon gateway)
 
 **Audience:** operating the lab from anywhere (phone/laptop over the internet) while the Mac gateway (`shannon.local`, `192.168.0.15`) is unattended.
-**Last updated:** 2026-10-06. Companion to [`service-registry.md`](service-registry.md), [`gateway-manual.md`](gateway-manual.md), [`gateway-stack-recovery-plan.md`](gateway-stack-recovery-plan.md).
+**Last updated:** 2026-10-07. Companion to [`service-registry.md`](service-registry.md), [`gateway-manual.md`](gateway-manual.md), [`gateway-stack-recovery-plan.md`](gateway-stack-recovery-plan.md).
 
 ## TL;DR — the single interface
 
@@ -35,16 +35,47 @@ Everything routes through Nginx Proxy Manager (`*.robotics-lab.org` → shannon)
 `lab_mcp` (`192.168.0.15:9100/mcp`) exposes Vault/Portainer/authentik/UPSnap/Prometheus/NPM as read-only MCP tools. From OpenHands (or any host) use the mounted helper:
 
 ```bash
-python3 mcp.py list                                   # 25 tools
-python3 mcp.py gitops_workflow '{"id":10}'            # spark workflow status
-python3 mcp.py promql_query '{"promql":"count(up)"}'  # scrape target health
-python3 mcp.py portainer_containers '{"endpointId":4}'# containers on spark
+python3 mcp.py list                                      # 27 tools
+python3 mcp.py gitops_workflow '{"id":10}'               # spark workflow status
+python3 mcp.py promql_query '{"promql":"count(up)"}'     # scrape target health
+python3 mcp.py portainer_containers '{"endpoint_id":4}'  # containers on spark
 ```
 Auth: the `lab-mcp` admin bearer token (read-only; writes are off by default, `MCP_ALLOW_WRITES=0`). GitOps deploys flow through Portainer → the workflows, not through this token.
 
 ## Pushing code to the nodes
 
 GitOps: merge to `main` in `robotics-lab-infrastructure` → Portainer source id=2 (60s poll) → per-host workflows (spark=10, oppy=11, fermi=12, selftest=8). **Secrets must travel via `env_file:`** — GitOps edge-deploy compose interpolation does *not* see `${LITELLM_MASTER_KEY}` from Portainer's env (verified). Per-host env files live at `/var/lab/gitops/<host>.env` on the node **and** byte-identical `~/gateway-stack/gitops/<host>.env` on the Mac.
+
+## GitOps deploys via OpenHands (agent loop)
+
+The OpenHands agent *is* a GitOps deploy vehicle: it edits the repo, pushes to `main`, and the Portainer pipeline does the rest. Verified end-to-end 2026-10-07 (agent commit+push marker `fac7fbb`; spark orphan cleanup the same day).
+
+**The loop:**
+1. **Edit** — the infra repo is mounted read-write in the sandbox at `/home/user/lab-repo` (live virtiofs bind of the Mac clone). Target files: `hosts/spark-902f/docker-compose.yml`, `hosts/oppy/docker-compose.yml`, `hosts/fermi/docker-compose.yml` (+ `agent-compose.yml`, per-service `env_file:` targets).
+2. **Commit + push** — `git -C /home/user/lab-repo commit -am "…" && git push origin main`. Credentials: repo-local helper (`/home/user/lab-repo/.git/gw-credentials`, PAT) + identity from OpenHands settings (`git_user_name` / `git_user_email`).
+3. **Deploy** — nothing to trigger: Portainer source id=2 (`lab-infra`, 60 s poll of `main`) → per-host workflow (spark=10, oppy=11, fermi=12) applies the compose on the edge agent.
+4. **Verify** — `mcp.py gitops_workflows` (the touched workflow shows `source/artifact/target: healthy` and an advanced `lastSyncDate`) + `mcp.py portainer_containers '{"endpoint_id":4}'` (4=spark, 5=fermi, 6=oppy) to confirm the container set on the host.
+
+**Gotchas:**
+- Removing a service from a host compose → the workflow's `up` stops+removes its container. Dynamically-spawned containers (OpenHands runtime sandboxes, ad-hoc `docker run`s) are NOT compose services — remove those over the mounted ssh key instead (`ssh -o BatchMode=yes spark-labadmin 'docker rm …'`).
+- `fermi-stack` (workflow 12) was reporting `target: error` as of 2026-10-07 — check `mcp.py gitops_workflow '{"id":12}'` before relying on a fermi deploy.
+
+## Monitor / debug / administer hosts from OpenHands (MCP)
+
+The sandbox mounts `/home/user/agent-tools/` (`mcp.py` + `mcp-token` → `lab_mcp` :9100). 27 tools, grouped by job:
+
+| Task | Tool | Example |
+| :--- | :--- | :--- |
+| Host/exporter health | `prometheus_targets`, `upsnap_devices`, `upsnap_ports` | `python3 mcp.py prometheus_targets` |
+| Metrics | `promql_query`, `promql_query_range` | `python3 mcp.py promql_query '{"promql":"count(up)"}'` |
+| Container inventory | `portainer_containers` | `python3 mcp.py portainer_containers '{"endpoint_id":4}'` |
+| Debug a container | `portainer_container_logs` | `python3 mcp.py portainer_container_logs '{"container_id":"…","tail_lines":200,"endpoint_id":4}'` |
+| GitOps pipeline state | `gitops_sources`, `gitops_workflows`, `gitops_workflow` | `python3 mcp.py gitops_workflow '{"id":10}'` |
+| Secrets (read) | `vault_health`, `vault_list_secrets`, `vault_read_secret` | `python3 mcp.py vault_list_secrets` |
+| Directory / proxy | `authentik_users/apps/outposts`, `npm_hosts/proxies/certificates` | `python3 mcp.py npm_certificates` |
+| Escape hatch | `lab_http_get` | any JSON endpoint on the lab LAN |
+
+**Writes are gated by design:** `portainer_container_action` (start/stop/restart/remove), `vault_write_secret`, and `upsnap_power_action` need an `mcp-operator`/`mcp-admin` role **and** server-side `MCP_ALLOW_WRITES=1` **and** `confirm:true`. The mounted admin token is the read-only default: monitoring + debugging + GitOps deploys work out of the box, while destructive host actions are deliberately blocked. Enabling writes = flip `MCP_ALLOW_WRITES` in `~/gateway-stack/.env` and recreate `lab_mcp` — a deliberate decision, not an accident.
 
 ## APFS-disk watch (the recurring incident)
 

@@ -301,6 +301,12 @@ services:
   # tools. Spark keeps vLLM as an inference node; the old
   # /var/infra-data/openhands + /home/labadmin/.local/state/openhands-store
   # state dirs stay on disk as archives only.
+  # 2026-10-07: the two orphaned EXITED `openhands-runtime-*` sandbox
+  # containers (spawned by the old spark OpenHands; NOT GitOps-managed, so a
+  # redeploy would never remove them) were deleted via the spark-labadmin
+  # maintenance key: docker rm (filtered by image + status=exited).
+  # Live container set is now exactly: vllm, lmcache, webui, vector-shipper,
+  # netdata, portainer-edge-agent.
   # ────────────────────────────────────────────────────────────────────────────
 
   netdata:
