@@ -136,8 +136,20 @@ services:
       # 2026-10-07). The connector is bundled in vLLM 0.29.0 and the lmcache
       # package ships in this image, so no pip install happens at boot. The
       # flag is wired into the serve line by vllm-entrypoint.sh (KV_ARGS).
-      # Additive: unset VLLM_KV_TRANSFER_CONFIG to fall back to per-node-only
-      # prefix caching.
+      # DISABLED 2026-10-07: cross-node shared KV cache garbled reasoning
+      # output (corrupted tokens that "snapped back" mid-stream) — operator
+      # leaving it off while the lab runs unattended. Hard-set to empty (no
+      # `:-` default) so an empty/absent .env value does NOT fall through to
+      # the LMCacheMPConnector JSON. vllm-entrypoint.sh only adds
+      # `--kv-transfer-config` when this is non-empty, so the engine now uses
+      # its local prefix cache only. The `lmcache` MP server + `spark_valkey`
+      # L2 store stay provisioned/running (idle, no clients); to RE-ENABLE on
+      # BOTH nodes, restore this JSON here AND on oppy (see its compose
+      # comment), then redeploy both:
+      #   {"kv_connector":"LMCacheMPConnector","kv_role":"kv_both","kv_connector_extra_config":{"lmcache.mp.server_urls":"tcp://192.168.0.164:5555","lmcache.mp.isolated_ipc":true}}
+      - 'VLLM_KV_TRANSFER_CONFIG='
+      # (kept for reference: the enabled default was
+      #   VLLM_KV_TRANSFER_CONFIG=${VLLM_KV_TRANSFER_CONFIG:-{"kv_connector":"LMCacheMPConnector","kv_role":"kv_both","kv_connector_extra_config":{"lmcache.mp.server_urls":"tcp://192.168.0.164:5555","lmcache.mp.isolated_ipc":true}}})
       # ⚠ `lmcache.mp.isolated_ipc: true` (MUST match the server's
       # `--isolated-ipc` flag): this service and the `lmcache` service run in
       # SEPARATE containers with `ipc=private` (each its own 64MB /dev/shm).
@@ -148,7 +160,6 @@ services:
       # verified 2026-10-07). isolated_ipc selects the driver-level
       # RawCudaIPCWrapper (cudaIpcGetMemHandle/OpenMemHandle rendezvous in the
       # nvidia kernel driver), which works across fully isolated containers.
-      - 'VLLM_KV_TRANSFER_CONFIG=${VLLM_KV_TRANSFER_CONFIG:-{"kv_connector":"LMCacheMPConnector","kv_role":"kv_both","kv_connector_extra_config":{"lmcache.mp.server_urls":"tcp://192.168.0.164:5555","lmcache.mp.isolated_ipc":true}}}'
       # lmcache version the entrypoint upgrades to when the connector is enabled
       # (image ships 0.5.4, which is not vLLM-0.29.0-compatible for this hybrid
       # model; 0.5.5 is — matches oppy). The entrypoint pip-installs it
