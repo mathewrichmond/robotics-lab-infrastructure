@@ -183,7 +183,10 @@ services:
       # (verified 2026-10-07: the default wrapper fails with "CUDA error:
       # mapping of buffer object failed" at register across isolated
       # containers).
-      - 'VLLM_KV_TRANSFER_CONFIG=${VLLM_KV_TRANSFER_CONFIG:-{"kv_connector":"LMCacheMPConnector","kv_role":"kv_both","kv_connector_extra_config":{"lmcache.mp.server_urls":"tcp://192.168.0.164:5555","lmcache.mp.isolated_ipc":true}}}'
+      # Temporarily disabled: LMCache MP passes CUDA IPC handles, and spark's
+      # server cannot map oppy's distinct GPU UUID. Keep oppy on local prefix
+      # caching until a cross-GPU HMA-capable transport is selected.
+      - 'VLLM_KV_TRANSFER_CONFIG=${VLLM_KV_TRANSFER_CONFIG:-}'
       - LMCACHE_VERSION=${LMCACHE_VERSION:-0.5.5}
     entrypoint: ["bash", "/usr/local/bin/vllm-entrypoint.sh"]   # MUST override image ENTRYPOINT (["vllm","serve"])
     healthcheck:
