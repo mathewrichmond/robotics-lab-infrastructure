@@ -31,25 +31,40 @@
 # =============================================================================
 
 model_list:
-  # --- "qwen3.8": standard requests, balanced across both nodes --------------
+  # --- "qwen3.8": standard requests — oppy PREFERRED (fastest node), spark is
+  #     the redundancy / load-shift partner. With latency-based-routing
+  #     (router_settings), each request goes to the currently lowest-latency
+  #     node, so the faster oppy gets the heavy lifting and traffic shifts to
+  #     spark when oppy is loaded or down. Both nodes stay in the pool, so a
+  #     single-node outage degrades rather than kills inference.
   - model_name: qwen3.8
     litellm_params:
       model: openai/qwen3.8
-      api_base: http://192.168.0.163:8000/v1   # spark-902f (GB10)
-      api_key: vllm-local                       # vLLM does no key auth; non-empty satisfies the client
+      api_base: http://192.168.0.17:8000/v1     # oppy (RTX 5090, NVFP4) — PREFERRED: fastest node
+      api_key: vllm-local                        # vLLM does no key auth; non-empty satisfies the client
       timeout: 300
   - model_name: qwen3.8
     litellm_params:
       model: openai/qwen3.8
-      api_base: http://192.168.0.17:8000/v1     # oppy (RTX 5090)
+      api_base: http://192.168.0.163:8000/v1    # spark-902f (GB10, fp8) — redundancy / load-shift
       api_key: vllm-local
       timeout: 300
 
-  # --- "qwen3.8-long": long-context requests -> GB10 only --------------------
+  # --- "qwen3.8-long": long-context / large-session requests -> spark primary
+  #     (GB10's ~121 GiB unified memory + 256K session budget is the best-suited
+  #     home for big requests). oppy is kept as a fallback deployment so a spark
+  #     outage degrades long-context instead of killing it (oppy holds 262K via
+  #     NVFP4 — a preference, not a hard ceiling).
   - model_name: qwen3.8-long
     litellm_params:
       model: openai/qwen3.8
-      api_base: http://192.168.0.163:8000/v1   # spark-902f (256K context)
+      api_base: http://192.168.0.163:8000/v1    # spark-902f (GB10, 256K) — PREFERRED for long
+      api_key: vllm-local
+      timeout: 600
+  - model_name: qwen3.8-long
+    litellm_params:
+      model: openai/qwen3.8
+      api_base: http://192.168.0.17:8000/v1    # oppy (RTX 5090, 262K NVFP4) — fallback
       api_key: vllm-local
       timeout: 600
 
@@ -61,7 +76,12 @@ litellm_settings:
   request_timeout: 600
 
 router_settings:
-  routing_strategy: simple-shuffle   # even distribution; switch to latency-based-routing once /metrics-driven
+  # latency-based-routing: send each request to the currently lowest-latency
+  # deployment. With the two independent nodes (shared KV cache disabled) this
+  # naturally PREFERS the faster oppy for standard traffic while keeping spark
+  # in the pool; when oppy is loaded or down, requests shift to / fail over to
+  # spark. Efficient + redundant (2026-10-07: oppy-preferred, per operator).
+  routing_strategy: latency-based-routing
   num_retries: 2
   allowed_fails: 1                   # mark a backend down after 1 failure...
   cooldown_time: 30                  # ...and retry it after 30 s (failover)
