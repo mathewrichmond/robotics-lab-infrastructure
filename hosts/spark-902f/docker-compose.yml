@@ -160,13 +160,20 @@ services:
     environment:
       # LLM via the gateway's LiteLLM router (shannon 192.168.0.15:4000) —
       # fanned out across spark-902f + oppy vLLM with failover. The router
-      # requires LITELLM_MASTER_KEY: GitOps deploys interpolate it from the
-      # portainer server env (see hosts/shannon/docker-compose.yml portainer
-      # service); local/boot-clone deploys read the clone's .env (seeded by
-      # scripts/gitops-env-seed.sh / roles/mgmt-stack).
+      # authenticates on LITELLM_MASTER_KEY (sent as the OpenAI api_key). The
+      # key is delivered via the per-host env_file (D3), NOT via ${LITELLM_MASTER_KEY}
+      # interpolation: GitOps edge deploys do NOT interpolate ${LITELLM_MASTER_KEY}
+      # from the portainer server process env (verified 2026-10-06 — the webui
+      # container came up with the vllm-local fallback and the router rejected
+      # it), so the OPENAI_API_KEY value lives in /var/lab/gitops/spark-902f.env
+      # (byte-identical copies on the gateway + node; see skills/lab-gitops D3).
       - OPENAI_API_BASE_URL=http://192.168.0.15:4000/v1
-      - OPENAI_API_KEY=${LITELLM_MASTER_KEY:-vllm-local}
       - WEBUI_AUTH=${WEBUI_AUTH:-true}
+    # D3 per-host env_file: provides OPENAI_API_KEY (== LITELLM master key).
+    # Loaded at container runtime (not compose-interpolated), so it survives
+    # the GitOps edge-deploy path. See skills/lab-gitops D3.
+    env_file:
+      - /var/lab/gitops/spark-902f.env
     depends_on:
       - vllm
     restart: always
