@@ -158,10 +158,14 @@ services:
         read_only: true
         consistency: cached
     environment:
-      # vLLM is OpenAI-compatible — Open WebUI connects via its OpenAI API path.
-      # vLLM performs no key auth; any non-empty value satisfies Open WebUI.
-      - OPENAI_API_BASE_URL=http://vllm:8000/v1
-      - OPENAI_API_KEY=${OPENAI_API_KEY:-vllm-local}
+      # LLM via the gateway's LiteLLM router (shannon 192.168.0.15:4000) —
+      # fanned out across spark-902f + oppy vLLM with failover. The router
+      # requires LITELLM_MASTER_KEY: GitOps deploys interpolate it from the
+      # portainer server env (see hosts/shannon/docker-compose.yml portainer
+      # service); local/boot-clone deploys read the clone's .env (seeded by
+      # scripts/gitops-env-seed.sh / roles/mgmt-stack).
+      - OPENAI_API_BASE_URL=http://192.168.0.15:4000/v1
+      - OPENAI_API_KEY=${LITELLM_MASTER_KEY:-vllm-local}
       - WEBUI_AUTH=${WEBUI_AUTH:-true}
     depends_on:
       - vllm
@@ -170,78 +174,15 @@ services:
       - lab_network
       - lab_network_10g
 
-  openhands:
-    image: ${OPENHANDS_IMAGE:-ghcr.io/all-hands-ai/openhands:0.59.0}  # Pinned tag (verified in registry 2026-09-20) — override via .env
-    container_name: spark_openhands
-    ports:
-      - "3001:3000"
-    volumes:
-      - /var/infra-data/openhands:/home/user/.openhands  # Persistent agent workspace & config
-      # Host Docker socket — the default runtime provider is the Docker runtime,
-      # which spawns a per-conversation sandbox container on the host daemon.
-      # Without this mount, initialize_agent crashes with
-      # DockerException("...FileNotFoundError...") inside docker.from_env() and
-      # every conversation hangs in STARTING (UI stuck on "Connecting...").
-      # Root cause of the 2026-09-22 first-chat hang.
-      - /var/run/docker.sock:/var/run/docker.sock
-      # FILE_STORE_PATH — server-side user settings, conversations, JWT.
-      # Pre-seeded with settings.json pointing at local vLLM (skips the
-      # first-run "AI Provider" wizard): llm_model=openai/qwen3.8,
-      # llm_base_url=http://vllm:8000/v1. Persists across container recreates.
-      - /home/labadmin/.local/state/openhands-store:/.openhands
-      # NFS mount of Fermi's dataset-mgr export (/volume1/dataset-mgr @ .148), pinned to the 10GbE data NIC via spark-fermi-nfs-route.service. Tuned rsize/wsize=1M, noatime for high-throughput large-dataset transfers. See SETUP.md Phase 5 + Known Caveats (bandwidth ceiling).
-      - type: bind
-        source: /mnt/datasets
-        target: /datasets
-        read_only: true
-        consistency: cached
-    # The Docker runtime provider publishes the sandbox's execution port on the
-    # host (0.0.0.0) and the server reaches it at the image default
-    # SANDBOX_LOCAL_RUNTIME_URL=http://host.docker.internal:<port>. Docker on
-    # Linux does NOT provide host.docker.internal by default (Docker Desktop
-    # does), so the server's connect loop fails with
-    # ConnectError "[Errno -2] Name or service not known", the runtime starts
-    # but the server never reaches it, and the UI hangs on "Connecting...".
-    # Map it to the host gateway so the published ports are reachable.
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    # D3: real API keys never live in git. The host env file carries
-    # OPENHANDS_OPENAI_API_KEY / OPENHANDS_ANTHROPIC_API_KEY (seeded by
-    # scripts/gitops-env-seed.sh, kept by roles/mgmt-stack). Absolute path so
-    # the GitOps deploy (portainer runs compose on the gateway) resolves it on
-    # the host filesystem. NOTE: the ${...} interpolation below still needs a
-    # parse-time source; until Phase-4 Vault-rendering feeds it, a GitOps
-    # deploy may leave these blank (local boot-unit deploys use the clone's .env).
-    env_file:
-      - /var/lab/gitops/spark-902f.env
-    environment:
-      - OPENAI_API_KEY=${OPENHANDS_OPENAI_API_KEY}
-      - ANTHROPIC_API_KEY=${OPENHANDS_ANTHROPIC_API_KEY}
-      # Route LLM calls through the local vLLM engine (OpenAI-compatible API).
-      # Override the model logical name via OPENHANDS_LLM_MODEL if you serve
-      # a different primary model.
-      - LLM_MODEL=${OPENHANDS_LLM_MODEL:-openai/qwen3.8}
-      - LLM_API_BASE=http://vllm:8000/v1
-      - LLM_API_KEY=${OPENHANDS_LLM_API_KEY:-vllm-local}
-      # qwen3.8 is NOT in OpenHands 0.59's FUNCTION_CALLING_PATTERNS (only
-      # qwen3-coder* matches), so by default the LLM wrapper falls back to
-      # legacy "mock" function calling: it strips `tools` from the request,
-      # inlines the tool schemas as text into the prompt, and expects the
-      # model to hand-emit <function=...> XML. Qwen3.8 ignores that and just
-      # chats -> every agent turn becomes a plain "message" action (thoughts
-      # only, nothing executed — the "Let me explore... / Let me check..."
-      # loop observed 2026-09-23). Force native OpenAI tool calling so vLLM's
-      # qwen3_xml parser returns structured tool_calls (verified against this
-      # model). Read at server startup via load_from_env (LLM_<FIELD>);
-      # survives the per-user settings.json override because
-      # setup_llm_config only replaces model/api_key/base_url.
-      - LLM_NATIVE_TOOL_CALLING=true
-    depends_on:
-      - vllm
-    restart: always
-    networks:
-      - lab_network
-      - lab_network_10g
+  # ─── OpenHands RETIRED FROM SPARK 2026-10-06 ────────────────────────────────
+  # The openhands service moved to the gateway (hosts/shannon/docker-compose.yml,
+  # service `openhands`, container dev_openhands) as the lab's single remote
+  # agent interface: LLM via the gateway's LiteLLM router, maintenance-key
+  # SSH into all lab hosts, git pull/push of this repo, and lab MCP admin
+  # tools. Spark keeps vLLM as an inference node; the old
+  # /var/infra-data/openhands + /home/labadmin/.local/state/openhands-store
+  # state dirs stay on disk as archives only.
+  # ────────────────────────────────────────────────────────────────────────────
 
   netdata:
     image: ${NETDATA_IMAGE:-netdata/netdata:v2.11.1}  # Pinned stable tag — override via .env
