@@ -65,6 +65,7 @@ the second node. Architecture:
 | `LMCacheMPConnector` | both vLLM engines (`VLLM_KV_TRANSFER_CONFIG` env → `--kv-transfer-config`, wired by each `vllm-entrypoint.sh`) | `kv_role: kv_both` (publish + fetch) pointing at `tcp://192.168.0.164:5555`. ⚠ The aarch64 image ships **lmcache 0.5.4**, whose hybrid-model KV-layout detection is not vLLM-0.29.0-compatible (it imports a removed vLLM symbol → `Unsupported kv_layout: none` crash for this GDN model). The spark entrypoint therefore upgrades the **client** to **lmcache ${LMCACHE_VERSION:-0.5.5}** (what oppy ships) with `pip install --no-deps` when the connector is enabled — matches oppy and fixes the layout bug. ⚠ The ZMQ **server must run the SAME version as its clients** (register wire-protocol compatibility): `lmcache-server-entrypoint.sh` upgrades the server to ${LMCACHE_VERSION:-0.5.5} with the same `--no-deps` guard (the image ships 0.5.4). |
 | Isolated IPC | server `--isolated-ipc` flag + `"lmcache.mp.isolated_ipc":true` in each engine's `kv_connector_extra_config` | The vLLM engine and the LMCache server run in **separate `ipc=private` containers** (each with its own 64MB /dev/shm). LMCache's default CUDA wrapper (`CudaIPCWrapper`, torch `_share_cuda_` storage IPC) needs a **shared /dev/shm** to map the client's KV-cache handles into the server process → with private IPC namespaces the register fails with `CUDA error: mapping of buffer object failed` in the server log, the engine's `register_kv_caches` times out after 300s, and `EngineCore` fails to start (verified 2026-10-07, on both a 0.5.4 and a 0.5.5 server — the cause is the IPC namespace, not the version). The `--isolated-ipc`/`lmcache.mp.isolated_ipc` switches select the driver-level `RawCudaIPCWrapper` (`cudaIpcGetMemHandle`/`OpenMemHandle` rendezvous in the nvidia kernel driver), which works across fully isolated containers. The two switches MUST match (server flag ↔ client extra config). |
 | `VLLM_KV_CACHE_DTYPE=fp8` | both | pins identical block dtype so shared blocks are byte-identical across engines. |
+| Client version correction (2026-10-07) | both engine entrypoints | The earlier note that oppy's image ships 0.5.5 was incorrect: the running package was 0.5.4, whose `RequestType.GET_EXPERIMENTAL=40` caused spark's 0.5.5 server to fail decoding requests (`Invalid enum value 40`). Both engine entrypoints now upgrade to `${LMCACHE_VERSION:-0.5.5}` with `pip install --no-deps` when KV sharing is enabled. |
 
 **Why the MP connector specifically (not the plain `LMCacheConnectorV1`):** this
 model (Qwen3.8, GDN hybrid-attention) runs on vLLM's *hybrid* KV-cache manager.
@@ -76,9 +77,9 @@ HMA — boots cleanly). The aarch64 image ships **lmcache 0.5.4**, but that buil
 is not vLLM-0.29.0-compatible for this hybrid model: its KV-layout lookup imports
 a vLLM symbol (`get_kv_cache_layout`) that no longer exists, so the engine
 crash-loops at `register_kv_caches` with `ValueError: Unsupported kv_layout:
-none`. The entrypoint therefore upgrades the engine's lmcache to
-**${LMCACHE_VERSION:-0.5.5}** (the version oppy's x86 image ships, whose layout
-lookup uses the current vLLM API) via `pip install --no-deps` — the image already
+none`. Both engine entrypoints therefore upgrade lmcache to
+**${LMCACHE_VERSION:-0.5.5}** (whose layout lookup uses the current vLLM API and
+whose MP request enum matches the server) via `pip install --no-deps` — the image already
 ships every runtime dependency, so the upgrade is safe (a *full-deps* install is
 what would break the pinned torch/CUDA wheels; `--no-deps` avoids that).
 
