@@ -61,7 +61,7 @@ the second node. Architecture:
 
 | Piece | Where | What |
 |---|---|---|
-| `spark_lmcache` service | spark-902f (`hosts/spark-902f/docker-compose.yml`, service `lmcache`) | LMCache **multiprocess server** (the `lmcache_server` CLI shipped in the vllm image; in-RAM dict storage, no eviction/persistence). Published on the **DAC IP** `192.168.0.164:5555` so oppy reaches it peer-to-peer on the 100G link. |
+| `spark_lmcache` service | spark-902f (`hosts/spark-902f/docker-compose.yml`, service `lmcache`) | LMCache **ZMQ+HTTP multiprocess server** — the `lmcache server` CLI (lmcache 0.5.4) shipped in the vllm image; L1 store = pinned host RAM, LRU-evicted, no persistence (`--l1-size-gb ${LMCACHE_L1_GB:-8}`). ⚠ Must be the ZMQ `lmcache server`, NOT the legacy plain-socket `lmcache_server` CLI: the connector speaks ZMQ, so a plain-socket port accepts a raw connect but the ZMQ handshake never completes → 300s connector timeout + engine crash-loop (verified 2026-10-07). Published on the **DAC IP** `192.168.0.164:5555` so oppy reaches it peer-to-peer on the 100G link. |
 | `LMCacheMPConnector` | both vLLM engines (`VLLM_KV_TRANSFER_CONFIG` env → `--kv-transfer-config`, wired by each `vllm-entrypoint.sh`) | `kv_role: kv_both` (publish + fetch) pointing at `tcp://192.168.0.164:5555`. |
 | `VLLM_KV_CACHE_DTYPE=fp8` | both | pins identical block dtype so shared blocks are byte-identical across engines. |
 
@@ -81,7 +81,7 @@ torch/CUDA wheels and breaks the image).
 ```bash
 # server is healthy + reachable on the DAC IP (from oppy):
 ssh oppy-labadmin 'python3 -c "import socket; socket.create_connection((\"192.168.0.164\", 5555), 3).close(); print(\"ok\")"'
-# server RSS grows as KV chunks accumulate (no eviction — see caveat):
+# server RSS grows as KV chunks accumulate (LRU-evicted at the L1 ceiling — see caveat):
 ssh spark-labadmin 'docker stats --no-stream --format "{{.Name}} {{.MemUsage}}" spark_lmcache'
 # DAC link activity: rx bytes on enp1s0f1np1 (spark) / enp65s0f1np1 (oppy) climb
 # while both engines serve:
@@ -93,10 +93,12 @@ ssh spark-labadmin 'ip -s link show enp1s0f1np1 | grep -A1 "RX:"'
 ```
 
 **Caveats (by design, today):**
-- The store is the server's RAM: **no eviction, no persistence.** Server restart
-  = total cache miss (never a request failure — an unreachable server just means
-  each engine falls back to its local prefix cache). Watch `spark_lmcache` RSS
-  under sustained traffic; `docker restart spark_lmcache` to reclaim.
+- The store is the server's pinned host RAM: **LRU-evicted, no persistence.**
+  When L1 fills, the least-recently-used blocks are evicted; a server restart
+  = total cache miss. Neither case is a request failure — an unreachable/full
+  store just means each engine falls back to its local prefix cache. Watch
+  `spark_lmcache` RSS and bump `LMCACHE_L1_GB` if you want a bigger shared pool;
+  `docker restart spark_lmcache` to reclaim.
 - No replication: the store lives on spark. If spark's DAC link or the server
   dies, oppy's engine degrades to local-only caching until it's back.
 
