@@ -55,9 +55,15 @@ Tiered by effort vs. payoff; do these in order, don't skip ahead:
 
 ## Shared KV cache across the two nodes (2026-10-07)
 
-DONE — the two engines share one prefix-KV store over the 100G DAC, so a
-conversation routed from spark to oppy (or back) does not pay full prefill on
-the second node. Architecture:
+BLOCKED — the LMCache MP connector works for spark with its local server, but
+it cannot share KV between spark and oppy's different physical GPUs. Oppy's
+connector is intentionally disabled and its engine uses local prefix caching.
+The attempted remote registration failed with `Device UUID ... not found in the
+discovered devices`: CUDA IPC handles are host/device-local; the 100G DAC does
+not make oppy's GPU visible to spark. A cross-host solution needs an
+HMA-capable transport that copies/transfers KV data between distinct GPUs.
+The configuration below records the tested spark-local setup and the failed
+cross-host attempt; do not re-enable the oppy connector with this MP server.
 
 | Piece | Where | What |
 |---|---|---|
