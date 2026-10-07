@@ -178,8 +178,14 @@ services:
   #   times out after its 300s mq_timeout and the engine crash-loops (verified
   #   2026-10-07). The image ENTRYPOINT is ["vllm","serve"], hence the explicit
   #   entrypoint override (without it the CLI args get appended to `vllm serve`
-  #   and it crash-loops "unrecognized arguments").
-  # - runtime: nvidia is REQUIRED: the server's import chain infers the device
+  #   and it crash-loops "unrecognized arguments").  # - SERVER VERSION MUST MATCH THE CLIENTS: a 0.5.5 client + 0.5.4 server is
+  #   incompatible on the register path — the 0.5.4 server's IPC wrapper cannot
+  #   map the KV-cache handles the 0.5.5 client sends ("CUDA error: mapping of
+  #   buffer object failed" in the server log), the engine's
+  #   register_kv_caches times out after 300s and EngineCore crashes (verified
+  #   2026-10-07). lmcache-server-entrypoint.sh therefore upgrades the server
+  #   to ${LMCACHE_VERSION:-0.5.5} (same --no-deps guard as vllm-entrypoint.sh)
+  #   before exec'ing the CLI.  # - runtime: nvidia is REQUIRED: the server's import chain infers the device
   #   at startup and crashes CPU-only (verified 2026-10-07).
   # - L1 store = pinned HOST RAM on spark (CudaPinMemoryBackend), LRU-evicted,
   #   NO persistence. Size is ${LMCACHE_L1_GB} (default 8 GiB; keep well under
@@ -199,8 +205,16 @@ services:
   lmcache:
     image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.29.0-aarch64-cu129-ubuntu2404}   # ships the lmcache ZMQ server CLI; reuses the vllm image
     container_name: spark_lmcache
-    entrypoint: ["/usr/local/bin/lmcache"]
+    # Same version-guarded upgrade as vllm-entrypoint.sh (server must match the
+    # clients' lmcache 0.5.5 — see the "SERVER VERSION MUST MATCH" note above).
+    # ABSOLUTE path under the host clone: Portainer deploys from a temp dir.
+    volumes:
+      - ${LAB_REPO_DIR:-/home/labadmin/robotics-lab-infrastructure}/hosts/spark-902f/lmcache-server-entrypoint.sh:/usr/local/bin/lmcache-server-entrypoint.sh:ro
+    entrypoint: ["bash", "/usr/local/bin/lmcache-server-entrypoint.sh"]
     command: ["server", "--host", "0.0.0.0", "--port", "5555", "--chunk-size", "${LMCACHE_CHUNK_SIZE:-1568}", "--l1-size-gb", "${LMCACHE_L1_GB:-8}", "--eviction-policy", "LRU", "--disable-observability"]
+    environment:
+      # Same knob as the vllm service — server and client must run one version.
+      - LMCACHE_VERSION=${LMCACHE_VERSION:-0.5.5}
     runtime: nvidia          # import-time device inference needs a visible GPU (crashes CPU-only — verified)
     ports:
       - "192.168.0.164:${LMCACHE_MP_PORT:-5555}:5555"   # DAC IP so oppy's engine reaches it peer-to-peer on the 100G link, not the uplink
