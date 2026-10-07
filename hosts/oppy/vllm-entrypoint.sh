@@ -144,14 +144,21 @@ if [ ${#SERVED_ARGS[@]} -gt 0 ]; then SERVED_ARGS_EXPANDED=("${SERVED_ARGS[@]}")
 # the shared LMCache server on spark-902f (published on the DAC IP .164:5555)
 # and it fetches blocks published by the peer node, so a conversation routed
 # from one node to the other does not pay full prefill. The
-# LMCacheMPConnector is bundled in vLLM 0.29.0 (and the lmcache package ships
-# in the vllm image — no pip install: a full-deps install would upgrade the
-# pinned torch/CUDA wheels and break the image). MUST be the MP connector:
+# LMCacheMPConnector is bundled in vLLM 0.29.0. The image's bundled lmcache
+# build is wire-incompatible with spark's server (its RequestType enum assigns
+# GET_EXPERIMENTAL=40, which the server rejects), so the guarded install below
+# pins both sides to ${LMCACHE_VERSION:-0.5.5}. Use --no-deps: a full-deps
+# install would upgrade the pinned torch/CUDA wheels and break the image.
+# MUST be the MP connector:
 # it declares HMA support, which this GDN hybrid-attention model requires at
 # engine startup (the plain LMCacheConnectorV1 crash-loops with "Failed to
 # promote local KV cache specs").
 KV_ARGS=()
 if [ -n "${VLLM_KV_TRANSFER_CONFIG:-}" ]; then
+    if ! python3 -c "import lmcache,sys; sys.exit(0 if lmcache.__version__=='${LMCACHE_VERSION:-0.5.5}' else 1)" 2>/dev/null; then
+        echo "[vllm-entrypoint] upgrading lmcache to ${LMCACHE_VERSION:-0.5.5} (--no-deps; image ships the runtime deps)..." >&2
+        pip install --no-cache-dir --no-deps "lmcache==${LMCACHE_VERSION:-0.5.5}"
+    fi
     KV_ARGS+=(--kv-transfer-config "${VLLM_KV_TRANSFER_CONFIG}")
 fi
 KV_ARGS_EXPANDED=()
