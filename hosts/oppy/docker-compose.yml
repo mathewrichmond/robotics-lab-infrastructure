@@ -170,7 +170,11 @@ services:
       # without paying full prefill. Reached over the direct 100G link, not the
       # control LAN. MUST be LMCacheMPConnector (HMA-capable — this model
       # requires it at engine startup; the plain LMCacheConnectorV1 crash-loops).
-      # No pip install: the connector is bundled in vLLM 0.29.0. Rollback = drop
+      # The connector is bundled in vLLM 0.29.0. The entrypoint upgrades the
+      # lmcache package to match spark's server (0.5.5): oppy's image currently
+      # ships a 0.5.4 build with a wire-incompatible RequestType enum
+      # (GET_EXPERIMENTAL=40; the server rejects it). Upgrade uses --no-deps to
+      # preserve the pinned torch/CUDA wheels. Rollback = drop
       # VLLM_KV_TRANSFER_CONFIG and redeploy; the connector is additive.
       # `lmcache.mp.isolated_ipc: true` MUST match the spark server's
       # `--isolated-ipc` flag: containers on both hosts are `ipc=private`
@@ -180,6 +184,7 @@ services:
       # mapping of buffer object failed" at register across isolated
       # containers).
       - 'VLLM_KV_TRANSFER_CONFIG=${VLLM_KV_TRANSFER_CONFIG:-{"kv_connector":"LMCacheMPConnector","kv_role":"kv_both","kv_connector_extra_config":{"lmcache.mp.server_urls":"tcp://192.168.0.164:5555","lmcache.mp.isolated_ipc":true}}}'
+      - LMCACHE_VERSION=${LMCACHE_VERSION:-0.5.5}
     entrypoint: ["bash", "/usr/local/bin/vllm-entrypoint.sh"]   # MUST override image ENTRYPOINT (["vllm","serve"])
     healthcheck:
       # ⚠ image ships `python3` (no bare `python`) — same as spark's fix.
