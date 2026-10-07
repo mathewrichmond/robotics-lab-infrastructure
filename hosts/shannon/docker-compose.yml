@@ -111,6 +111,11 @@ services:
     environment:
       - PORTAINER_ADMIN_USERNAME=${PORTAINER_USERNAME:-admin@robotics-lab.org}
       - PORTAINER_ADMIN_PASSWORD=${PORTAINER_PASSWORD:?set in .env}
+      # GitOps deploys run node compose INSIDE this container, so compose
+      # interpolation of the node stacks sees this process env: the LLM router
+      # key is needed by hosts/spark-902f/docker-compose.yml (${LITELLM_MASTER_KEY}
+      # in the open-webui service) when the spark-stack workflow auto-deploys.
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-}
     volumes:
       # Docker socket — inside Colima's Linux VM, dockerd listens at /var/run/docker.sock.
       # The previous ${DOCKER_HOST_SOCKET:-/run/docker.sock} resolved to /run/docker.sock which
@@ -415,6 +420,93 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./services/dockge/data:/app/data
+    networks:
+      - lab_network
+
+  # --- LLM ROUTING PLANE (LiteLLM router) ---
+  # OpenAI-compatible front door across the two vLLM inference nodes:
+  #   spark-902f 192.168.0.163:8000 (GB10) + oppy 192.168.0.17:8000 (RTX 5090)
+  # round-robin + failover. Production home of the router = shannon (always-on
+  # gateway) — docs/scaling-inference-nodes.md tier 2 (the config first lived
+  # on oppy under profile "router"). Clients: dev_openhands below, OpenWebUI on
+  # spark, and the code-server agents (Cline/Roo/Continue).
+  # Image pinned by digest (litellm 1.105.0 = main-latest as of 2026-10-06; the
+  # public tag list only exposes rolling main-* tags, so the digest IS the pin).
+  litellm:
+    image: ghcr.io/berriai/litellm@sha256:67831417c1415ec704b62b1fd75fa5efecd9b3dcec0ad15450e8e5ce4a3333e6
+    container_name: core_litellm
+    restart: unless-stopped
+    ports:
+      - "4000:4000"
+    volumes:
+      - ./services/litellm/config.yaml:/app/config/litellm-config.yaml:ro
+    environment:
+      - LITELLM_CONFIG_FILE=/app/config/litellm-config.yaml
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:?set in .env}
+      - DETAILED_DEBUG=${LITELLM_DETAILED_DEBUG:-false}
+      - LITELLM_WORKERS=1   # single gunicorn worker: the 20 GiB VM can't afford the default multi-worker footprint
+    command: ["--config", "/app/config/litellm-config.yaml"]
+    deploy:
+      resources:
+        limits:
+          memory: 1024M   # litellm proxy with router + config cache; single worker (2026-10-06: 512M was OOM-hung)
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; r=urllib.request.urlopen('http://localhost:4000/health/liveliness', timeout=5); sys.exit(0 if r.status==200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    networks:
+      - lab_network
+
+  # --- AGENT PLANE (OpenHands root-admin agent) ---
+  # The lab's single remote development interface while the operator travels
+  # (openhands.robotics-lab.org). A terminal/bash agent that can:
+  #   * call LLMs through the local litellm router (-> spark + oppy vLLM)
+  #   * ssh into lab hosts with the maintenance key (the ~/.ssh config aliases
+  #     spark-labadmin / fermi-labadmin / oppy-labadmin come in the .ssh mount)
+  #   * git pull/push the infra repo (the repo tree is mounted rw; its .git
+  #     remote carries the token, and .git-credentials is mounted as fallback)
+  #   * administer the stack through the lab MCP server (lab_mcp on :9100) via
+  #     the agent-tools mcp.py helper (Portainer/Vault/UPSnap/Prometheus tools)
+  # The Docker runtime spawns a per-conversation sandbox container on the
+  # Colima daemon; SANDBOX_VOLUMES injects extra mounts into every sandbox.
+  openhands:
+    image: ghcr.io/all-hands-ai/openhands:0.59.0   # pinned; same version previously run on spark
+    container_name: dev_openhands
+    restart: unless-stopped
+    ports:
+      - "3001:3000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # server reaches the sandbox's published ports via this (see spark's openhands note)
+    volumes:
+      - ./services/openhands/state:/.openhands                          # FILE_STORE: settings.json LLM pre-seed + conversations + JWT
+      - ./services/openhands/home:/home/user/.openhands                # agent workspace (persistent)
+      - ./services/openhands/mcpconfig:/root/.openhands                 # config.toml [mcp] section — server runs as root, merges ~/.openhands/config.toml into stored settings (lab-mcp registration)
+      - /var/run/docker.sock:/var/run/docker.sock                      # Docker runtime: per-conversation sandbox containers
+      - /Users/labadmin/.ssh:/config/ssh:ro                            # server-side key copy (sandboxes get theirs via SANDBOX_VOLUMES)
+    environment:
+      TZ: America/Los_Angeles
+      # LLM via the gateway's litellm router (compose service name).
+      LLM_MODEL: ${OPENHANDS_LLM_MODEL:-openai/qwen3.8}
+      LLM_API_BASE: http://litellm:4000/v1
+      LLM_API_KEY: ${LITELLM_MASTER_KEY:?set in .env}
+      # qwen3.8 is NOT in OpenHands' FUNCTION_CALLING_PATTERNS — without this,
+      # agent turns degrade to plain messages (see spark's openhands note).
+      LLM_NATIVE_TOOL_CALLING: "true"
+      # Sandbox mounts (injected into every spawned sandbox container):
+      #   .ssh          labadmin-maintenance key + ssh config aliases
+      #   lab-repo      infra repo tree (rw) for git pull/push
+      #   agent-tools   mcp.py helper + lab_mcp token
+      #   .git-cred     .git-credentials fallback at both /home/user and /root
+      #                  (sandbox HOME varies; git's store helper reads $HOME/.git-credentials)
+      SANDBOX_VOLUMES: "${OPENHANDS_SANDBOX_VOLUMES:-/Users/labadmin/.ssh:/home/user/.ssh:ro,/Users/labadmin/robotics-lab-infrastructure:/home/user/lab-repo,/Users/labadmin/gateway-stack/services/openhands/agent-tools:/home/user/agent-tools:ro,/Users/labadmin/gateway-stack/services/openhands/git-credentials:/home/user/.git-credentials:ro,/Users/labadmin/gateway-stack/services/openhands/git-credentials:/root/.git-credentials:ro}"
+    deploy:
+      resources:
+        limits:
+          memory: 2G   # cap the server; sandbox containers run unbounded on the daemon — watch docker stats
+    depends_on:
+      - litellm
     networks:
       - lab_network
 

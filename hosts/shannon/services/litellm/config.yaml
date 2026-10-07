@@ -1,0 +1,68 @@
+# =============================================================================
+# LiteLLM router config — GATEWAY copy (shannon.local), canonical home for the
+# OpenAI-compatible front door across the two vLLM inference nodes.
+# ------------------------------------------------------------------------------
+# Placement history: this config first lived on oppy (hosts/oppy/config/
+# litellm-config.yaml, profile "router") for bring-up convenience. The
+# end-state home is shannon.local — the always-on gateway — so the router
+# survives inference-node power events (UPSnap sleep/wake). The config is
+# location-agnostic: both upstreams are absolute control-plane LAN URLs.
+#
+# Upstreams (control-plane LAN; the 100 GbE oppy<->spark link is NOT required
+# for request routing — see docs/scaling-inference-nodes.md):
+#   spark-902f  : 192.168.0.163:8000  (GB10, ~121 GiB unified, 256K context)
+#   oppy 5090   : 192.168.0.17:8000   (RTX 5090, 32 GiB, 256K NVFP4 path)
+#
+# ROUTING NOTES:
+#   * `qwen3.8`       -> both engines, round-robin (simple-shuffle). Good
+#                        default for standard-length requests.
+#   * `qwen3.8-long`  -> spark ONLY. Use for long-context / large max_tokens
+#                        requests; routes big requests to the GB10's larger
+#                        session budget (oppy now also holds 262K via NVFP4,
+#                        so treat this as a preference, not a hard ceiling).
+#   * Load-aware routing (tier 3) comes later: both nodes' :9005 metrics are
+#     already scraped into shannon's Prometheus; switch routing_strategy to
+#     latency-based-routing / least-busy once traffic is uneven enough to matter.
+#
+# Clients (all pointed at http://192.168.0.15:4000/v1 or llm.robotics-lab.org):
+#   OpenHands (gateway dev plane), OpenWebUI (spark), code-server agents
+#   (Cline/Roo/Continue in the web IDE). Auth: LITELLM_MASTER_KEY (~/gateway-stack/.env),
+#   sent as the OpenAI `api_key` field.
+# =============================================================================
+
+model_list:
+  # --- "qwen3.8": standard requests, balanced across both nodes --------------
+  - model_name: qwen3.8
+    litellm_params:
+      model: openai/qwen3.8
+      api_base: http://192.168.0.163:8000/v1   # spark-902f (GB10)
+      api_key: vllm-local                       # vLLM does no key auth; non-empty satisfies the client
+      timeout: 300
+  - model_name: qwen3.8
+    litellm_params:
+      model: openai/qwen3.8
+      api_base: http://192.168.0.17:8000/v1     # oppy (RTX 5090)
+      api_key: vllm-local
+      timeout: 300
+
+  # --- "qwen3.8-long": long-context requests -> GB10 only --------------------
+  - model_name: qwen3.8-long
+    litellm_params:
+      model: openai/qwen3.8
+      api_base: http://192.168.0.163:8000/v1   # spark-902f (256K context)
+      api_key: vllm-local
+      timeout: 600
+
+litellm_settings:
+  # Drop params the target doesn't accept instead of erroring (the two engines
+  # expose slightly different max_model_len caps).
+  drop_params: true
+  num_retries: 2
+  request_timeout: 600
+
+router_settings:
+  routing_strategy: simple-shuffle   # even distribution; switch to latency-based-routing once /metrics-driven
+  num_retries: 2
+  allowed_fails: 1                   # mark a backend down after 1 failure...
+  cooldown_time: 30                  # ...and retry it after 30 s (failover)
+  # (num_parallel_requests was an invalid Router kwarg in litellm 1.105 — removed 2026-10-06)
