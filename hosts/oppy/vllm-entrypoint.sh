@@ -138,6 +138,25 @@ fi
 SERVED_ARGS_EXPANDED=()
 if [ ${#SERVED_ARGS[@]} -gt 0 ]; then SERVED_ARGS_EXPANDED=("${SERVED_ARGS[@]}"); fi
 
+# --- Cross-node shared KV cache over the 100G DAC (LMCache MP server) -------
+# When VLLM_KV_TRANSFER_CONFIG is set (docker-compose.yml), this engine joins
+# the lab's shared prefix-KV cache: prefix-KV blocks it stores are published to
+# the shared LMCache server on spark-902f (published on the DAC IP .164:5555)
+# and it fetches blocks published by the peer node, so a conversation routed
+# from one node to the other does not pay full prefill. The
+# LMCacheMPConnector is bundled in vLLM 0.29.0 (and the lmcache package ships
+# in the vllm image — no pip install: a full-deps install would upgrade the
+# pinned torch/CUDA wheels and break the image). MUST be the MP connector:
+# it declares HMA support, which this GDN hybrid-attention model requires at
+# engine startup (the plain LMCacheConnectorV1 crash-loops with "Failed to
+# promote local KV cache specs").
+KV_ARGS=()
+if [ -n "${VLLM_KV_TRANSFER_CONFIG:-}" ]; then
+    KV_ARGS+=(--kv-transfer-config "${VLLM_KV_TRANSFER_CONFIG}")
+fi
+KV_ARGS_EXPANDED=()
+if [ ${#KV_ARGS[@]} -gt 0 ]; then KV_ARGS_EXPANDED=("${KV_ARGS[@]}"); fi
+
 exec vllm serve \
     "${MODELS[@]}" \
     "${SERVED_ARGS_EXPANDED[@]}" \
@@ -146,6 +165,7 @@ exec vllm serve \
     "${SPEC_ARGS[@]}" \
     "${SEQS_ARGS[@]}" \
     "${CPU_OFFLOAD_ARGS[@]}" \
+    "${KV_ARGS_EXPANDED[@]}" \
     --max-model-len "${VLLM_MAX_MODEL_LEN:-32768}" \
     --gpu-memory-utilization "${VLLM_GPU_MEMORY_UTILIZATION:-0.85}" \
     --kv-cache-dtype "${VLLM_KV_CACHE_DTYPE:-auto}" \
