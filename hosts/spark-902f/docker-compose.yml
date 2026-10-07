@@ -163,27 +163,37 @@ services:
   # (published on the DAC IP .164:5555), so prefix-KV blocks produced on either
   # node are reusable on the other (cross-node prefix caching; see docs/
   # scaling-inference-nodes.md "Shared KV cache").
-  # - The CLI (/usr/local/bin/lmcache_server) ships in the vllm image, so this
-  #   service reuses it — no extra image to pull. The image ENTRYPOINT is
-  #   ["vllm","serve"], hence the explicit entrypoint override (without it the
-  #   CLI args get appended to `vllm serve` and it crash-loops "unrecognized
-  #   arguments").
+  # - The ZMQ server CLI (`/usr/local/bin/lmcache server`) ships in the vllm
+  #   image (lmcache 0.5.4), so this service reuses it — no extra image to pull.
+  #   ⚠ It MUST be `lmcache server` (the ZMQ+HTTP multiprocess server), NOT the
+  #   legacy `/usr/local/bin/lmcache_server` plain-socket CLI: the
+  #   LMCacheMPConnector speaks ZMQ, so the plain-socket server's port accepts a
+  #   raw TCP connect but never completes the ZMQ handshake → the connector
+  #   times out after its 300s mq_timeout and the engine crash-loops (verified
+  #   2026-10-07). The image ENTRYPOINT is ["vllm","serve"], hence the explicit
+  #   entrypoint override (without it the CLI args get appended to `vllm serve`
+  #   and it crash-loops "unrecognized arguments").
   # - runtime: nvidia is REQUIRED: the server's import chain infers the device
   #   at startup and crashes CPU-only (verified 2026-10-07).
-  # - Storage is an in-RAM dict on spark with NO eviction and NO persistence:
-  #   cache LOSS on server restart = cache misses only, never request failures
-  #   (the connector degrades to local prefix caching). Watch spark_lmcache RSS
-  #   under heavy sustained traffic; restart the container (or the host) to
-  #   reclaim it. No Valkey/redis needed — the server IS the shared store.
+  # - L1 store = pinned HOST RAM on spark (CudaPinMemoryBackend), LRU-evicted,
+  #   NO persistence. Size is ${LMCACHE_L1_GB} (default 8 GiB; keep well under
+  #   the GPU-mem ceiling — it's host RAM, not GPU). Cache LOSS on server
+  #   restart = cache misses only, never request failures (the connector
+  #   degrades to local prefix caching). Watch spark_lmcache RSS under heavy
+  #   sustained traffic; restart the container to reclaim. No Valkey/redis
+  #   needed — this server IS the shared store.
   lmcache:
-    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.29.0-aarch64-cu129-ubuntu2404}   # ships the lmcache server CLI; reuses the vllm image
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.29.0-aarch64-cu129-ubuntu2404}   # ships the lmcache ZMQ server CLI; reuses the vllm image
     container_name: spark_lmcache
-    entrypoint: ["/usr/local/bin/lmcache_server"]
-    command: ["0.0.0.0", "5555", "cpu"]   # <host> <port> <storage>; storage=cpu (RAM dict)
+    entrypoint: ["/usr/local/bin/lmcache"]
+    command: ["server", "--host", "0.0.0.0", "--port", "5555", "--l1-size-gb", "${LMCACHE_L1_GB:-8}", "--eviction-policy", "LRU", "--disable-observability"]
     runtime: nvidia          # import-time device inference needs a visible GPU (crashes CPU-only — verified)
     ports:
       - "192.168.0.164:${LMCACHE_MP_PORT:-5555}:5555"   # DAC IP so oppy's engine reaches it peer-to-peer on the 100G link, not the uplink
     healthcheck:
+      # ZMQ port liveness: a listening socket accepts the raw TCP connect even
+      # though the protocol is ZMQ; if the ZMQ bind fails the process exits, so
+      # a connect failure = server down.
       test: ["CMD", "python3", "-c", "import socket,sys; s=socket.create_connection(('127.0.0.1', 5555), 3); s.close()"]
       interval: 30s
       timeout: 5s
