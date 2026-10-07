@@ -10,7 +10,7 @@
 |---|---|
 | Hostname | `oppy.local` (`oppy`) |
 | Control IP | `192.168.0.17` on `enp1s0` |
-| Data IP | `192.168.0.156` on `enp65s0f1np1` — **up** at 100 GbE |
+| Data IP | `192.168.0.156` on `enp65s0f1np1` — **up** at 100 GbE, direct DAC to spark-902f's `.164` (`.164/32` route-pinned on this NIC; static via netplan, no DHCP on the link) |
 | OS | Ubuntu 26.04 LTS (x86_64) |
 | User | `labadmin` (`1001:1001`) |
 | GPU | NVIDIA GeForce RTX 5090 32 GB (`sm_120`) only |
@@ -95,14 +95,16 @@ This is intentional. The local NVFP4 model is the one that fits the 32 GiB 5090 
 
 ## Network status
 
-The 100 GbE link between oppy and spark is now confirmed up on the host:
+The 100 GbE link between oppy and spark is a **direct attach DAC** to spark-902f's `enp1s0f1np1` (`.164`) — it is not switch- or DHCP-dependent:
 
 ```bash
 ip -brief addr show
 # enp65s0f1np1     UP     192.168.0.156/24
+ip route get 192.168.0.164
+# 192.168.0.164 dev enp65s0f1np1 src 192.168.0.156   # pinned /32 over the DAC
 ```
 
-This link is not required for the request path, but it is available for data-plane traffic when needed.
+Addressing is static `192.168.0.156/24` with `ipv4.never-default`, so the control-plane default route still rides the 2.5/10 GbE uplinks. This link is not required for the request path, but it is available for data-plane traffic when needed (measured ~91.7 Gbit/s aggregate, 8 parallel iperf3 streams, 2026-10-06).
 
 ## Operational checklist
 
