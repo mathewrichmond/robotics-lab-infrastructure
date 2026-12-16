@@ -43,7 +43,7 @@ VLLM_MODEL_NAME=qwen3.8
 VLLM_MAX_MODEL_LEN=262144
 VLLM_QUANTIZATION=modelopt
 VLLM_MAX_NUM_SEQS=16
-VLLM_GPU_MEMORY_UTILIZATION=0.96
+VLLM_GPU_MEMORY_UTILIZATION=0.94
 VLLM_KV_CACHE_DTYPE=fp8
 VLLM_LINEAR_BACKEND=triton
 ```
@@ -80,7 +80,7 @@ The verified fix was:
 2. set `VLLM_QUANTIZATION=modelopt`
 3. set `VLLM_MAX_MODEL_LEN=262144`
 4. set `VLLM_MAX_NUM_SEQS=16`
-5. keep `VLLM_GPU_MEMORY_UTILIZATION=0.96`
+5. keep `VLLM_GPU_MEMORY_UTILIZATION=0.94` (2026-12-16: lowered from 0.96 — the resident `oppy_lmcache` CUDA context plus GNOME and vLLM's startup baseline exceed 0.96's headroom; 0.96 crash-looped 1,567× on the 2026-12-16 wake)
 6. keep `VLLM_KV_CACHE_DTYPE=fp8`
 
 ## NFS and local weights
@@ -150,7 +150,7 @@ Until then, leave the profile off. Do not treat the A2000 as a live part of the 
 
 | Symptom | Fix |
 |---|---|
-| `vllm` OOMs at startup | Keep `VLLM_MAX_NUM_SEQS=16`, `VLLM_MAX_MODEL_LEN=262144`, and `VLLM_GPU_MEMORY_UTILIZATION=0.96` |
+| `vllm` OOMs at startup ("Free memory ... less than desired GPU memory utilization") | Keep `VLLM_MAX_NUM_SEQS=16`, `VLLM_MAX_MODEL_LEN=262144`, and `VLLM_GPU_MEMORY_UTILIZATION=0.94` (2026-12-16: 0.96 fails once the `oppy_lmcache` server + GNOME hold ~1.4 GiB) |
 | Model resolves to the wrong weights | Confirm `VLLM_WEIGHTS_PATH=/models-local:/models/weights` |
 | `modelopt` loader errors | Ensure the path is the local NVFP4 checkpoint, not the NFS FP8 model |
 | 100 GbE missing from host config | Check the live interface: `ip -brief addr show` and confirm `192.168.0.156` is on `enp65s0f1np1` |
