@@ -60,6 +60,12 @@ For each checkpoint:
         (writes straight to the Fermi NFS export — spark mounts it, no copy).
       - NVFP4 → `scripts/model-update/qwen4-dl-nvfp4.sh` on oppy
         (curl-based; oppy has no pip). Idempotent/resumable (`-C -`).
+      - **If a host's egress is throttled** (e.g. oppy's overheating-switch
+        path): download the checkpoint on the fast-egress host (spark) into
+        the Fermi NFS export, then relay it to the consuming host over the
+        100 GbE DAC with `scripts/model-update/qwen4-relay-nvfp4.sh` (tar
+        stream spark→oppy, atomic swap into the serving path). Verify the
+        relay is byte-exact (file count + byte total + 0 partials).
 - [ ] **Verify before anything else**: file count, total size, no
       `.part`/failed files; record per-file checksums in the manifest
       section at the bottom of this doc.
@@ -116,9 +122,9 @@ All hosts green:
 | Phase | Step | Status |
 |---|---|---|
 | 0 | Baseline probes (spark, oppy, router) | ✅ 5/5 PASS both nodes (2026-12-16) |
-| 1 | Download FP8 → Fermi NFS `qwen4/fp8-v2026-12` | ⏳ in progress (spark, `hf download`) |
-| 1 | Download NVFP4 → oppy NVMe `qwen4/nvfp4-v2026-12` | ⏳ in progress (oppy, curl) |
-| 1 | Pre-pull `vllm/vllm-openai:qwen4` (both nodes) | ⏳ in progress |
+| 1 | Download FP8 → Fermi NFS `qwen4/fp8-v2026-12` | ✅ done 2026-12-16 (spark egress, `hf download`; 54 files / 60.2 GB, 0 incomplete) |
+| 1 | Download NVFP4 → oppy NVMe `qwen4/nvfp4-v2026-12` | ✅ done 2026-12-16 (spark egress → Fermi NFS, relayed to oppy NVMe over 100 GbE DAC; 84 files / 46.9 GB, byte-exact) |
+| 1 | Pre-pull `vllm/vllm-openai:qwen4` (both nodes) | ✅ spark (arm64 `b20a53a612d5`); ⏳ oppy (amd64, pulling — egress throttled) |
 | 2 | spark → qwen4 (FP8, `kv-cache-dtype fp8`, gate) | ⬜ not started |
 | 2 | oppy → qwen4 (NVFP4, `modelopt` loader, gate) | ⬜ not started |
 | 3 | Router + WebUI cutover (gate) | ⬜ not started |
@@ -128,8 +134,8 @@ All hosts green:
 
 | Checkpoint | Repo | Host path | Files | Size | Checksums |
 |---|---|---|---|---|---|
-| qwen4 FP8 | `Qwen/Qwen4-35B-A3B-FP8` | `/mnt/nas/model_weights/weights/qwen4/fp8-v2026-12` (spark NFS = Fermi export) | 55 | ~58 GB | TBD |
-| qwen4 NVFP4 | `nvidia/Qwen4-35B-A3B-NVFP4` | `/opt/oppy-models/weights/qwen4/nvfp4-v2026-12` | 27 | ~47 GB | TBD |
+| qwen4 FP8 | `Qwen/Qwen4-35B-A3B-FP8` | `/mnt/nas/model_weights/weights/qwen4/fp8-v2026-12` (spark NFS = Fermi export) | 54 (33 shards + 5 `tokenizer-compat/`) | 60.2 GB (60,201,813,176 B) | `sha256(config.json)=fd8c8182b75563f5`; 0 incomplete / 0 `.part`. Dir also holds an ignorable `.cache/huggingface/` artifact tree from `hf download`. |
+| qwen4 NVFP4 | `nvidia/Qwen4-35B-A3B-NVFP4` | `/opt/oppy-models/weights/qwen4/nvfp4-v2026-12` (oppy NVMe; source on Fermi NFS) | 84 | 46.9 GB (46,920,561,403 B) | `sha256(config.json)=1066b73057d266cc`; **byte-exact** NFS→NVMe relay (84/84 files, identical byte total, 0 partials). |
 
 ### Serving image (recorded 2026-12-16)
 
