@@ -57,7 +57,10 @@ Tiered by effort vs. payoff; do these in order, don't skip ahead:
 
 **Status 2026-10-07 (current): DISABLED on both nodes.** The shared store garbled reasoning output (corrupted tokens that "snapped back" mid-stream — P620's Qwen reasoning was mangled by cross-node prefix reuse) and the operator left it OFF for unattended operation. The architecture below still stands (all pieces remain provisioned and running idle), but **both vLLM engines now run with `VLLM_KV_TRANSFER_CONFIG` hard-set to empty** (commits `f263411` oppy / `90d4095` spark, each with the reference JSON preserved in the compose comment blocks), so each engine uses its own local prefix cache only. **To re-enable:** restore the `VLLM_KV_TRANSFER_CONFIG` JSON from the comment block in **both** `hosts/spark-902f/docker-compose.yml` and `hosts/oppy/docker-compose.yml` and redeploy both via GitOps (workflows 10/11) — the `spark_lmcache` / `oppy_lmcache` MP servers and the `spark_valkey` L2 store need no changes. (Failover is covered instead by the router's redundant deployment pairs: a node-down window degrades rather than kills inference — see tier 2 above.)
 
-LIVE (architecture, 2026-10-07) — the two engines share a prefix-KV store across the 100G DAC. Each host
+**Status 2026-12-16 (verified safe-OFF):** operator audit confirmed the off state end-to-end: both engines' `VLLM_KV_TRANSFER_CONFIG` is empty at runtime (oppy: container env + host `.env` + `main`; spark: `main` `90d4095`), zero clients registered on either `*_lmcache` server, and the shared `spark_valkey` store is **empty** (DBSIZE 0). The running spark engine was still a stale pre-`90d4095` container (node boot units recreate the stack from the host clone; the spark clone predated the off commit) — both host clones were re-synced to `main` and `spark_vllm` recreated off, so runtime now matches `main` and the boot units converge to it. The `--l2-adapter` flags stay in place on both servers but are inert (no connected engine ⇒ no L1 data ⇒ nothing to copy to L2). Re-enable caveats before flipping the switch back on: (1) **flush `spark_valkey` (`FLUSHALL`) after any model update** — stale chunks of an older model could be retrieved by the new one; (2) oppy needs `VLLM_GPU_MEMORY_UTILIZATION=0.94` (the 2026-12-16 wake crash-looped 1,567 times at 0.96 because the resident `oppy_lmcache` CUDA context + GNOME + vLLM's startup baseline exceed 0.96's headroom); (3) the 0.5.5 heartbeat recovery callback cannot re-register on the server thread (`cuMemGetAddressRange` → `CUDA_ERROR_INVALID_CONTEXT` on a context-less thread) — restarting a `*_lmcache` server does NOT self-heal its engine; restart the engine too.
+
+Architecture (2026-10-07; **idle/disabled as of 2026-12-16 — see status above**) — when enabled,
+the two engines share a prefix-KV store across the 100G DAC. Each host
 runs its **own** LMCache MP server (zero-copy L1 over driver-level CUDA IPC to
 its own engine) and both servers attach a **shared Valkey L2** on spark's DAC
 IP, so a prefix-KV chunk computed on either node is retrievable on the other:
@@ -126,7 +129,8 @@ ssh oppy-labadmin 'docker stats --no-stream --format "{{.Name}} {{.MemUsage}}" o
 - No replication of the GPU L1 pools: each host's L1 is local. Only the Valkey
   L2 is shared.
 
-**Rollback (additive at every tier):**
+**Rollback (additive at every tier; current state 2026-12-16 is the second
+bullet — connector off on both hosts, L2 adapters still wired but inert):**
 - Drop `--l2-adapter` from both LMCache server commands (and optionally the
   `valkey` service) → back to per-host local sharing only (oppy's blocks stop
   reaching spark and vice-versa; each engine keeps zero-copy L1 to its own
