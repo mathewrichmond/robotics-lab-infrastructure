@@ -125,7 +125,7 @@ All hosts green:
 | 1 | Download FP8 → Fermi NFS `qwen4/fp8-v2026-12` | ✅ done 2026-12-16 (spark egress, `hf download`; 54 files / 60.2 GB, 0 incomplete) |
 | 1 | Download NVFP4 → oppy NVMe `qwen4/nvfp4-v2026-12` | ✅ done 2026-12-16 (spark egress → Fermi NFS, relayed to oppy NVMe over 100 GbE DAC; 84 files / 46.9 GB, byte-exact) |
 | 1 | Pre-pull `vllm/vllm-openai:qwen4` (both nodes) | ✅ spark (arm64, image `b20a53a612d5`, 26.7 GB); ✅ oppy (amd64, image `63a160daa7b2`, 35 GB) — both nodes' `RepoDigests` match the current tag list digest `63a160da…` (tag re-pushed upstream 2026-12-16; see image notes) |
-| 2 | spark → qwen4 (FP8, `kv-cache-dtype fp8`, gate) | ⬜ not started |
+| 2 | spark → qwen4 (FP8, `kv-cache-dtype fp8`, gate) | 🚧 in progress — spark is serving `qwen4` (fp8-v2026-12; probe battery 5/5 PASS 2026-12-16 from the gateway); operator gate pending |
 | 2 | oppy → qwen4 (NVFP4, `modelopt` loader, gate) | ⬜ not started |
 | 3 | Router + WebUI cutover (gate) | ⬜ not started |
 | 4 | Soak + close-out | ⬜ not started |
@@ -175,3 +175,31 @@ git revert <model-commit> && git push origin main
 ```
 
 Weights are only deleted in Phase 4, so a revert always has bytes to load.
+
+---
+
+## Router auto-sync (optional automation)
+
+`scripts/model-update/litellm-model-sync.py` keeps the gateway router's model
+list in lockstep with what the vLLM nodes actually serve, so new models (and
+rollbacks) show up in every router client — VS Code's LiteLLM extension,
+OpenHands, Open WebUI — without a hand-edited `config.yaml` commit + redeploy:
+
+* reads each node's live `/v1/models`, diffs against the router's
+  deployments (`GET /v1/model/info`), creates one deployment per
+  (node, model) that is missing and removes router deployments whose node no
+  longer serves that model.
+* Only touches deployments it created itself
+  (`model_info.lab_router_sync = true`). Hand-managed aliases from the config
+  file (e.g. `qwen3.8-long`) are never touched.
+* An unreachable node can never shrink the router's model list: if a node is
+  down, the run makes no deletions/creates attributed to it.
+* Default is dry-run; `--apply` executes. Stdlib-only Python 3, runs from any
+  host on the control subnet.
+
+```sh
+# on shannon (key lives in ~/gateway-stack/.env) — dry run:
+LITELLM_MASTER_KEY="$(grep '^LITELLM_MASTER_KEY=' ~/gateway-stack/.env | cut -d= -f2)" \
+python3 /home/labadmin/robotics-lab-infrastructure/scripts/model-update/litellm-model-sync.py
+# add --apply to execute, or a launchd/cron job every 15 min for continuous sync
+```
