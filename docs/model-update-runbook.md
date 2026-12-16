@@ -124,7 +124,7 @@ All hosts green:
 | 0 | Baseline probes (spark, oppy, router) | ✅ 5/5 PASS both nodes (2026-12-16) |
 | 1 | Download FP8 → Fermi NFS `qwen4/fp8-v2026-12` | ✅ done 2026-12-16 (spark egress, `hf download`; 54 files / 60.2 GB, 0 incomplete) |
 | 1 | Download NVFP4 → oppy NVMe `qwen4/nvfp4-v2026-12` | ✅ done 2026-12-16 (spark egress → Fermi NFS, relayed to oppy NVMe over 100 GbE DAC; 84 files / 46.9 GB, byte-exact) |
-| 1 | Pre-pull `vllm/vllm-openai:qwen4` (both nodes) | ✅ spark (arm64 `b20a53a612d5`); ⏳ oppy (amd64, pulling — egress throttled) |
+| 1 | Pre-pull `vllm/vllm-openai:qwen4` (both nodes) | ✅ spark (arm64 `b20a53a612d5`, digest `d835af2c…`); ✅ oppy (amd64 `63a160daa7b2`, digest `63a160da…`, pulled by tag 2026-12-16 — upstream tag moved after the original digest recording, see image notes below) |
 | 2 | spark → qwen4 (FP8, `kv-cache-dtype fp8`, gate) | ⬜ not started |
 | 2 | oppy → qwen4 (NVFP4, `modelopt` loader, gate) | ⬜ not started |
 | 3 | Router + WebUI cutover (gate) | ⬜ not started |
@@ -139,10 +139,15 @@ All hosts green:
 
 ### Serving image (recorded 2026-12-16)
 
-`vllm/vllm-openai:qwen4` (last updated 2026-12-04) — multi-arch:
+`vllm/vllm-openai:qwen4` — multi-arch (digests recorded 2026-12-16):
 
-- arm64 (spark):  `sha256:d835af2c76ac370346ada7d8e8e61152fbf0a401b03f7732be3039fb49951d67`
-- amd64 (oppy):   `sha256:5db74326d369be645e368454e81e0fd46e5bc0b383996254838bd776ebcd88ae`
+- arm64 (spark):  `sha256:d835af2c76ac370346ada7d8e8e61152fbf0a401b03f7732be3039fb49951d67` (image `b20a53a612d5`, present on spark)
+- amd64 (oppy):   `sha256:5db74326d369be645e368454e81e0fd46e5bc0b383996254838bd776ebcd88ae` (as first recorded)
+- **2026-12-16: upstream re-pushed the tag** — `qwen4`'s amd64 manifest is now
+  `sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286`
+  (image `63a160daa7b2`, 35 GB), which is what oppy's tag-based pull fetched.
+  Pin compose to the digest actually present on each node: spark → `d835af2c…`,
+  oppy → `63a160da…` (or re-pull `5db74326…` by digest to match the original).
 
 ### qwen4 engine notes (from the official vLLM recipe, 2026-12-16)
 
