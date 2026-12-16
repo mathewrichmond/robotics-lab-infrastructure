@@ -1,0 +1,168 @@
+# Model Update Runbook — vLLM inference nodes
+
+> Canonical process for updating the LLM served by the lab's two vLLM nodes
+> (**spark-902f** `192.168.0.163`, GB10/ARM64, primary) and
+> (**oppy / "p620"** `192.168.0.17`, ThinkStation P620, RTX 5090 32 GB, secondary).
+>
+> Design goals (first major model update: **qwen4**, 2026-12-16):
+> 1. **Tracked** — every phase is a commit on `main`; GitOps deploys it; the
+>    status table below is the single source of truth.
+> 2. **Pauseable** — each host has a user gate: nothing moves to the next
+>    host or to the cutover until the operator says so.
+> 3. **Rollbackable** — rollback at any gate is `git revert` of the model
+>    commit on `main` (GitOps redeploys in ~60 s); the previous model's
+>    weights + router alias are kept until soak completes.
+
+---
+
+## Rollout topology
+
+```
+Fermi NAS (192.168.0.148:/volume1/model-mgr)
+   /volume1/model-mgr/weights/<model>/<version>   <- FP8/central weights (NFS)
+        |  NFS mount /mnt/nas/model_weights (spark)
+spark-902f (GB10)  /mnt/nas/model_weights -> /models (NFS, read-only)
+oppy/p620 (5090)   /mnt/nas/model_weights -> /models (NFS, read-only)
+                   /opt/oppy-models/weights/<model>/<version>  <- LOCAL NVMe (preferred)
+```
+
+Client default model lives in two places (both flipped at cutover):
+- **LiteLLM router** (gateway): `hosts/shannon/services/litellm/config.yaml`
+  model list + `models` aliases — `llm.robotics-lab.org`.
+- **Open WebUI default** on spark (`ui.robotics-lab.org`): its configured
+  default model ID (spans to the local vLLM via the router alias).
+
+## Phase 0 — Baseline & pre-checks
+
+- [ ] Repo clean on `main`, synced with GitHub (`git status`, `git pull`).
+- [ ] Both nodes' current model passes the probe battery:
+      `scripts/model-update/node-probe.sh <model>` on each node
+      (models / health / chat / tool-call / metrics — 5/5 PASS).
+- [ ] Router baseline probe (sentinel `ROUTER-OK`) from the gateway.
+- [ ] Weights for the CURRENT model confirmed present on both hosts
+      (NFS dirs + oppy local NVMe dir) — these stay for rollback.
+- [ ] Disk headroom: Fermi export (77 T), oppy NVMe (713 G free as of 2026-12-16).
+- [ ] Record baseline numbers (tokens/s, latency) — reuse
+      `scripts/model-update/.test-sentinel.sh` output where present.
+
+## Phase 1 — Download & verify weights
+
+For each checkpoint:
+
+- [ ] Choose the repo + quantization per host:
+      - spark (GB10, 121 GB unified): **FP8** (GPU-resident 39.7 GB for
+        qwen4-class; host RAM needs the N-gram table offload).
+      - oppy (5090, 32 GB discrete): **NVFP4** checkpoint (the only
+        qwen4-class format that fits 32 GB at long context).
+- [ ] Download on the consuming host directly (both have internet egress;
+      no lab HF token — anonymous rate limits apply, plan for hours):
+      - FP8  → `hf download <repo>-FP8 --local-dir /mnt/nas/model_weights/weights/<model>/<version>`
+        (writes straight to the Fermi NFS export — spark mounts it, no copy).
+      - NVFP4 → `scripts/model-update/qwen4-dl-nvfp4.sh` on oppy
+        (curl-based; oppy has no pip). Idempotent/resumable (`-C -`).
+- [ ] **Verify before anything else**: file count, total size, no
+      `.part`/failed files; record per-file checksums in the manifest
+      section at the bottom of this doc.
+- [ ] Pre-pull the serving image on both nodes (independent of weights):
+      `docker pull vllm/vllm-openai:<image-tag>` — record the digest
+      (see manifest) and pin it in compose the same day.
+
+Gate: weights verified on both hosts. (Downloads may complete on schedule;
+host testing can start as soon as THAT host's weights + image are ready.)
+
+## Phase 2 — Host test (one host at a time, gated)
+
+Per host, ONE commit to `main` (GitOps auto-deploys, ~60 s):
+
+- [ ] Compose changes for that host only: image pin (digest),
+      `VLLM_MODEL_NAME` (or extra-models entry), model-specific env
+      (parsers, speculative config, KV dtype, gpu-mem-util, max-model-len),
+      entrypoint additions (e.g. `VLLM_EXTRA_ARGS` pass-through).
+- [ ] First start needs `VLLM_ENGINE_READY_TIMEOUT_S=3600` (FlashInfer
+      JIT-compile can exceed the 600 s default — documented in the vLLM
+      recipe "Known issues").
+- [ ] `node-probe.sh <new-model>` → 5/5 PASS.
+- [ ] Comparison battery vs baseline: latency (short/long context),
+      tool-calling, reasoning, long-context quality. **Record numbers.**
+- [ ] **OPERATOR GATE — pause here.** Operator reviews results; only then
+      the next host proceeds. A failed gate = `git revert` this commit on
+      `main`; GitOps redeploys the previous model in ~60 s.
+
+## Phase 3 — Cutover (operator gate)
+
+All hosts green:
+
+- [ ] Router: add/flip the alias + default model in
+      `hosts/shannon/services/litellm/config.yaml` (keep the old model's
+      alias for rollback).
+- [ ] Open WebUI: default model → new model ID.
+- [ ] Re-run the router probe (sentinel `ROUTER-OK`) end-to-end.
+- [ ] **OPERATOR GATE.** Then: 48 h soak with the old model still served
+      alongside (multi-model entrypoint keeps both loaded — no extra
+      process, shared engine). After soak: drop the old alias (commit),
+      optionally delete the old weights from NFS/NVMe.
+
+## Phase 4 — Close-out
+
+- [ ] Update this doc's status table + `docs/scaling-inference-nodes.md`.
+- [ ] Repo memory note (verified values: image digest, env, probes).
+- [ ] Retire the old weights only after soak + a successful revert-drill
+      (revert commit must still deploy the old model).
+
+---
+
+## Status — qwen4 rollout (first major model update, opened 2026-12-16)
+
+| Phase | Step | Status |
+|---|---|---|
+| 0 | Baseline probes (spark, oppy, router) | ✅ 5/5 PASS both nodes (2026-12-16) |
+| 1 | Download FP8 → Fermi NFS `qwen4/fp8-v2026-12` | ⏳ in progress (spark, `hf download`) |
+| 1 | Download NVFP4 → oppy NVMe `qwen4/nvfp4-v2026-12` | ⏳ in progress (oppy, curl) |
+| 1 | Pre-pull `vllm/vllm-openai:qwen4` (both nodes) | ⏳ in progress |
+| 2 | spark → qwen4 (FP8, `kv-cache-dtype fp8`, gate) | ⬜ not started |
+| 2 | oppy → qwen4 (NVFP4, `modelopt` loader, gate) | ⬜ not started |
+| 3 | Router + WebUI cutover (gate) | ⬜ not started |
+| 4 | Soak + close-out | ⬜ not started |
+
+### Weight manifest (fill in as downloads complete)
+
+| Checkpoint | Repo | Host path | Files | Size | Checksums |
+|---|---|---|---|---|---|
+| qwen4 FP8 | `Qwen/Qwen4-35B-A3B-FP8` | `/mnt/nas/model_weights/weights/qwen4/fp8-v2026-12` (spark NFS = Fermi export) | 55 | ~58 GB | TBD |
+| qwen4 NVFP4 | `nvidia/Qwen4-35B-A3B-NVFP4` | `/opt/oppy-models/weights/qwen4/nvfp4-v2026-12` | 27 | ~47 GB | TBD |
+
+### Serving image (recorded 2026-12-16)
+
+`vllm/vllm-openai:qwen4` (last updated 2026-12-04) — multi-arch:
+
+- arm64 (spark):  `sha256:d835af2c76ac370346ada7d8e8e61152fbf0a401b03f7732be3039fb49951d67`
+- amd64 (oppy):   `sha256:5db74326d369be645e368454e81e0fd46e5bc0b383996254838bd776ebcd88ae`
+
+### qwen4 engine notes (from the official vLLM recipe, 2026-12-16)
+
+- Architecture: hybrid linear+sparse attention, native 1M context, MTP
+  spec-decoding (3 draft tokens), N-gram table (~20 GB) offloaded to host RAM.
+- Common flags: `--trust-remote-code --enable-prefix-caching
+  --disable-flashinfer-autotune --enable-auto-tool-choice
+  --tool-call-parser qwen4 --reasoning-parser qwen4
+  --speculative-config '{"method":"mtp","num_speculative_tokens":3,
+  "index_share_for_mtp_iteration":true}'` + env `VLLM_USE_RUST_FRONTEND=1`.
+- **spark (GB10)**: `--kv-cache-dtype fp8` (NVFP4 KV needs a nightly build
+  the `qwen4` image does not have on SM121), `--gpu-memory-utilization 0.75`
+  (shared GPU/CPU memory).
+- **oppy (5090)**: NVFP4 checkpoint + `modelopt` loader; watch the
+  `--max-model-len auto` log line for the fitted window.
+- First start: `VLLM_ENGINE_READY_TIMEOUT_S=3600`.
+- Entrypoint gaps to close in Phase 2 commits: `--attention-config.indexer_kv_dtype fp8`,
+  `--enable-prefix-caching`, `--disable-flashinfer-autotune` (add a
+  `VLLM_EXTRA_ARGS` pass-through to both host entrypoints).
+
+## Rollback (any gate)
+
+```
+# revert the offending model commit on main -> GitOps redeploys old model in ~60 s
+git revert <model-commit> && git push origin main
+# verify: node-probe.sh <old-model> on the affected node
+```
+
+Weights are only deleted in Phase 4, so a revert always has bytes to load.

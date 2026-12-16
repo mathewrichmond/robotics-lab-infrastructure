@@ -1,0 +1,227 @@
+# =============================================================================
+# OPPY — GATEWAY WEB PLANE (2026-12-16, shannon -> oppy migration)
+# ----------------------------------------------------------------------------
+# The lab's user-facing web services, moved OFF the shannon Mac Mini (Colima)
+# onto oppy because the Mac was overloaded (system disk 100%, Colima VM stuck
+# in vz "error" state 2026-12-16). See docs/gateway-manual.md + the migration
+# runbook entry for the cutover/rollback story.
+#
+# SCOPE (web plane ONLY — the service plane stays on shannon for now):
+#   gateway_proxy      Nginx Proxy Manager + MariaDB (reverse-proxy front door)
+#   litellm            LiteLLM router (LLM routing front door, :4000)
+#   openhands          OpenHands root-admin agent (:3001)
+#   code-server        dev-plane Web IDE (:8443)
+#   dockge             mobile compose-stack manager (:5001)
+# STAYING ON SHANNON: vault, authentik(+postgres/redis/worker/ldap), portainer,
+#   registry, prometheus, upsnap, homebridge, lab_mcp, edge agent.
+#   NPM rules for those subdomains are re-pointed to 192.168.0.15:<port>
+#   during the cutover (M3) so they keep working through the new front door.
+#
+# LAYOUT (mirrors the Mac's ~/gateway-stack + ~/gateway-data, under /home):
+#   /home/labadmin/gateway-stack/   .env (secrets), services/{litellm,openhands,
+#                                   code-server,dockge}, web-stack-compose.yml
+#   /home/labadmin/gateway-data/   npm_db/ (restored NPM MariaDB data dir),
+#                                   nginx/{config,data,letsencrypt}
+#   /home/labadmin/src/robotics-lab-infrastructure  (repo clone; the OpenHands
+#                                   sandbox `lab-repo` mount)
+#
+# GitOps notes (same rules as hosts/oppy/docker-compose.yml, D3 incident 2026-10-06):
+#   * NO relative binds — every path is absolute or ${VAR} with a git-safe
+#     default (the default IS the production value).
+#   * This file is NOT yet a GitOps workflow artifact — it deploys manually
+#     (`docker compose -f web-stack-compose.yml up -d` from the stack dir,
+#     which picks up .env). When it joins the GitOps fleet, the two
+#     key-shaped vars (LITELLM_MASTER_KEY, CODE_SERVER_PASSWORD + NPM DB
+#     creds) go into the /var/lab/gitops/oppy.env env file via
+#     scripts/gitops-env-seed.sh, exactly like the oppy-stack workflow.
+#
+# ROLLBACK (48h soak window, 2026-12-16+): the same services stay up on
+# shannon's Colima stack during the soak. Rollback = point the router
+# port-forwards back at 192.168.0.15 (80/81/443) and `docker compose stop`
+# nothing — the shannon side was only stopped after soak verification.
+# =============================================================================
+name: oppy-web
+
+services:
+  # --- REVERSE PROXY (NGINX PROXY MANAGER) ---------------------------------
+  # Restored from the shannon named volume gateway-stack_npm_db_data (tarsed
+  # out of the live VM 2026-12-16 and rsynced here -> /home/labadmin/gateway-data/npm_db).
+  # Bind mount instead of the old named volume so the DB is plain files:
+  # back-uppable with rsync and GitOps-friendly.
+  gateway_npm_db:
+    image: mariadb:10.11
+    container_name: oppy_gateway_npm_db
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${NPM_DB_ROOT_PASSWORD:?set in .env}
+      MYSQL_DATABASE: ${NPM_DB_NAME:-npm}
+      MYSQL_USER: ${NPM_DB_USER:-npm_user}
+      MYSQL_PASSWORD: ${NPM_DB_PASSWORD:?set in .env}
+    volumes:
+      - /home/labadmin/gateway-data/npm_db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      start_period: 30s
+      interval: 15s
+      timeout: 5s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    networks:
+      - oppy_web_net
+
+  gateway_proxy:
+    image: jc21/nginx-proxy-manager:2.15.1
+    container_name: oppy_gateway_proxy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "81:81"
+      - "443:443"
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=America/Los_Angeles
+      # NOTE: NPM reads DB_MYSQL_NAME, NOT DB_MYSQL_DATABASE (Mac-side fix 2026-09-12).
+      - DB_MYSQL_HOST=gateway_npm_db
+      - DB_MYSQL_PORT=3306
+      - DB_MYSQL_NAME=${NPM_DB_NAME:-npm}
+      - DB_MYSQL_USER=${NPM_DB_USER:-npm_user}
+      # String form (NOT map form `- KEY: value`): the list-map form trips a
+      # strict-validation error ("unexpected type map[string]interface{}") on
+      # this compose version when the value carries a `:?` interpolation.
+      - DB_MYSQL_PASSWORD=${NPM_DB_PASSWORD:?set in .env}
+    volumes:
+      - /home/labadmin/gateway-data/nginx/config:/etc/nginx/proxy_manager
+      - /home/labadmin/gateway-data/nginx/data:/data
+      - /home/labadmin/gateway-data/nginx/letsencrypt:/etc/letsencrypt
+    depends_on:
+      gateway_npm_db:
+        condition: service_healthy
+    networks:
+      - oppy_web_net
+
+  # --- LLM ROUTING PLANE (LiteLLM router, moved from shannon 2026-12-16) ----
+  # Same digest pin as the shannon stack (litellm 1.105.0, 2026-10-06). The
+  # router config (services/litellm/config.yaml) targets spark :8000 + oppy
+  # :8000 — from this host the oppy target could be localhost:8000, but the
+  # LAN IP keeps the config file host-neutral (single canonical copy).
+  litellm:
+    image: ghcr.io/berriai/litellm@sha256:67831417c1415ec704b62b1fd75fa5efecd9b3dcec0ad15450e8e5ce4a3333e6
+    container_name: oppy_litellm
+    restart: unless-stopped
+    ports:
+      - "4000:4000"
+    volumes:
+      - /home/labadmin/gateway-stack/services/litellm/config.yaml:/app/config/litellm-config.yaml:ro
+    environment:
+      - LITELLM_CONFIG_FILE=/app/config/litellm-config.yaml
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:?set in .env}
+      - DETAILED_DEBUG=${LITELLM_DETAILED_DEBUG:-false}
+      - LITELLM_WORKERS=1
+    command: ["--config", "/app/config/litellm-config.yaml"]
+    deploy:
+      resources:
+        limits:
+          memory: 1024M   # single worker; 512M was OOM-hung (2026-10-06 shannon note)
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; r=urllib.request.urlopen('http://localhost:4000/health/liveliness', timeout=5); sys.exit(0 if r.status==200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    networks:
+      - oppy_web_net
+
+  # --- AGENT PLANE (OpenHands, moved from shannon 2026-12-16) ---------------
+  # Sandbox mounts (SANDBOX_VOLUMES) re-mapped from Mac /Users/labadmin paths
+  # to oppy /home/labadmin paths. The maintenance SSH key + aliases were
+  # rsynced to /home/labadmin/.ssh on 2026-12-16 so `ssh spark-labadmin`
+  # etc. work from the sandboxes, exactly as on shannon.
+  # Sandboxes are spawned on oppy's dockerd (unbounded memory — watch
+  # `docker stats`; the 2G limit caps only the server container).
+  openhands:
+    image: ghcr.io/all-hands-ai/openhands:0.59.0
+    container_name: oppy_openhands
+    restart: unless-stopped
+    ports:
+      - "3001:3000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - /home/labadmin/gateway-stack/services/openhands/state:/.openhands
+      - /home/labadmin/gateway-stack/services/openhands/home:/home/user/.openhands
+      - /home/labadmin/gateway-stack/services/openhands/mcpconfig:/root/.openhands
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /home/labadmin/.ssh:/config/ssh:ro
+    environment:
+      TZ: America/Los_Angeles
+      LLM_MODEL: ${OPENHANDS_LLM_MODEL:-openai/qwen3.8}
+      LLM_API_BASE: http://litellm:4000/v1
+      LLM_API_KEY: ${LITELLM_MASTER_KEY:?set in .env}
+      LLM_NATIVE_TOOL_CALLING: "true"
+      SANDBOX_VOLUMES: "${OPENHANDS_SANDBOX_VOLUMES:-/home/labadmin/.ssh:/home/user/.ssh:ro,/home/labadmin/src/robotics-lab-infrastructure:/home/user/lab-repo,/home/labadmin/gateway-stack/services/openhands/agent-tools:/home/user/agent-tools:ro,/home/labadmin/gateway-stack/services/openhands/git-credentials:/home/user/.git-credentials:ro,/home/labadmin/gateway-stack/services/openhands/git-credentials:/root/.git-credentials:ro,/home/labadmin/.ssh:/root/.ssh:ro,/home/labadmin/gateway-stack/services/openhands/mcpconfig/microagents:/workspace/.openhands/microagents:ro}"
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+    depends_on:
+      - litellm
+    networks:
+      - oppy_web_net
+
+  # --- DEV PLANE (code-server Web IDE, moved from shannon 2026-12-16) -------
+  # lab-code-server:linuxserver/code-server + docker CLI. On oppy the IDE's
+  # primary edit target is the gateway-stack tree + the infra repo clone.
+  # The image is built ON OPPY from the repo's Dockerfile (repo context), NOT
+  # pulled — it is a local build (no registry copy yet; see the gitops
+  # follow-up). Build:
+  #   docker build -t lab-code-server:latest -f $LAB_REPO/hosts/shannon/code-server.Dockerfile $LAB_REPO/hosts/shannon
+  code-server:
+    image: lab-code-server:latest
+    container_name: oppy_code_server
+    restart: unless-stopped
+    ports:
+      - "8443:8443"
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: America/Los_Angeles
+      PASSWORD: ${CODE_SERVER_PASSWORD:?set in .env}
+      DEFAULT_WORKSPACE: /config/workspace
+    volumes:
+      - /home/labadmin/gateway-stack/services/code-server/config:/config
+      - /home/labadmin/gateway-stack:/config/workspace/gateway-stack
+      - /home/labadmin/src/robotics-lab-infrastructure:/config/workspace/lab-repo
+      - /home/labadmin/.ssh:/config/.ssh:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    networks:
+      - oppy_web_net
+
+  # --- DOCKGE (mobile compose-stack manager, moved from shannon 2026-12-16) -
+  dockge:
+    image: louislam/dockge:1
+    container_name: oppy_dockge
+    restart: unless-stopped
+    ports:
+      - "5001:5001"
+    environment:
+      DOCKGE_STACKS_DIR: /home/labadmin/gateway-stack
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /home/labadmin/gateway-stack/services/dockge/data:/app/data
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    networks:
+      - oppy_web_net
+
+networks:
+  oppy_web_net:
+    driver: bridge
