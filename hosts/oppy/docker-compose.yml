@@ -146,9 +146,15 @@ services:
       # NVFP4 5090 checkpoint needs the modelopt loader path. Empty = vLLM
       # auto-detect (spark's FP8 path). See .env for the 2026-10-05 rationale.
       - VLLM_QUANTIZATION=${VLLM_QUANTIZATION:-modelopt}
-      # 0.96 = verified production value: GNOME holds ~0.97 GiB VRAM, 0.97 fails the
-      # startup check, 0.96 passes with ~0.3 GiB margin (see .env 2026-10-05 note).
-      - VLLM_GPU_MEMORY_UTILIZATION=${VLLM_GPU_MEMORY_UTILIZATION:-0.96}
+      # 0.94 = production value (2026-12-16; was 0.96). The lmcache server is now
+      # a permanent resident service on this host and holds a ~0.5 GiB CUDA
+      # context; with GNOME (~0.4 GiB) plus vllm's own CUDA-context baseline at
+      # startup, 0.96 left < 0.1 GiB of headroom and crash-looped (1567
+      # restarts over 15 h on a 2026-12-16 wake: "Free memory on device cuda:0
+      # ... less than desired GPU memory utilization"). 0.94 needs 29.45 GiB vs
+      # ~29.9 GiB actually free at boot -> ~0.5 GiB margin. Re-check if the
+      # lmcache service or GNOME's footprint changes.
+      - VLLM_GPU_MEMORY_UTILIZATION=${VLLM_GPU_MEMORY_UTILIZATION:-0.94}
       - VLLM_CPU_OFFLOAD_GB=${VLLM_CPU_OFFLOAD_GB:-}    # shed weights to RAM when they don't fit in 32 GiB alongside the KV cache (see SETUP.md sizing)
       # fp8 = verified production value: halves per-token KV cost on 5090-class VRAM
       # (negligible quality loss <150K context); required headroom for the 256K window.
