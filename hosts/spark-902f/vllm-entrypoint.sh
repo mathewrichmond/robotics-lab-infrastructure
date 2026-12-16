@@ -89,6 +89,19 @@ if [ -n "${VLLM_SPECULATIVE_CONFIG:-}" ]; then
     SPEC_ARGS+=(--speculative-config "${VLLM_SPECULATIVE_CONFIG}")
 fi
 
+# --- Free-form pass-through for model-specific flags (qwen4 era, 2026-12-16) -
+# VLLM_EXTRA_ARGS = space-separated extra `vllm serve` flags, e.g. qwen4 on
+# GB10: "--enable-prefix-caching --disable-flashinfer-autotune
+#  --attention-config.indexer_kv_dtype fp8" (see compose env + docs/
+# model-update-runbook.md "qwen4 engine notes"). Empty = disabled. Appended
+# after the fixed flags so host env can override when needed.
+EXTRA_ARGS=()
+if [ -n "${VLLM_EXTRA_ARGS:-}" ]; then
+    read -ra EXTRA_ARGS <<< "$VLLM_EXTRA_ARGS"
+fi
+EXTRA_ARGS_EXPANDED=()
+if [ ${#EXTRA_ARGS[@]} -gt 0 ]; then EXTRA_ARGS_EXPANDED=("${EXTRA_ARGS[@]}"); fi
+
 # --- Cross-node shared KV cache over the 100G DAC (LMCache MP server) -------
 # When VLLM_KV_TRANSFER_CONFIG is set (docker-compose.yml), this engine joins
 # the lab's shared prefix-KV cache: prefix-KV blocks it stores are published to
@@ -123,6 +136,7 @@ exec vllm serve \
     "${SERVED_ARGS[@]}" \
     "${BACKEND_ARGS[@]}" \
     "${SPEC_ARGS[@]}" \
+    "${EXTRA_ARGS_EXPANDED[@]}" \
     "${KV_ARGS_EXPANDED[@]}" \
     --max-model-len "${VLLM_MAX_MODEL_LEN:-262144}" \
     --gpu-memory-utilization "${VLLM_GPU_MEMORY_UTILIZATION:-0.78}" \
