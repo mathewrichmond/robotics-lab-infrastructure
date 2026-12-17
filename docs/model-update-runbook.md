@@ -196,8 +196,8 @@ The sync therefore manages that file:
   `lab_router_sync` block (marked `# >>>`/`# <<<` comments, entries tagged
   `model_info.lab_router_sync: true`) inside the target config's
   `model_list:` — one deployment per (model, node) currently served.
-* Hand-managed model names (e.g. `qwen3.8`, `qwen3.8-long`, and the
-  `qwen4` test lane) are **authoritative**: the block never duplicates a
+* Hand-managed model names (e.g. `qwen3.8` and the
+  `qwen4` rollout lane) are **authoritative**: the block never duplicates a
   model the operator already manages, so operator routing intent (oppy-
   preferred, dual-node pools, per-alias timeouts) always wins.
 * An unreachable node can never shrink the model list: a down node's last
