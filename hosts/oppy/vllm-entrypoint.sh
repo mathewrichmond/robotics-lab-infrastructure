@@ -120,6 +120,15 @@ EXTRA_ARGS=()
 if [ -n "${VLLM_EXTRA_ARGS:-}" ]; then
     read -ra EXTRA_ARGS <<< "$VLLM_EXTRA_ARGS"
 fi
+# Optional --engram-config JSON (qwen4 PLE/n-gram table placement). Separate
+# env because the JSON braces would break compose ${:-} interpolation; it is
+# appended to EXTRA_ARGS as ONE space-free argv word. oppy 2026-12-17: the
+# cpu_offload default pins the whole 19.07 GiB table in ONE cuMemHostAlloc,
+# which this box cannot do (single-allocation pin ceiling measured between
+# 16 and 18 GiB; chunked pinning to 24 GiB works) → disk_offload instead.
+if [ -n "${VLLM_ENGRAM_CONFIG:-}" ]; then
+    EXTRA_ARGS+=(--engram-config "${VLLM_ENGRAM_CONFIG}")
+fi
 EXTRA_ARGS_EXPANDED=()
 if [ ${#EXTRA_ARGS[@]} -gt 0 ]; then EXTRA_ARGS_EXPANDED=("${EXTRA_ARGS[@]}"); fi
 
