@@ -47,7 +47,11 @@ services:
     # LITELLM_MASTER_KEY in the portainer process env also feeds compose
     # interpolation for the spark-stack GitOps deploys (see hosts/spark-902f).
     env_file:
-      - /var/lab/gitops/shannon.env
+      # HOST-side path (this project runs on the Mac via Colima, not inside
+      # another container). The canonical /var/lab/gitops path only exists
+      # INSIDE the portainer container (see the bind mount below); the host
+      # copy of the seeded env files lives in ~/gateway-stack/gitops/.
+      - ${LAB_GITOPS_HOST_DIR:-/Users/labadmin/gateway-stack/gitops}/shannon.env
     volumes:
       # Docker socket — inside Colima's Linux VM, dockerd listens at /var/run/docker.sock.
       - /var/run/docker.sock:/var/run/docker.sock
@@ -80,7 +84,7 @@ services:
       # PORTAINER_EDGE_KEY) come from the shared env file — the agent
       # self-registers with the local Portainer instance on Shannon.
     env_file:
-      - /var/lab/gitops/shannon.env
+      - ${LAB_GITOPS_HOST_DIR:-/Users/labadmin/gateway-stack/gitops}/shannon.env
     volumes:
       # Docker socket — same fix as Portainer above: use Colima's actual socket path.
       - /var/run/docker.sock:/var/run/docker.sock
