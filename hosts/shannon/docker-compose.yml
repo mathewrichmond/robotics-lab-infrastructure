@@ -558,6 +558,14 @@ services:
       # For public-internet SSO later, set OUTPOST_AUTHENTIK_HOST in .env to
       # the public authentik URL (https://authentik.robotics-lab.org) once
       # public routing to the VM exists.
+      # Also (root-caused 2026-12-17): the 2026.8.2 Rust outpost validates the
+      # OAuth token's iss claim against the *server-side instance config*
+      # `authentik_host` of the "OpenHands Outpost" outpost, which defaults to
+      # "http://localhost:9002/". When it differs from AUTHENTIK_HOST the
+      # outpost tags its token-exchange POST with Host: localhost:9002, the
+      # server mints the token with iss=http://localhost:9002/ and the outpost
+      # rejects it (InvalidIssuer -> SSO redirect loop). Keep the two in sync:
+      # PATCH /api/v3/outposts/instances/<uuid>/ {"config":{"authentik_host":"http://192.168.0.15:9002/"}}
       AUTHENTIK_HOST: ${OUTPOST_AUTHENTIK_HOST:-http://192.168.0.15:${AUTHENTIK_PORT_HTTP:-9002}}
       AUTHENTIK_TOKEN: ${AK_OUTPOST_TOKEN:?set in .env}
     networks:
