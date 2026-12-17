@@ -41,8 +41,26 @@ KEY_SRC="$STACK/.env"
 echo "== router-sync: repo=$REPO stack=$STACK"
 
 cd "$REPO" || { echo "ERROR: repo clone $REPO not found"; exit 1; }
-# never block on interactive credential prompts (keychain-safe for launchd)
-GIT_TERMINAL_PROMPT=0 git pull --ff-only || { echo "ERROR: git pull failed"; exit 1; }
+# Drop askpass/IPC env inherited from VS Code (or other) terminals: a stale
+# VSCODE_GIT_ASKPASS socket makes git try a dead askpass helper, credential
+# lookup fails, and the fetch silently degrades to anonymous ("Repository not
+# found" on this private repo). Persistent credential setup on shannon:
+#   git config --global credential.helper osxkeychain   (or: store)
+# then one authenticated `git pull` in Terminal.app caches the PAT.
+unset GIT_ASKPASS SSH_ASKPASS \
+      VSCODE_GIT_ASKPASS_MAIN VSCODE_GIT_ASKPASS_EXTRA_HEADER \
+      VSCODE_GIT_ASKPASS_TOKEN VSCODE_GIT_ASKPASS_NODE \
+      VSCODE_GIT_IPC_HANDLE GIT_CONFIG_PARAMETERS 2>/dev/null || true
+# Allow the credential prompt in an interactive terminal (launchd runs never
+# reach the git pull — the schedule path re-runs steps 2/3 only).
+git pull --ff-only || {
+  echo "ERROR: git pull failed."
+  echo "  - If you see ECONNREFUSED on a vscode-git-*.sock, you are in a VS Code"
+  echo "    terminal with a stale askpass socket — re-open Terminal.app and retry."
+  echo "  - If auth fails outright, store a PAT once: git pull (enter PAT when"
+  echo "    prompted) after: git config --global credential.helper osxkeychain"
+  exit 1;
+}
 
 [ -f "$CFG_REPO" ] || { echo "ERROR: $CFG_REPO missing"; exit 1; }
 [ -f "$KEY_SRC" ]  || { echo "ERROR: $KEY_SRC missing (LITELLM_MASTER_KEY source)"; exit 1; }
