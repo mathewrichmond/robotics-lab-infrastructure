@@ -28,8 +28,14 @@ Everything routes through Nginx Proxy Manager (`*.robotics-lab.org` → shannon)
 | Portainer user/pass | `~/gateway-stack/.env` (`PORTAINER_USERNAME`/`PORTAINER_PASSWORD`) |
 | lab_mcp **OpenHands service** bearer token (admin tier, rotated 2026-12-17) | `~/gateway-stack/services/openhands/agent-tools/mcp-token` |
 | lab_mcp **break-glass** admin token | `~/gateway-stack/.env` (`MCP_AUTH_TOKEN`, first entry) |
-| GitHub PAT (embedded in remote URL) | `/Users/labadmin/tmp-ops/pt-github-token.txt` |
+| `AUTHENTIK_API_TOKEN` (90-day API-intent token, valid to 2027-03-17) | `~/gateway-stack/.env` |
+| `VAULT_TOKEN` (30-day lab_mcp token; self-renews, but re-mint on 403) | `~/gateway-stack/.env` |
+| Vault root token (re-minting source; unseal-key file, chmod 600) | `/Users/labadmin/gateway-data/vault-unseal-keys.json` |
+| `akadmin` password (reset 2026-12-17, stored out-of-band) | Vault `secret/authentik-admin` (via `vault_read_secret`) |
+| GitHub PAT (NOT embedded in the clone's remote URL — pass it explicitly) | `/Users/labadmin/tmp-ops/pt-github-token.txt` |
 | OpenHands pre-seed (LLM fields) | `~/gateway-stack/services/openhands/state/.openhands/settings.json` |
+
+**Shannon repo clone gotcha (2026-12-17):** `git pull` on `/Users/labadmin/robotics-lab-infrastructure` fails — the remote URL is plain HTTPS with no embedded credential. Update with: `git fetch "https://oauth2:$(cat /Users/labadmin/tmp-ops/pt-github-token.txt)@github.com/mathewrichmond/robotics-lab-infrastructure.git" main && git merge --ff-only FETCH_HEAD`.
 
 ## Driving the lab without SSH (lab_mcp)
 
