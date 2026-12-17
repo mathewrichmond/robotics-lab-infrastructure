@@ -518,6 +518,35 @@ services:
     networks:
       - lab_network
 
+  # --- SSO GATE (authentik proxy outpost) in front of OpenHands ---
+  # P0.2 of the access-unification plan: openhands.robotics-lab.org is served by
+  # THIS outpost, not directly by dev_openhands:3001. Unauthenticated visitors
+  # are redirected to the authentik login flow; after SSO, access is gated to
+  # the lab-admins group via the "OpenHands" application (group-gated,
+  # policy_engine_mode any). The outpost proxies to the target set on the
+  # "OpenHands Proxy" proxy provider (internal_host = colima bridge-gateway
+  # 172.19.0.1:3001 -> dev_openhands published port; if colima's subnet
+  # changes, PATCH the provider's internal_host, not this file).
+  # The provider/outpost/application objects live in authentik (created via
+  # the internal API 2026-12-17, see docs/remote-ops-runbook.md). The outpost
+  # authenticates to authentik with its own API token (AK_OUTPOST_TOKEN,
+  # ~/gateway-stack/.env — minted from the outpost's service-account token,
+  # Admin -> Tokens -> "ak-outpost-...-api" -> view key).
+  # Type-specific image: 2026.x split the generic "outpost" image into
+  # per-type images (ghcr.io/goauthentik/proxy); port 9000 = plain HTTP proxy.
+  openhands_outpost:
+    image: ghcr.io/goauthentik/proxy:2026.8.2
+    container_name: core_openhands_outpost
+    restart: unless-stopped
+    ports:
+      - "9301:9000"
+    environment:
+      TZ: America/Los_Angeles
+      AK_OUTPOST_TOKEN: ${AK_OUTPOST_TOKEN:?set in .env}
+      AK_OUTPOST_URL: http://localhost:${AUTHENTIK_PORT_HTTP:-9002}
+    networks:
+      - lab_network
+
 volumes:
   # Named volumes managed by Docker internally — avoids Colima SSHFS permission issues
   portainer_data:    # Portainer database (was bind-mounted to /var/gateway-data/portainer/data)
