@@ -542,8 +542,12 @@ services:
       - "9301:9000"
     environment:
       TZ: America/Los_Angeles
-      AK_OUTPOST_TOKEN: ${AK_OUTPOST_TOKEN:?set in .env}
-      AK_OUTPOST_URL: http://localhost:${AUTHENTIK_PORT_HTTP:-9002}
+      # 2026.x outpost images renamed the config env vars (AUTHENTIK_* prefix,
+      # config-rs based); the AK_OUTPOST_URL / AK_OUTPOST_TOKEN names from
+      # 2024-era outposts no longer exist — the container exits without
+      # AUTHENTIK_HOST + AUTHENTIK_TOKEN.
+      AUTHENTIK_HOST: http://localhost:${AUTHENTIK_PORT_HTTP:-9002}
+      AUTHENTIK_TOKEN: ${AK_OUTPOST_TOKEN:?set in .env}
     networks:
       - lab_network
 
