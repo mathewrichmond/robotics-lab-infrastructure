@@ -822,8 +822,8 @@ async def portainer_container_action(container_id: str, action: str, endpoint_id
 # Resolve the live layout once (probe the new path; only fall back to the legacy
 # prefix when the route genuinely does not exist, i.e. 404/405 — not on 401/403).
 _AUTHENTIK_API: tuple[str, dict[str, str]] | None = None
-_AUTHENTIK_PATHS_NEW = {"users": "core/users/", "apps": "core/applications/", "outposts": "outposts/instances/"}
-_AUTHENTIK_PATHS_OLD = {"users": "users/", "apps": "apps/", "outposts": "outposts/"}
+_AUTHENTIK_PATHS_NEW = {"users": "core/users", "apps": "core/applications", "outposts": "outposts/instances"}
+_AUTHENTIK_PATHS_OLD = {"users": "users", "apps": "apps", "outposts": "outposts"}
 
 
 async def _authentik_headers() -> dict[str, str]:
