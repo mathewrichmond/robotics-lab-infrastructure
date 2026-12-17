@@ -479,8 +479,12 @@ Preconditions (all done in-repo before the operator runs anything):
 Operator steps (on shannon, Terminal.app, as labadmin):
 
 1. **Preflight (no downtime):** `bash scripts/shannon-gitops-cutover.sh`
-   - patches the Colima daemon with `insecure-registries: ["192.168.0.15:5000"]`
-     and restarts colima **only if** the registry isn't already trusted;
+   - ensures the docker daemon trusts `192.168.0.15:5000` by adding it under
+     the `docker:` section of `~/.colima/default/colima.yaml` (backup
+     `.bak-cutover`) and restarting colima **only if** the running daemon
+     doesn't already trust it — colima regenerates the VM's
+     `/etc/docker/daemon.json` from that config on every start, so manual
+     in-VM edits do NOT persist;
    - seeds `~/gateway-stack/gitops/shannon.env` (copy of `.env` + derived
      alias keys) and `shannon-outpost.env` (chmod 600). The portainer container
      already bind-mounts this dir as `/var/lab/gitops:ro`, so one seed feeds
