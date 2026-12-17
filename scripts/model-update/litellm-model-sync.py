@@ -18,7 +18,7 @@ therefore manages that file:
 The block holds one deployment per (model, node) the node is currently
 serving, with two exceptions:
   * models the hand-managed section already names — the operator's own
-    entries (e.g. the qwen3.8 two-node pool, the qwen3.8-long alias) are
+    entries (e.g. the qwen3.8 two-node pool, the qwen4 rollout lane) are
     authoritative and are never duplicated;
   * nodes that are unreachable — an outage must not shrink the model list,
     so that node's last known managed entries are kept.

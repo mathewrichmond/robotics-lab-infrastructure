@@ -16,9 +16,9 @@
 # ROUTING NOTES:
 #   * `qwen3.8`       -> both engines, round-robin (simple-shuffle). Good default
 #                        for standard-length requests.
-#   * `qwen3.8-long`  -> spark ONLY. Use for long-context / large max_tokens
-#                        requests that exceed oppy's 32 GiB ceiling. This is the
-#                        practical way to "direct" big requests to the GB10.
+#   * `qwen3.8-long` alias REMOVED 2026-12-17 (never re-add): no separate long
+#                        model is hosted — both engines serve 262K context.
+#                        Naming/variant scheme: docs/model-naming-scheme.md.
 #   * Load-aware routing (tier 3 in scaling-inference-nodes.md) comes later:
 #     once both nodes' :9005 metrics are scraped into shannon's Prometheus,
 #     switch routing_strategy to `latency-based-routing` / `least-busy`.
@@ -38,14 +38,6 @@ model_list:
       api_base: http://192.168.0.17:8000/v1     # oppy (RTX 5090) — or `http://vllm:8000/v1` when co-located
       api_key: vllm-local
       timeout: 300
-
-  # --- "qwen3.8-long": long-context requests -> GB10 only --------------------
-  - model_name: qwen3.8-long
-    litellm_params:
-      model: openai/qwen3.8
-      api_base: http://192.168.0.163:8000/v1   # spark-902f (256K context)
-      api_key: vllm-local
-      timeout: 600
 
 litellm_settings:
   # Drop params the target doesn't accept instead of erroring (the two engines
