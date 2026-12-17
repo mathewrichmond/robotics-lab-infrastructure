@@ -137,7 +137,12 @@ preflight_sanity() {
 preflight_daemon() {
   log "preflight 2/6: docker daemon insecure-registries ($REGISTRY)"
   # Source of truth is the RUNNING daemon (docker info), not any file.
-  if docker info 2>/dev/null | grep -qF "$REGISTRY"; then
+  # NOTE: never use `docker info | grep -q` under `set -o pipefail` — grep -q
+  # exits on first match and SIGPIPEs docker mid-write, making the pipeline
+  # report failure even on a match. Capture first, match with [[ == ]].
+  local info
+  info="$(docker info 2>/dev/null || true)"
+  if [[ "$info" == *"$REGISTRY"* ]]; then
     ok "daemon already trusts $REGISTRY"
     return
   fi
@@ -147,9 +152,12 @@ preflight_daemon() {
   # (verified 2026-12-17 on shannon). Patch colima.yaml instead.
   local cfg="$HOME/.colima/default/colima.yaml"
   [[ -f "$cfg" ]] || bad "colima config not found at $cfg — run 'colima start --edit' manually, add '$REGISTRY' under the docker: section, then re-run."
-  cp "$cfg" "$cfg.bak-cutover"
-  if grep -qE '^docker: *\{\}[[:space:]]*$' "$cfg"; then
-    python3 - "$cfg" "$REGISTRY" <<'PYEOF'
+  if grep -qF "$REGISTRY" "$cfg"; then
+    ok "colima.yaml already lists $REGISTRY — restarting colima to apply"
+  else
+    cp "$cfg" "$cfg.bak-cutover"
+    if grep -qE '^docker: *\{\}[[:space:]]*$' "$cfg"; then
+      python3 - "$cfg" "$REGISTRY" <<'PYEOF'
 import sys
 path, reg = sys.argv[1], sys.argv[2]
 with open(path) as f:
@@ -159,18 +167,19 @@ text = text.replace("docker: {}", block, 1)
 with open(path, "w") as f:
     f.write(text)
 PYEOF
-    ok "set docker.insecure-registries in $cfg (backup: $cfg.bak-cutover)"
-  elif grep -qE '^docker:' "$cfg"; then
-    bad "colima.yaml has a non-empty docker: section — edit manually ('colima start --edit') and add 'insecure-registries' with $REGISTRY under docker:, then re-run."
-  else
-    {
-      echo ""
-      echo "# added by shannon-gitops-cutover.sh"
-      echo "docker:"
-      echo "  insecure-registries:"
-      echo "    - $REGISTRY"
-    } >> "$cfg"
-    ok "appended docker.insecure-registries to $cfg (backup: $cfg.bak-cutover)"
+      ok "set docker.insecure-registries in $cfg (backup: $cfg.bak-cutover)"
+    elif grep -qE '^docker:' "$cfg"; then
+      bad "colima.yaml has a non-empty docker: section without $REGISTRY — edit manually ('colima start --edit') and add it under docker:, then re-run."
+    else
+      {
+        echo ""
+        echo "# added by shannon-gitops-cutover.sh"
+        echo "docker:"
+        echo "  insecure-registries:"
+        echo "    - $REGISTRY"
+      } >> "$cfg"
+      ok "appended docker.insecure-registries to $cfg (backup: $cfg.bak-cutover)"
+    fi
   fi
   warn "restarting colima so provisioning regenerates the daemon config"
   warn "(all containers bounce; restart policies bring them back; GitOps may blip ~1 min)"
@@ -181,7 +190,8 @@ PYEOF
     sleep 5
   done
   docker info >/dev/null 2>&1 || bad "docker did not come back after colima restart"
-  docker info 2>/dev/null | grep -qF "$REGISTRY" \
+  info="$(docker info 2>/dev/null || true)"
+  [[ "$info" == *"$REGISTRY"* ]] \
     || bad "registry still not trusted after restart — inspect: colima ssh -- sh -c 'cat /etc/docker/daemon.json' and 'docker info | grep -iA3 insecure'"
   ok "daemon trusts $REGISTRY"
 }
