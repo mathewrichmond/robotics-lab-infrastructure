@@ -11,9 +11,12 @@
 #
 # What preflight does (all safe while the stack runs):
 #   1. sanity: colima up, docker reachable, repo clone, ~/gateway-stack/.env present
-#   2. colima daemon trusts the lab registry (insecure-registries 192.168.0.15:5000);
-#      if missing it patches the daemon config and RESTARTS colima (containers bounce,
-#      named volumes and binds survive; GitOps syncs may blip ~1 min)
+#   2. docker daemon trusts the lab registry (insecure-registries
+#      192.168.0.15:5000). Colima regenerates the VM's daemon.json from the
+#      `docker:` section of ~/.colima/default/colima.yaml on every start, so
+#      the script patches THAT (with a .bak-cutover backup) and restarts
+#      colima — containers bounce, named volumes and binds survive, GitOps
+#      syncs may blip ~1 min.
 #   3. seeds the GitOps env files the compose references:
 #        ~/gateway-stack/gitops/shannon.env          (copy of .env + derived aliases)
 #        ~/gateway-stack/gitops/shannon-outpost.env  (dedicated outpost token)
@@ -132,35 +135,45 @@ preflight_sanity() {
 
 # ---------------------------------------------------------------- preflight 2: daemon trusts registry
 preflight_daemon() {
-  log "preflight 2/6: colima daemon insecure-registries ($REGISTRY)"
-  local current
-  # NOTE: colima ssh quotes each argument, so multi-word commands with
-  # redirections must go through `sh -c '<script>'` (a bare quoted string
-  # gets executed as a single command NAME -> exit 127).
-  current="$(colima ssh -- sh -c 'cat /etc/docker/daemon.json 2>/dev/null')" || current=""
-  if printf '%s' "$current" | grep -q "$REGISTRY"; then
+  log "preflight 2/6: docker daemon insecure-registries ($REGISTRY)"
+  # Source of truth is the RUNNING daemon (docker info), not any file.
+  if docker info 2>/dev/null | grep -qF "$REGISTRY"; then
     ok "daemon already trusts $REGISTRY"
     return
   fi
-  warn "daemon does NOT trust $REGISTRY — patching daemon.json and restarting colima."
+  # NOTE: do NOT hand-edit /etc/docker/daemon.json inside the VM — colima
+  # (v0.4.0+) regenerates it from the `docker:` section of
+  # ~/.colima/default/colima.yaml on every start, wiping manual edits
+  # (verified 2026-12-17 on shannon). Patch colima.yaml instead.
+  local cfg="$HOME/.colima/default/colima.yaml"
+  [[ -f "$cfg" ]] || bad "colima config not found at $cfg — run 'colima start --edit' manually, add '$REGISTRY' under the docker: section, then re-run."
+  cp "$cfg" "$cfg.bak-cutover"
+  if grep -qE '^docker: *\{\}[[:space:]]*$' "$cfg"; then
+    python3 - "$cfg" "$REGISTRY" <<'PYEOF'
+import sys
+path, reg = sys.argv[1], sys.argv[2]
+with open(path) as f:
+    text = f.read()
+block = "docker:\n  insecure-registries:\n    - %s" % reg
+text = text.replace("docker: {}", block, 1)
+with open(path, "w") as f:
+    f.write(text)
+PYEOF
+    ok "set docker.insecure-registries in $cfg (backup: $cfg.bak-cutover)"
+  elif grep -qE '^docker:' "$cfg"; then
+    bad "colima.yaml has a non-empty docker: section — edit manually ('colima start --edit') and add 'insecure-registries' with $REGISTRY under docker:, then re-run."
+  else
+    {
+      echo ""
+      echo "# added by shannon-gitops-cutover.sh"
+      echo "docker:"
+      echo "  insecure-registries:"
+      echo "    - $REGISTRY"
+    } >> "$cfg"
+    ok "appended docker.insecure-registries to $cfg (backup: $cfg.bak-cutover)"
+  fi
+  warn "restarting colima so provisioning regenerates the daemon config"
   warn "(all containers bounce; restart policies bring them back; GitOps may blip ~1 min)"
-  local patched b64
-  patched="$(printf '%s' "$current" | python3 -c '
-import json,sys
-raw = sys.stdin.read().strip() or "{}"
-cfg=json.loads(raw)
-reg=sys.argv[1]
-ir=cfg.get("insecure-registries",[])
-if reg not in ir: ir.append(reg)
-cfg["insecure-registries"]=ir
-print(json.dumps(cfg,indent=2))
-' "$REGISTRY")" || bad "failed to merge daemon.json"
-  # keep a backup inside the VM before overwriting
-  colima ssh -- sh -c 'sudo cp -a /etc/docker/daemon.json /etc/docker/daemon.json.bak-cutover 2>/dev/null || true'
-  # base64 through sh -c: avoids stdin/quoting pitfalls over colima ssh
-  b64="$(printf '%s\n' "$patched" | base64 | tr -d '\n')"
-  colima ssh -- sh -c "echo '$b64' | base64 -d | sudo tee /etc/docker/daemon.json >/dev/null" \
-    || bad "failed to write /etc/docker/daemon.json in the colima VM (sudo issue?)"
   colima restart
   local i
   for i in $(seq 1 60); do
@@ -168,10 +181,9 @@ print(json.dumps(cfg,indent=2))
     sleep 5
   done
   docker info >/dev/null 2>&1 || bad "docker did not come back after colima restart"
-  # confirm the daemon actually picked it up
-  colima ssh -- sh -c 'cat /etc/docker/daemon.json 2>/dev/null' | grep -q "$REGISTRY" \
-    || bad "daemon.json written but registry not present after restart — inspect manually"
-  ok "colima restarted; daemon now trusts $REGISTRY"
+  docker info 2>/dev/null | grep -qF "$REGISTRY" \
+    || bad "registry still not trusted after restart — inspect: colima ssh -- sh -c 'cat /etc/docker/daemon.json' and 'docker info | grep -iA3 insecure'"
+  ok "daemon trusts $REGISTRY"
 }
 
 # ---------------------------------------------------------------- preflight 3: seed env files
