@@ -183,19 +183,30 @@ Weights are only deleted in Phase 4, so a revert always has bytes to load.
 `scripts/model-update/litellm-model-sync.py` keeps the gateway router's model
 list in lockstep with what the vLLM nodes actually serve, so new models (and
 rollbacks) show up in every router client — VS Code's LiteLLM extension,
-OpenHands, Open WebUI — without a hand-edited `config.yaml` commit + redeploy:
+OpenHands, Open WebUI — without a hand-edited `config.yaml` commit +
+redeploy.
 
-* reads each node's live `/v1/models`, diffs against the router's
-  deployments (`GET /v1/model/info`), creates one deployment per
-  (node, model) that is missing and removes router deployments whose node no
-  longer serves that model.
-* Only touches deployments it created itself
-  (`model_info.lab_router_sync = true`). Hand-managed aliases from the config
-  file (e.g. `qwen3.8-long`) are never touched.
-* An unreachable node can never shrink the router's model list: if a node is
-  down, the run makes no deletions/creates attributed to it.
-* Default is dry-run; `--apply` executes. Stdlib-only Python 3, runs from any
-  host on the control subnet.
+The router runs in **file-config, no-database mode** (`/health/readiness`
+reports `db "Not connected"`), so its DB-backed model-management API
+(`/model/new`, `/model/delete`) cannot persist deployments — the source of
+truth is the config file `core_litellm` bind-mounts, reloaded on restart.
+The sync therefore manages that file:
+
+* reads each node's live `/v1/models` and maintains a generated
+  `lab_router_sync` block (marked `# >>>`/`# <<<` comments, entries tagged
+  `model_info.lab_router_sync: true`) inside the target config's
+  `model_list:` — one deployment per (model, node) currently served.
+* Hand-managed model names (e.g. `qwen3.8`, `qwen3.8-long`, and the
+  `qwen4` test lane) are **authoritative**: the block never duplicates a
+  model the operator already manages, so operator routing intent (oppy-
+  preferred, dual-node pools, per-alias timeouts) always wins.
+* An unreachable node can never shrink the model list: a down node's last
+  known managed entries are kept until it answers again.
+* The target file is rewritten atomically and `core_litellm` is restarted
+  ONLY when the block actually changed — steady state is a no-op.
+* `--status` is read-only; `--apply` executes (key-free — the sync only
+  ever writes the config; the master key is used solely for the live
+  model table). Stdlib-only Python 3.
 
 shannon layout: the repo clone is `/Users/labadmin/robotics-lab-infrastructure`
 (source of truth); `~/gateway-stack` is the Colima compose dir (NOT a git
@@ -203,18 +214,21 @@ repo) whose `services/litellm/config.yaml` `core_litellm` bind-mounts and
 whose `.env` holds `LITELLM_MASTER_KEY`.
 
 ```sh
-# on shannon (as labadmin): pull the repo, copy the router config into the
-# stack dir + restart the container ONLY if it changed, apply the model
-# sync, print the resulting model list — and install the 15-min LaunchDaemon:
+# on shannon (as labadmin): pull the repo, deploy the hand-managed config
+# when it changed, regenerate the managed model block, restart the router
+# container only if the file changed, print the resulting model list — and
+# install the 15-min LaunchDaemon:
 cd /Users/labadmin/robotics-lab-infrastructure && \
   INSTALL_SCHEDULE=1 ./scripts/model-update/router-sync.sh
-# without the schedule, just omit INSTALL_SCHEDULE; dry-run of the sync alone:
-LITELLM_MASTER_KEY="$(grep '^LITELLM_MASTER_KEY=' ~/gateway-stack/.env | cut -d= -f2)" \
-python3 /Users/labadmin/robotics-lab-infrastructure/scripts/model-update/litellm-model-sync.py
+# without the schedule, just omit INSTALL_SCHEDULE; read-only overview:
+LITELLM_CONFIG_TARGET=~/gateway-stack/services/litellm/config.yaml \
+python3 /Users/labadmin/robotics-lab-infrastructure/scripts/model-update/litellm-model-sync.py --status
 ```
 The LaunchDaemon (`hosts/shannon/launchd/com.shannon.router-model-sync.plist`)
-re-runs only the model-list sync (from the repo clone) every 15 min — never
-the container restart — and is session-independent like the other system
+re-runs the live-model tracking every 15 min (never a git pull or the
+hand-managed deploy — those stay explicit via `router-sync.sh`), writes the
+managed block from the repo clone's script, and restarts the container only
+on an actual block change; session-independent like the other system
 daemons; logs in `~/gateway-stack/logs/router-model-sync.log`. It reads the
 master key from `~/gateway-stack/.env` via `LITELLM_ENV_FILE`, so no key
 lives in the plist.

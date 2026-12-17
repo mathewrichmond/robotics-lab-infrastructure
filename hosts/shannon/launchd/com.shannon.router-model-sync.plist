@@ -5,7 +5,10 @@
      Keeps the gateway LiteLLM router's model list in step with the vLLM
      inference nodes: every 15 min runs litellm-model-sync.py --apply from
      the REPO CLONE /Users/labadmin/robotics-lab-infrastructure (the
-     ~/gateway-stack compose dir is NOT a git repo). The key is read from
+     ~/gateway-stack compose dir is NOT a git repo), which regenerates the
+     lab_router_sync block in ~/gateway-stack/services/litellm/config.yaml
+     and restarts core_litellm ONLY when the block actually changed
+     (steady state = no write, no restart). The key is read from
      ~/gateway-stack/.env via LITELLM_ENV_FILE; it never appears in this
      plist. Session-independent, so it runs headless like the other system
      daemons in this dir.
