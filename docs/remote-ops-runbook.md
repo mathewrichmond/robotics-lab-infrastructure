@@ -26,7 +26,8 @@ Everything routes through Nginx Proxy Manager (`*.robotics-lab.org` → shannon)
 | `NPM_API_TOKEN` (NPM admin API) | `~/gateway-stack/.env` |
 | `CODE_SERVER_PASSWORD` (IDE login) | `~/gateway-stack/.env` |
 | Portainer user/pass | `~/gateway-stack/.env` (`PORTAINER_USERNAME`/`PORTAINER_PASSWORD`) |
-| lab_mcp admin bearer token | `~/gateway-stack/services/openhands/agent-tools/mcp-token` |
+| lab_mcp **OpenHands service** bearer token (admin tier, rotated 2026-12-17) | `~/gateway-stack/services/openhands/agent-tools/mcp-token` |
+| lab_mcp **break-glass** admin token | `~/gateway-stack/.env` (`MCP_AUTH_TOKEN`, first entry) |
 | GitHub PAT (embedded in remote URL) | `/Users/labadmin/tmp-ops/pt-github-token.txt` |
 | OpenHands pre-seed (LLM fields) | `~/gateway-stack/services/openhands/state/.openhands/settings.json` |
 
@@ -40,7 +41,9 @@ python3 mcp.py gitops_workflow '{"id":10}'               # spark workflow status
 python3 mcp.py promql_query '{"promql":"count(up)"}'     # scrape target health
 python3 mcp.py portainer_containers '{"endpoint_id":4}'  # containers on spark
 ```
-Auth: the `lab-mcp` admin bearer token (read-only; writes are off by default, `MCP_ALLOW_WRITES=0`). GitOps deploys flow through Portainer → the workflows, not through this token.
+Auth: the `lab-mcp` OpenHands service bearer token (admin tier; read-only — writes are off by default, `MCP_ALLOW_WRITES=0`). GitOps deploys flow through Portainer → the workflows, not through this token.
+
+> **2026-12-17 incident (access unification P0):** the previous admin MCP token was **leaked publicly** — OpenHands' unauthenticated `GET /api/settings` echoed the MCP `api_key` (the token was mounted into every agent session and registered as an SHTTP server). The token was rotated on 2026-12-17 (old value now 401s), OpenHands re-pointed at a **dedicated service token** (separate from the break-glass admin token in `.env`), and all consumer files updated (`agent-tools/mcp-token`, `mcpconfig/config.toml`, `home/config.toml`, `state/settings.json`). Closing the leak vector (authentik OIDC login gate in front of OpenHands) is P0.2.
 
 ## Pushing code to the nodes
 
