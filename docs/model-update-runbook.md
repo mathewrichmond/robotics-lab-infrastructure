@@ -197,16 +197,24 @@ OpenHands, Open WebUI — without a hand-edited `config.yaml` commit + redeploy:
 * Default is dry-run; `--apply` executes. Stdlib-only Python 3, runs from any
   host on the control subnet.
 
+shannon layout: the repo clone is `/Users/labadmin/robotics-lab-infrastructure`
+(source of truth); `~/gateway-stack` is the Colima compose dir (NOT a git
+repo) whose `services/litellm/config.yaml` `core_litellm` bind-mounts and
+whose `.env` holds `LITELLM_MASTER_KEY`.
+
 ```sh
-# on shannon (as labadmin): pull stack, reload router config, apply the sync,
-# print the resulting model list — and install the 15-min LaunchDaemon too:
-cd ~/gateway-stack && INSTALL_SCHEDULE=1 /home/labadmin/robotics-lab-infrastructure/scripts/model-update/router-sync.sh
-# without the schedule, just INSTALL_SCHEDULE unset; dry-run of the sync alone:
+# on shannon (as labadmin): pull the repo, copy the router config into the
+# stack dir + restart the container ONLY if it changed, apply the model
+# sync, print the resulting model list — and install the 15-min LaunchDaemon:
+cd /Users/labadmin/robotics-lab-infrastructure && \
+  INSTALL_SCHEDULE=1 ./scripts/model-update/router-sync.sh
+# without the schedule, just omit INSTALL_SCHEDULE; dry-run of the sync alone:
 LITELLM_MASTER_KEY="$(grep '^LITELLM_MASTER_KEY=' ~/gateway-stack/.env | cut -d= -f2)" \
-python3 ~/gateway-stack/scripts/model-update/litellm-model-sync.py
+python3 /Users/labadmin/robotics-lab-infrastructure/scripts/model-update/litellm-model-sync.py
 ```
 The LaunchDaemon (`hosts/shannon/launchd/com.shannon.router-model-sync.plist`)
-re-runs only the model-list sync every 15 min (never the container restart),
-session-independent like the other system daemons; logs in
-`~/gateway-stack/logs/router-model-sync.log`. It reads the master key from
-`~/gateway-stack/.env` via `LITELLM_ENV_FILE`, so no key lives in the plist.
+re-runs only the model-list sync (from the repo clone) every 15 min — never
+the container restart — and is session-independent like the other system
+daemons; logs in `~/gateway-stack/logs/router-model-sync.log`. It reads the
+master key from `~/gateway-stack/.env` via `LITELLM_ENV_FILE`, so no key
+lives in the plist.
