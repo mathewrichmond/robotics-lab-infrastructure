@@ -146,14 +146,18 @@ services:
       # NVFP4 5090 checkpoint needs the modelopt loader path. Empty = vLLM
       # auto-detect (spark's FP8 path). See .env for the 2026-10-05 rationale.
       - VLLM_QUANTIZATION=${VLLM_QUANTIZATION:-modelopt}
-      # 0.94 = production value (2026-12-16; was 0.96). The lmcache server is now
-      # a permanent resident service on this host and holds a ~0.5 GiB CUDA
+      # 0.94 = production value (2026-12-16; was 0.96). The lmcache server USED
+      # TO be a permanent resident service on this host holding a ~0.5 GiB CUDA
       # context; with GNOME (~0.4 GiB) plus vllm's own CUDA-context baseline at
       # startup, 0.96 left < 0.1 GiB of headroom and crash-looped (1567
       # restarts over 15 h on a 2026-12-16 wake: "Free memory on device cuda:0
       # ... less than desired GPU memory utilization"). 0.94 needs 29.45 GiB vs
-      # ~29.9 GiB actually free at boot -> ~0.5 GiB margin. Re-check if the
-      # lmcache service or GNOME's footprint changes.
+      # ~29.9 GiB actually free at boot -> ~0.5 GiB margin. NOTE 2026-12-17:
+      # the lmcache service was decommissioned (see the shared-KV note on
+      # VLLM_KV_TRANSFER_CONFIG), freeing its ~0.5 GiB GPU context + 4 GiB
+      # pinned host RAM — that headroom is now available for the qwen4-NVFP4
+      # test window, but 0.94 STAYS the production value until a test window
+      # proves a higher setting stable (2026-12-16 history above).
       - VLLM_GPU_MEMORY_UTILIZATION=${VLLM_GPU_MEMORY_UTILIZATION:-0.94}
       - VLLM_CPU_OFFLOAD_GB=${VLLM_CPU_OFFLOAD_GB:-}    # shed weights to RAM when they don't fit in 32 GiB alongside the KV cache (see SETUP.md sizing)
       # fp8 = verified production value: halves per-token KV cost on 5090-class VRAM
@@ -167,46 +171,25 @@ services:
       - VLLM_LINEAR_BACKEND=${VLLM_LINEAR_BACKEND:-triton}
       - VLLM_TOOL_PARSER=${VLLM_TOOL_PARSER:-qwen3_xml}
       - VLLM_REASONING_PARSER=${VLLM_REASONING_PARSER:-qwen3}
-      # --- Cross-host shared KV cache over the 100G DAC (2026-10-07) --------
-      # docs/scaling-inference-nodes.md "Shared KV cache". kv_both = publish +
-      # fetch. The shared store is the LMCache MP server on spark-902f (its
-      # compose's `lmcache` service), published on the DAC IP .164:5555; this
-      # engine's prefix-KV blocks and spark's blocks live in the same store,
-      # so the router can send the next turn of a conversation to either node
-      # without paying full prefill. Reached over the direct 100G link, not the
-      # control LAN. MUST be LMCacheMPConnector (HMA-capable — this model
-      # requires it at engine startup; the plain LMCacheConnectorV1 crash-loops).
-      # The connector is bundled in vLLM 0.29.0. The entrypoint upgrades the
-      # lmcache package to match spark's server (0.5.5): oppy's image currently
-      # ships a 0.5.4 build with a wire-incompatible RequestType enum
-      # (GET_EXPERIMENTAL=40; the server rejects it). Upgrade uses --no-deps to
-      # preserve the pinned torch/CUDA wheels. Rollback = drop
-      # VLLM_KV_TRANSFER_CONFIG and redeploy; the connector is additive.
-      # `lmcache.mp.isolated_ipc: true` MUST match the local server's
-      # `--isolated-ipc` flag: containers on both hosts are `ipc=private`
-      # (no shared /dev/shm), so the driver-level RawCudaIPCWrapper is used
-      # for KV-handle sharing instead of torch's `_share_cuda_` storage IPC
-      # (verified 2026-10-07: the default wrapper fails with "CUDA error:
-      # mapping of buffer object failed" at register across isolated
-      # containers).
-      # CROSS-NODE TOPOLOGY (2026-10-07): a single remote LMCache server is
-      # impossible — CUDA IPC (L1) is device-local, so a spark-host server
-      # cannot map oppy's GPU UUID ("Device UUID not found", verified).
-      # Instead: this host runs its OWN MP server (`lmcache` service below,
-      # zero-copy L1 to this engine), and BOTH servers share the Valkey L2
-      # on spark's DAC IP (`.164:6390`), so prefix-KV blocks computed on
-      # either node are retrievable on the other (docs/scaling-inference-
-      # nodes.md "Shared KV cache"). The server URL below is THIS host's IP
-      # (same-host, no wire traffic). Rollback = set VLLM_KV_TRANSFER_CONFIG
-      # to empty and redeploy; the connector is additive.
-      # DISABLED 2026-10-07: cross-node shared KV cache garbled the P620's
-      # reasoning output (corrupted tokens that "snapped back" mid-stream).
-      # Hard-set to empty (no `:-` default) so an empty/absent .env value does
-      # NOT fall through to the LMCacheMPConnector JSON. vllm-entrypoint.sh
-      # only adds `--kv-transfer-config` when this is non-empty, so the engine
-      # now uses its local prefix cache only. To RE-ENABLE, restore the JSON:
-      #   {"kv_connector":"LMCacheMPConnector","kv_role":"kv_both","kv_connector_extra_config":{"lmcache.mp.server_urls":"tcp://192.168.0.17:5555","lmcache.mp.isolated_ipc":true}}
+      # --- Shared KV cache: DECOMMISSIONED 2026-12-17 -------------------------
+      # The cross-node shared prefix-KV cache (per-host LMCache MP servers +
+      # shared Valkey L2 over the 100G DAC; built AND disabled 2026-10-07) has
+      # been REMOVED from this host's compose by operator decision. Reason:
+      # the qwen4 rollout runs spark on FP8 while the only qwen4 format that
+      # fits oppy is NVFP4, and shared KV blocks are raw KV bytes that demand
+      # IDENTICAL weights on both nodes — FP8 vs NVFP4 can never interoperate
+      # (docs/qwen4-oppy-fit-and-kv-compat.md §3). Sharing is revisitable only
+      # if both nodes converge on one quantization (Path A there); the design
+      # record + re-enable procedure survive in docs/scaling-inference-nodes.md
+      # and docs/shared-kv-readiness-plan.md. Removing the `lmcache` service
+      # freed its 4 GiB pinned-L1 pool (oppy_lmcache) plus the server's ~0.5
+      # GiB CUDA context — useful headroom for the qwen4-NVFP4 test window.
+      # Safe-off latch KEPT (hard-set empty, no `:-` default): vllm-entrypoint.sh
+      # only adds --kv-transfer-config when this is non-empty, so the engine
+      # uses its local prefix cache only.
       - 'VLLM_KV_TRANSFER_CONFIG='
+      # Kept (inert): the lmcache version the entrypoint would upgrade to if
+      # the connector were ever re-enabled (no-op at the target version).
       - LMCACHE_VERSION=${LMCACHE_VERSION:-0.5.5}
     entrypoint: ["bash", "/usr/local/bin/vllm-entrypoint.sh"]   # MUST override image ENTRYPOINT (["vllm","serve"])
     healthcheck:
@@ -216,47 +199,6 @@ services:
       timeout: 10s
       retries: 5
       start_period: 120s   # first-time weight load from NFS + CUDA graph capture
-    restart: unless-stopped
-    networks:
-      - lab_network
-
-  # =========================================================================
-  # LMCACHE MP SERVER — this host's local LMCache server (2026-10-07)
-  # -------------------------------------------------------------------------
-  # One of the two LMCache MP servers in the lab's shared prefix-KV design:
-  # each vLLM engine runs its LMCacheMPConnector against its OWN host's
-  # server (zero-copy L1 via driver-level CUDA IPC — which is why the
-  # server must be local: CUDA IPC handles cannot cross hosts, "Device
-  # UUID not found", verified 2026-10-07). Cross-node reuse happens through
-  # the shared Valkey L2 on spark (`.164:6390`), attached via
-  # `--l2-adapter` below — the SAME JSON as spark's server. L1 = pinned
-  # HOST RAM (4 GiB default; this host has 30 GiB), LRU-evicted, no
-  # persistence. Server restart = cache misses, never request failures.
-  # `--isolated-ipc` MUST match the engine's `lmcache.mp.isolated_ipc`.
-  # The entrypoint upgrades lmcache to ${LMCACHE_VERSION:-0.5.5}
-  # (--no-deps) because the image ships 0.5.4 (wire-incompatible MP enum).
-  # docs/scaling-inference-nodes.md "Shared KV cache".
-  lmcache:
-    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.29.0}   # x86_64 — same image as the engine
-    container_name: oppy_lmcache
-    # ABSOLUTE path under the host clone (this host's LAB_REPO_DIR default is
-    # /home/labadmin/src/robotics-lab-infrastructure): Portainer deploys from
-    # a temp dir, so ./ binds would not exist there.
-    volumes:
-      - ${LAB_REPO_DIR:-/home/labadmin/src/robotics-lab-infrastructure}/hosts/oppy/lmcache-server-entrypoint.sh:/usr/local/bin/lmcache-server-entrypoint.sh:ro
-    entrypoint: ["bash", "/usr/local/bin/lmcache-server-entrypoint.sh"]
-    command: ["server", "--host", "0.0.0.0", "--port", "5555", "--chunk-size", "${LMCACHE_CHUNK_SIZE:-1568}", "--l1-size-gb", "${LMCACHE_L1_GB:-4}", "--eviction-policy", "LRU", "--disable-observability", "--isolated-ipc", "--l2-adapter", "${LMCACHE_L2_ADAPTER:-{\"type\":\"resp\",\"host\":\"192.168.0.164\",\"port\":6390}}"]
-    environment:
-      - LMCACHE_VERSION=${LMCACHE_VERSION:-0.5.5}   # server and client must run one version (MP enum compatibility)
-    runtime: nvidia          # import-time device inference needs a visible GPU (crashes CPU-only — verified on spark)
-    ports:
-      - "192.168.0.17:${LMCACHE_MP_PORT:-5555}:5555"   # this host's LAN IP: the engine reaches the server same-host; keep unbound on other IPs
-    healthcheck:
-      test: ["CMD", "python3", "-c", "import socket,sys; s=socket.create_connection(('127.0.0.1', 5555), 3); s.close()"]
-      interval: 30s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
     restart: unless-stopped
     networks:
       - lab_network
