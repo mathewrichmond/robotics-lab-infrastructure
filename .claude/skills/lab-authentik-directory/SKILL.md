@@ -15,7 +15,7 @@ Endpoint/auth setup is covered by the `lab-services-mcp` skill (`http://shannon.
 | `authentik_apps()` | List applications: pk, name, slug, protocol, enabled — maps which app fronts each service | none |
 | `authentik_outposts()` | List outposts: pk, name, type (component), mode | none |
 
-All queries go through authentik's internal API (`/if/v2`) using the server-side `AUTHENTIK_API_TOKEN` on shannon. If you get an auth error inside the tool result, that token is missing/expired there — ask the operator to create one under Admin → Tokens; it cannot be supplied from the client side for these tools.
+All queries go through authentik's internal API using the server-side `AUTHENTIK_API_TOKEN` on shannon. The tools auto-adapt the API base: authentik 2026.x serves the internal API at `/api/v3` (users → `core/users/`, apps → `core/applications/`, outposts → `outposts/instances/`); older releases under `/if/v2`. The live token (2026-12-17) is an API-intent `Token` created for the akadmin user with a 90-day expiry — when it expires, the operator re-mints under Admin → Tokens (or via the API) and sets `AUTHENTIK_API_TOKEN` in `~/gateway-stack/.env` + recreates `lab_mcp`. If you get an auth error inside the tool result, that token is missing/expired — the token cannot be supplied from the client side for these tools.
 
 ## Patterns
 
