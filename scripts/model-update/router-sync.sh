@@ -1,47 +1,60 @@
 #!/usr/bin/env bash
-# router-sync.sh — one-shot router deploy + model-list sync. Run ON shannon
-# (as labadmin). Idempotent; safe to run by hand or from CI.
+# router-sync.sh — one-shot: push the repo's router config into shannon's
+# gateway stack, then reconcile the router's model list with the live vLLM
+# nodes. Run ON shannon as labadmin. Idempotent; safe to run by hand or from CI.
 #
-#   [GATEWAY_STACK_DIR=~/gateway-stack] [INSTALL_SCHEDULE=1] ./router-sync.sh
+#   [REPO_DIR=/Users/labadmin/robotics-lab-infrastructure] \
+#   [GATEWAY_STACK_DIR=/Users/labadmin/gateway-stack] \
+#   [INSTALL_SCHEDULE=1] ./router-sync.sh
+#
+# shannon layout:
+#   /Users/labadmin/robotics-lab-infrastructure  — git clone (source of truth)
+#   /Users/labadmin/gateway-stack                — Colima docker-stack dir, NOT a
+#                                                   git repo: compose files, .env
+#                                                   (LITELLM_MASTER_KEY), and
+#                                                   services/litellm/config.yaml
+#                                                   which core_litellm bind-mounts
 #
 # Steps:
-#   1. git pull the gateway-stack copy (where the core_litellm container is
-#      bound to ./services/litellm/config.yaml)
-#   2. restart core_litellm so the bind-mounted config.yaml is reloaded
-#      (seconds of router downtime — routine, per runbook ~60 s redeploy norm)
-#   3. litellm-model-sync.py --apply: reconcile the router's deployments with
-#      each vLLM node's live /v1/models (creates the lab_router_sync-managed
-#      entries; hand-managed aliases are untouched; down nodes can't shrink
-#      the list)
-#   4. print the router's resulting model list (no keys echoed)
+#   1. git pull the repo clone
+#   2. if the repo's hosts/shannon/services/litellm/config.yaml differs from the
+#      stack dir's copy, copy it over and restart core_litellm (seconds of
+#      router downtime — routine). Identical config -> NO restart.
+#   3. run litellm-model-sync.py --apply from the freshly pulled repo (reads the
+#      key from the stack dir's .env; never echoed)
+#   4. print the router's resulting model list
+#   5. INSTALL_SCHEDULE=1 -> install + load the 15-min LaunchDaemon
+#      (hosts/shannon/launchd/com.shannon.router-model-sync.plist; sudo once)
 #
-# INSTALL_SCHEDULE=1 additionally installs the system LaunchDaemon
-# (hosts/shannon/launchd/com.shannon.router-model-sync.plist) that re-runs
-# step 3 every 15 min WITHOUT restarting the container (needs sudo once).
-#
-# macOS bash 3.2 safe (no functions, no local, printf-built args).
+# macOS bash 3.2 safe (no functions, no local).
 
-STACK="${GATEWAY_STACK_DIR:-$HOME/gateway-stack}"
-echo "== router-sync: stack=$STACK"
+REPO="${REPO_DIR:-/Users/labadmin/robotics-lab-infrastructure}"
+STACK="${GATEWAY_STACK_DIR:-/Users/labadmin/gateway-stack}"
+echo "== router-sync: repo=$REPO stack=$STACK"
 
-cd "$STACK" || { echo "ERROR: $STACK not found"; exit 1; }
+cd "$REPO" || { echo "ERROR: repo clone $REPO not found"; exit 1; }
 git pull --ff-only || { echo "ERROR: git pull failed"; exit 1; }
+
+CFG_REPO="$REPO/hosts/shannon/services/litellm/config.yaml"
+CFG_STACK="$STACK/services/litellm/config.yaml"
+[ -f "$CFG_REPO" ] || { echo "ERROR: $CFG_REPO missing"; exit 1; }
+
+if [ -f "$CFG_STACK" ]; then
+  if cmp -s "$CFG_REPO" "$CFG_STACK"; then
+    echo "router config unchanged — skipping container restart"
+  else
+    cp "$CFG_REPO" "$CFG_STACK"
+    docker restart core_litellm
+    echo "updated $CFG_STACK and restarted core_litellm"
+  fi
+else
+  echo "WARN: $CFG_STACK not found — skipping config deploy/restart (is the stack running from elsewhere?)"
+fi
 
 KEY_SRC="$STACK/.env"
 [ -f "$KEY_SRC" ] || { echo "ERROR: $KEY_SRC missing (LITELLM_MASTER_KEY source)"; exit 1; }
 
-if docker ps -a --format '{{.Names}}' | grep -qx core_litellm; then
-  docker restart core_litellm
-  echo "restarted core_litellm (reloaded $STACK/services/litellm/config.yaml)"
-else
-  echo "WARN: core_litellm not present — creating it via compose"
-  docker compose up -d litellm
-fi
-
-SYNC="$STACK/scripts/model-update/litellm-model-sync.py"
-[ -f "$SYNC" ] || { echo "ERROR: $SYNC missing after pull"; exit 1; }
-
-# key stays in env only; the sync script never prints it
+SYNC="$REPO/scripts/model-update/litellm-model-sync.py"
 LITELLM_ENV_FILE="$KEY_SRC" python3 "$SYNC" --apply || { echo "ERROR: sync failed"; exit 1; }
 
 echo "== router model list now (managed + hand-managed):"
@@ -60,11 +73,11 @@ except Exception as e:
 "
 
 if [ "$INSTALL_SCHEDULE" = "1" ]; then
-  PLIST="$STACK/hosts/shannon/launchd/com.shannon.router-model-sync.plist"
+  PLIST="$REPO/hosts/shannon/launchd/com.shannon.router-model-sync.plist"
   [ -f "$PLIST" ] || { echo "WARN: $PLIST missing; skipping schedule install"; exit 0; }
   sudo cp "$PLIST" /Library/LaunchDaemons/com.shannon.router-model-sync.plist
   sudo launchctl bootout system/com.shannon.router-model-sync 2>/dev/null
   sudo launchctl bootstrap system /Library/LaunchDaemons/com.shannon.router-model-sync.plist
-  echo "installed + loaded com.shannon.router-model-sync (15 min, /Users/labadmin/gateway-stack/logs/router-model-sync.log)"
+  echo "installed + loaded com.shannon.router-model-sync (15 min, log: $STACK/logs/router-model-sync.log)"
 fi
 echo "== router-sync done"
