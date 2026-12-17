@@ -240,6 +240,11 @@ minutes.
    image; the 2176 multiple must replace 1568 everywhere; verify layout
    equality arm64-vs-amd64 on the SAME digest). The plan file should be
    re-scoped at that point rather than force-fitting the qwen3.8 contract.
+   **DONE 2026-12-17:** the qwen4-era re-derivation lives in
+   [qwen4-oppy-fit-and-kv-compat.md](qwen4-oppy-fit-and-kv-compat.md) —
+   including the hard rule that FP8-spark + NVFP4-oppy can never share
+   blocks (identical weights required), the Path A/B decision, and the
+   tokenizer-identity verification.
 4. **If qwen4 is rolled back instead:** spark returns to qwen3.8 on
    `v0.29.0-aarch64…`; then run E0–E4 as written (oppy already on the
    matching line).
