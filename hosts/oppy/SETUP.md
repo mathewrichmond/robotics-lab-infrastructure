@@ -1,6 +1,6 @@
 # Oppy Inference Node (oppy.local) — Ubuntu Operator Guide
 
-**Host:** `oppy.local` · **OS:** Ubuntu 26.04 LTS (x86_64) · **Role:** the lab's second vLLM inference node, with the primary model engine on a local RTX 5090. The current live state is verified: one GPU, the 100 GbE data link is up, and the OpenAI API is serving a 256K-capable Qwen3.8 model from the local NVFP4 checkpoint.
+**Host:** `oppy.local` · **OS:** Ubuntu 26.04 LTS (x86_64) · **Role:** the lab's second vLLM inference node, with the primary model engine on a local RTX 5090. The current live state is verified: one GPU, the 100 GbE data link is up, and the OpenAI API is serving **qwen4 NVFP4 at a 96K window** from the local checkpoint (2026-12-17 cutover; the qwen3.8 256K guidance below the "vLLM sizing" section is history — kept for rollback reference).
 
 > This file is the source of truth for the live host. The older A2000-era guidance and the "100 GbE is down" notes are stale and were replaced with the verified 2026-10-05 configuration.
 
@@ -23,7 +23,9 @@
 
 ## Current working state
 
-The default stack is already running and serving the verified 256K config.
+The default stack is already running and serving the qwen4 NVFP4 config
+(2026-12-17 cutover; production values live in the compose defaults — `.env`
+overrides are NOT needed).
 
 ```bash
 curl -s http://localhost:8000/v1/models | python3 -m json.tool
@@ -31,21 +33,22 @@ curl -s http://localhost:8000/v1/models | python3 -m json.tool
 
 Expected result includes:
 
-- model id: `qwen3.8`
-- root: `/models-local/qwen3.8/nvfp4-rtx5090-v2026-10/`
-- `max_model_len`: `262144`
+- model id: `qwen4`
+- root: `/models-local/qwen4/nvfp4-v2026-12/`
+- `max_model_len`: `98304`
 
-The working runtime settings are:
+The working runtime settings (compose defaults) are:
 
 ```bash
 VLLM_WEIGHTS_PATH=/models-local:/models/weights
-VLLM_MODEL_NAME=qwen3.8
-VLLM_MAX_MODEL_LEN=262144
+VLLM_MODEL_NAME=qwen4/nvfp4-v2026-12
+VLLM_MAX_MODEL_LEN=98304          # measured 32 GiB fit; see compose comment
 VLLM_QUANTIZATION=modelopt
 VLLM_MAX_NUM_SEQS=16
 VLLM_GPU_MEMORY_UTILIZATION=0.94
 VLLM_KV_CACHE_DTYPE=fp8
 VLLM_LINEAR_BACKEND=triton
+VLLM_ENGRAM_CONFIG='{"disk_offload":true}'   # PLE table can't be pinned here (16–18 GiB single-pin ceiling)
 ```
 
 These values are defined in [hosts/oppy/.env](.env) **and** as git-safe defaults in [docker-compose.yml](docker-compose.yml) — for a GitOps deploy the compose defaults ARE the production values (see below), so change both together.
@@ -85,13 +88,17 @@ The verified fix was:
 
 ## NFS and local weights
 
-The host still uses Fermi as the central model source, but the working 256K path is the local checkpoint under `/opt/oppy-models/weights`.
+The host still uses Fermi as the central model source, but the working path is the local checkpoint under `/opt/oppy-models/weights`.
 
 - Fermi export: `192.168.0.148:/volume1/model-mgr` mounted at `/mnt/nas/model_weights`
-- Local 5090 checkpoint: `/opt/oppy-models/weights/qwen3.8/nvfp4-rtx5090-v2026-10`
-- vLLM scan order: local NVFP4 first, then Fermi fallback
+- Local 5090 checkpoint (live): `/opt/oppy-models/weights/qwen4/nvfp4-v2026-12`
+- Previous live checkpoint (rollback): `/opt/oppy-models/weights/qwen3.8/nvfp4-rtx5090-v2026-10`
+- vLLM scan order: local NVMe first, then Fermi fallback
 
-This is intentional. The local NVFP4 model is the one that fits the 32 GiB 5090 and supports the full 256K context window. The older FP8 NFS model is still present as a fallback, but it is not the correct long-context target for this host.
+This is intentional. The local NVMe checkpoints load in seconds and are the
+serving path; the FP8 NFS models are fallbacks. The qwen4 NVFP4 checkpoint
+serves a 96K window on this card (the 256K qwen3.8-era guidance above is
+rollback history only).
 
 ## Network status
 
@@ -150,7 +157,8 @@ Until then, leave the profile off. Do not treat the A2000 as a live part of the 
 
 | Symptom | Fix |
 |---|---|
-| `vllm` OOMs at startup ("Free memory ... less than desired GPU memory utilization") | Keep `VLLM_MAX_NUM_SEQS=16`, `VLLM_MAX_MODEL_LEN=262144`, and `VLLM_GPU_MEMORY_UTILIZATION=0.94` (2026-12-16: 0.96 fails once the `oppy_lmcache` server + GNOME hold ~1.4 GiB; the lmcache service was decommissioned 2026-12-17, freeing ~1.4 GiB, but 0.94 remains the verified value) |
+| `vllm` OOMs at startup ("Free memory ... less than desired GPU memory utilization") | Keep `VLLM_MAX_NUM_SEQS=16`, `VLLM_MAX_MODEL_LEN=98304` (qwen4 measured fit; 262144 was the qwen3.8-era value), and `VLLM_GPU_MEMORY_UTILIZATION=0.94` (2026-12-16: 0.96 fails once the `oppy_lmcache` server + GNOME hold ~1.4 GiB; the lmcache service was decommissioned 2026-12-17, freeing ~1.4 GiB, but 0.94 remains the verified value) |
+| `vllm` crash-loops with CUDA OOM in `cuMemHostAlloc` during PLE/n-gram init | The engram `disk_offload` setting is missing: `VLLM_ENGRAM_CONFIG={"disk_offload":true}` (the default `cpu_offload` needs ONE 19.07 GiB pinned allocation; this box refuses single pins above ~16–18 GiB) |
 | Model resolves to the wrong weights | Confirm `VLLM_WEIGHTS_PATH=/models-local:/models/weights` |
 | `modelopt` loader errors | Ensure the path is the local NVFP4 checkpoint, not the NFS FP8 model |
 | 100 GbE missing from host config | Check the live interface: `ip -brief addr show` and confirm `192.168.0.156` is on `enp65s0f1np1` |
