@@ -60,7 +60,7 @@ MCP_AUTH_TOKEN=<token1>[,<token2>=<role>,...]
 
 - An entry **without** an explicit role defaults to the highest tier (`mcp-admin`) — this is intentional backward-compatibility so existing clients keep working unchanged after auth was added.
 - An entry with an explicit role gets exactly that tier (and everything below it).
-- **Live layout on shannon (2026-12-17):** `MCP_AUTH_TOKEN` currently carries three entries — a break-glass admin token (explicit `=mcp-admin`), a dedicated **OpenHands service token** (explicit `=mcp-admin`; this is the only token the agent plane holds, so a leak there never exposes break-glass), and a lower-privilege `=mcp-operator` test credential. On 2026-12-17 the previous admin token was **rotated after it leaked publicly** through OpenHands' unauthenticated `GET /api/settings` (which echoes the MCP `api_key`); OpenHands was re-pointed at its own dedicated token in the same step. The OpenHands login gate (authentik OIDC outpost) that closes the leak vector is a follow-up.
+- **Live layout on shannon (2026-12-17):** `MCP_AUTH_TOKEN` currently carries three entries — a break-glass admin token (explicit `=mcp-admin`), a dedicated **OpenHands service token** (explicit `=mcp-admin`; this is the only token the agent plane holds, so a leak there never exposes break-glass), and a lower-privilege `=mcp-operator` test credential. On 2026-12-17 the previous admin token was **rotated after it leaked publicly** through OpenHands' unauthenticated `GET /api/settings` (which echoes the MCP `api_key`); OpenHands was re-pointed at its own dedicated token in the same step. The OpenHands login gate (authentik OIDC outpost) that closes the leak vector was deployed and verified end-to-end on 2026-12-17 — see [P0.2 — OpenHands SSO gate](#2026-12-17-p02--openhands-sso-gate-authentik-oidc-outpost) below.
 - Unknown/typo'd role names fail closed to base tier only and log a warning at startup rather than guessing admin.
 
 ### Option B: Real user/password login via LDAP/authentik (recommended for humans)
@@ -178,3 +178,31 @@ async with Client("http://shannon.local:9100/mcp", auth=session_token) as c:
 - **authentik tools live again.** `AUTHENTIK_API_TOKEN` was missing from `.env` (tools returned setup instructions). Reset the `akadmin` password via the authentik container's Django shell, stored the new one in Vault at `secret/authentik-admin`, and minted an API-intent `Token` (identifier `lab-mcp directory tools`, 90-day expiry, valid to 2027-03-17) — written to `.env`, never committed/printed.
 - **Internal API moved.** authentik 2026.8.2 serves the internal API under `/api/v3/` (`core/users/`, `core/applications/`, `outposts/instances/`); `/if/v2` now 404s. `mcp_server.py` auto-adapts (probes the new base, falls back to the legacy prefix only on 404/405).
 - **Build gotcha on shannon:** `docker-compose build` fails with `json: cannot unmarshal array into Go value of type string` (credential-helper protocol mismatch after the Docker.app deletion). Workaround: `cd /Users/labadmin/mcp && docker build -t lab-mcp-server:latest .` then `docker-compose up -d --force-recreate lab_mcp`. Root cause chain: `~/.docker/config.json` uses `credsStore=osxkeychain`, whose helper was a symlink into the deleted Docker.app; a no-op shim now sits at `/usr/local/bin/docker-credential-osxkeychain`.
+
+### 2026-12-17 (P0.2) — OpenHands SSO gate (authentik OIDC outpost)
+
+The leak vector (unauthenticated `GET /api/settings` on OpenHands echoing the MCP `api_key`) is closed by an authentik **proxy outpost** (`ghcr.io/goauthentik/proxy:2026.8.2`, compose service `openhands_outpost`, port `9301` on shannon, container `core_openhands_outpost`) fronting OpenHands; NPM routes `openhands.robotics-lab.org` / `hands.robotics-lab.org` to `:9301`. The object set on the authentik side:
+
+| Object | Value |
+| :--- | :--- |
+| OAuth2 provider | "OpenHands Proxy" (pk 7) — **`issuer_mode: global`** (changed from `per_provider` on 2026-12-17; see root-cause below), strict redirect URIs `https://openhands.robotics-lab.org/...` |
+| Application | "OpenHands" (slug `openhands`) — the browser-facing SSO app |
+| Outpost instance | "OpenHands Outpost" (proxy type, providers: [7]) |
+| Outpost token | `AK_OUTPOST_TOKEN` in `~/gateway-stack/.env` (raw copy: `~/gateway-data/ak-outpost-token.txt`) |
+| Gate env | `AUTHENTIK_HOST: ${OUTPOST_AUTHENTIK_HOST:-http://192.168.0.15:9002}` (compose default) |
+
+Flow: browser → NPM `:443` → outpost `:9301`. No valid outpost session → 302 to `http://192.168.0.15:9002/application/o/authorize/` (authentik login, or silent if already logged in) → code callback to the outpost → token exchange → outpost session cookie → proxied to OpenHands. Verified end-to-end on 2026-12-17 with a fully clean browser cookie state (fresh login on the authentik side, UI loads, zero `InvalidIssuer`).
+
+**Root cause of the pre-fix `InvalidIssuer` redirect loop (2026.8.2 Rust outpost):**
+
+1. authentik computes the token's `iss` claim from the **Host header of the token-exchange request** (scheme from `X-Forwarded-Proto` if present). The outpost validates `iss` against the issuer it fetched in the delivered `oidc_configuration` (optionally rewritten to `AUTHENTIK_HOST_BROWSER`).
+2. The 2026.8.2 outpost also reads the **server-side outpost instance config** — `PATCH /api/v3/outposts/instances/<uuid>/` field `config.authentik_host` — which **defaults to `http://localhost:9002/`**. When that differs from the reachable token endpoint, the outpost tags its token-exchange POST with `Host: localhost:9002` + `X-Forwarded-Proto: http`, so the server mints `iss = http://localhost:9002/` while the outpost expects `http://192.168.0.15:9002/` → `InvalidIssuer` at `src/outpost/proxy/token.rs:22` → 302 loop → `ERR_TOO_MANY_REDIRECTS`.
+3. **Fix (applied 2026-12-17):** set the instance config to match the environment: `PATCH /api/v3/outposts/instances/e2275401-…/ {"config":{"authentik_host":"http://192.168.0.15:9002/"}}`. The compose service now carries a comment documenting this dependency (`hosts/shannon/docker-compose.yml`).
+
+Operational notes:
+
+- `AUTHENTIK_HOST` is dual-purpose in the 2026.x outpost: base for its backend API calls **and** base of the browser-facing OAuth login redirect, so it must be reachable from both the outpost container (via colima NAT) and user browsers (LAN). `http://192.168.0.15:9002` satisfies both; the bridge gateway `172.19.0.1` does not (browsers land on a colima-internal IP). `AUTHENTIK_HOST_BROWSER` (config key `host_browser`) splits the two when needed; it is **not** set in the current deployment.
+- Provider `issuer_mode` is **global**: the token's `iss` is the scheme+host of the token request (trailing slash), not a per-application URL. If you ever switch back to `per_provider`, the issuer becomes `…/application/oauth2/<app-slug>/` and the instance-config `authentik_host` fix above no longer aligns — keep both settings in lockstep.
+- **Recovery if the gate loops again:** check `docker logs core_openhands_outpost` for `InvalidIssuer`; if present, compare the delivered `oidc_configuration.issuer` (any `Host`-dependent endpoint, e.g. `curl -H "Host: 192.168.0.15:9002" http://192.168.0.15:9002/api/v3/outposts/proxy/`) against the instance config `authentik_host` and the `AUTHENTIK_HOST` env — all three must describe the same authority. Clear the browser's cookies for the outpost domain + `192.168.0.15:9002` before retesting.
+- `akadmin` was added to the `lab-admins` authentik group on 2026-12-17 (directory users now [7, 8, 6]); its password lives in Vault at `secret/authentik-admin`.
+- NPM admin credential (separate store from authentik): login **email `labadmin@robotics-lab.org`** (not `admin`), password in `~/gateway-data/npm-admin-pw.txt` (reset 2026-12-17, re-verified against the NPM 2.15.1 UI login the same day). The 365-day `NPM_API_TOKEN` was re-minted 2026-12-17 via the two-call flow below (`/api/tokens` short JWT → `?expiry=365d&scope=user` long token) and stored in `.env` + `~/gateway-data/npm-api-token.txt`.

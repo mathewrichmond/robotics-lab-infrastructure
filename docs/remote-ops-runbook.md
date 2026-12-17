@@ -9,7 +9,7 @@ Everything routes through Nginx Proxy Manager (`*.robotics-lab.org` → shannon)
 
 | What | Host | Notes |
 | :--- | :--- | :--- |
-| **OpenHands root-admin agent** | `https://openhands.robotics-lab.org` | The single ops interface: an LLM agent that edits the infra repo, drives the lab MCP toolchain, and SSHes into spark/fermi/oppy. Also available as `hands.robotics-lab.org` (re-pointed to the same target). |
+| **OpenHands root-admin agent** | `https://openhands.robotics-lab.org` | The single ops interface: an LLM agent that edits the infra repo, drives the lab MCP toolchain, and SSHes into spark/fermi/oppy. **Since 2026-12-17 it sits behind the authentik SSO gate** (OIDC proxy outpost, port 9301): the browser is redirected to the authentik login at `192.168.0.15:9002` until a session exists. Also available as `hands.robotics-lab.org` (re-pointed to the same target). |
 | LiteLLM router | `https://llm.robotics-lab.org` → `:4000` | OpenAI-compatible front door to qwen3.8 on spark+oppy. |
 | Web IDE (code-server) | `https://code.robotics-lab.org` → `:8443` | VS Code; vllm-copilot offers `qwen3.8-router` (via the router). Login pw = `CODE_SERVER_PASSWORD` in `~/gateway-stack/.env`. |
 | Open WebUI | `https://ui.robotics-lab.org` → spark `:3000` | Chat UI, also pointed at the router. |
@@ -32,6 +32,8 @@ Everything routes through Nginx Proxy Manager (`*.robotics-lab.org` → shannon)
 | `VAULT_TOKEN` (30-day lab_mcp token; self-renews, but re-mint on 403) | `~/gateway-stack/.env` |
 | Vault root token (re-minting source; unseal-key file, chmod 600) | `/Users/labadmin/gateway-data/vault-unseal-keys.json` |
 | `akadmin` password (reset 2026-12-17, stored out-of-band) | Vault `secret/authentik-admin` (via `vault_read_secret`) |
+| NPM admin password (reset 2026-12-17; login email is `labadmin@robotics-lab.org`, **not** `admin`) | `~/gateway-data/npm-admin-pw.txt` (chmod 600, not in the repo) |
+| `AK_OUTPOST_TOKEN` (authentik OIDC outpost token for the OpenHands SSO gate) | `~/gateway-stack/.env` (raw copy: `~/gateway-data/ak-outpost-token.txt`) |
 | GitHub PAT (NOT embedded in the clone's remote URL — pass it explicitly) | `/Users/labadmin/tmp-ops/pt-github-token.txt` |
 | OpenHands pre-seed (LLM fields) | `~/gateway-stack/services/openhands/state/.openhands/settings.json` |
 
@@ -49,7 +51,7 @@ python3 mcp.py portainer_containers '{"endpoint_id":4}'  # containers on spark
 ```
 Auth: the `lab-mcp` OpenHands service bearer token (admin tier; read-only — writes are off by default, `MCP_ALLOW_WRITES=0`). GitOps deploys flow through Portainer → the workflows, not through this token.
 
-> **2026-12-17 incident (access unification P0):** the previous admin MCP token was **leaked publicly** — OpenHands' unauthenticated `GET /api/settings` echoed the MCP `api_key` (the token was mounted into every agent session and registered as an SHTTP server). The token was rotated on 2026-12-17 (old value now 401s), OpenHands re-pointed at a **dedicated service token** (separate from the break-glass admin token in `.env`), and all consumer files updated (`agent-tools/mcp-token`, `mcpconfig/config.toml`, `home/config.toml`, `state/settings.json`). Closing the leak vector (authentik OIDC login gate in front of OpenHands) is P0.2.
+> **2026-12-17 incident (access unification P0):** the previous admin MCP token was **leaked publicly** — OpenHands' unauthenticated `GET /api/settings` echoed the MCP `api_key` (the token was mounted into every agent session and registered as an SHTTP server). The token was rotated on 2026-12-17 (old value now 401s), OpenHands re-pointed at a **dedicated service token** (separate from the break-glass admin token in `.env`), and all consumer files updated (`agent-tools/mcp-token`, `mcpconfig/config.toml`, `home/config.toml`, `state/settings.json`). Closing the leak vector (authentik OIDC login gate in front of OpenHands) was delivered and verified on 2026-12-17 — see [OpenHands SSO gate — troubleshooting](#openhands-sso-gateauth-2026-12-17).
 
 ## Pushing code to the nodes
 
@@ -151,3 +153,26 @@ tail /Users/labadmin/gateway-stack/logs/diskguard.log
 3. Router: `curl :4000/v1/chat/completions` with `LITELLM_MASTER_KEY`, `model:qwen3.8`, `max_tokens:200`, `reasoning_effort:low` → expect `content:"…ROUTER-OK"`.
 4. OpenHands: `curl :3001/api/settings` → `llm_model=openai/qwen3.8`; if empty, re-POST the 3 LLM fields (env vars are the durable fallback).
 5. lab_mcp: if `gitops_*` tools 401, `docker compose up -d --force-recreate lab_mcp`.
+6. SSO gate: `curl -D - http://192.168.0.15:9301/outpost.goauthentik.io/start | grep -i location` → must be a 302 to `http://192.168.0.15:9002/application/o/authorize/`.
+
+## NPM 2.15 (cutover 2026-12-17) — operational notes
+
+Nginx Proxy Manager was upgraded to **v2.15.1** on 2026-12-17. Deltas that matter operationally:
+
+- **API is Bearer-token only** for programmatic access; the UI login still works with the NPM admin password (email `labadmin@robotics-lab.org`). Tokens are minted via `POST /api/tokens` (short JWT with identity+secret) then `GET /api/tokens?expiry=365d&scope=user` — there is no tokens section in the UI. The current 365-day token is in `~/gateway-stack/.env` (`NPM_API_TOKEN`) + `~/gateway-data/npm-api-token.txt`.
+- **Proxy-host edits are `GET`/`PUT` only — there is no `PATCH /api/nginx/proxy-hosts/{id}`.** Send the full host object.
+- **Plain-443 (SNI-less) connections are rejected by design:** NPM 2.15's default server has `ssl_reject_handshake on`, so `openssl s_client -connect ip:443` without SNI fails with TLS alert 112. Test a host with SNI: `curl --resolve host:443:192.168.0.15 https://host/`.
+- **The "hosts 12 & 19 vanished" incident (2026-12-17):** two proxy hosts' `advanced_config` had duplicated the shared `/data/nginx/custom/server_proxy.conf` timeout block → `nginx -t` emerg inside `gateway_proxy` → NPM discarded the regenerated site configs and the hosts looked "deleted" (they weren't — the DB was fine). **Never duplicate the shared custom-conf contents into a host's `advanced_config`; clear it via `PUT` with `advanced_config: ""` if it drifted.** `advanced_config` appends *after* the shared conf, so any overlap breaks the build.
+- ak-router quirk (same generation of incident): requests whose `Host` header equals a docker-network sibling service name (e.g. `authentik_server:9000`) 404 with an empty body before reaching Django — use the LAN IP / `localhost` forms for direct probes.
+
+## OpenHands SSO gate (auth, 2026-12-17)
+
+`https://openhands.robotics-lab.org` is fronted by an authentik OIDC proxy outpost (`core_openhands_outpost`, `:9301`, image `ghcr.io/goauthentik/proxy:2026.8.2`). Login: browser → 302 to `http://192.168.0.15:9002/application/o/authorize/` → authentik session → callback → outpost session cookie. Full auth-object details (provider pk 7, `issuer_mode: global`, instance UUID, tokens) are in [mcp-auth-model.md](mcp-auth-model.md#2026-12-17-p02--openhands-sso-gate-authentik-oidc-outpost).
+
+**If users hit `ERR_TOO_MANY_REDIRECTS` on the OpenHands host:**
+
+1. `docker logs core_openhands_outpost --since 10m | grep -i issuer` — the known failure mode is `InvalidIssuer` at `token.rs:22`.
+2. The 2026.8.2 outpost validates the token's `iss` (which authentik derives from the **Host header of the token-exchange POST**) against its expected issuer. That expected issuer comes from the delivered `oidc_configuration` **and** the server-side instance config `authentik_host` (defaults to `http://localhost:9002/` — the original cause of the redirect loop, fixed 2026-12-17 by PATCHing the instance config to `http://192.168.0.15:9002/`).
+3. Sanity-check the three authorities in lockstep: the outpost's `AUTHENTIK_HOST` env, the instance config `authentik_host` (`GET /api/v3/outposts/instances/<uuid>/` on `:9002` with `AUTHENTIK_API_TOKEN`), and the delivered `oidc_configuration.issuer` (request-dependent — `curl -H "Host: 192.168.0.15:9002" http://192.168.0.15:9002/api/v3/outposts/proxy/`).
+4. After any fix: `docker restart core_openhands_outpost`, clear browser cookies for the OpenHands host + `192.168.0.15:9002`, retest from a clean tab.
+5. If the login page itself never loads, the browser can't reach `AUTHENTIK_HOST` — it must be LAN/public-reachable, not a bridge-internal IP (`172.19.0.1` fails this).
