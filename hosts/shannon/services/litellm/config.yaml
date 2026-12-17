@@ -14,15 +14,23 @@
 #   oppy 5090   : 192.168.0.17:8000   (RTX 5090, 32 GiB, 256K NVFP4 path)
 #
 # ROUTING NOTES:
-#   * `qwen3.8`       -> both engines, round-robin (simple-shuffle). Good
-#                        default for standard-length requests.
-#   * `qwen3.8-long`  -> spark ONLY. Use for long-context / large max_tokens
-#                        requests; routes big requests to the GB10's larger
-#                        session budget (oppy now also holds 262K via NVFP4,
-#                        so treat this as a preference, not a hard ceiling).
-#   * Load-aware routing (tier 3) comes later: both nodes' :9005 metrics are
-#     already scraped into shannon's Prometheus; switch routing_strategy to
-#     latency-based-routing / least-busy once traffic is uneven enough to matter.
+#   * `qwen3.8`  -> oppy PREFERRED (fastest node); spark stays in the pool as
+#                   redundancy. During the qwen4 rollout window spark 404s
+#                   qwen3.8 (it serves qwen4 exclusively), so the lane
+#                   effectively rides oppy and failover absorbs the 404s.
+#                   This lane is retired at Phase-3 cutover (no node will
+#                   serve qwen3.8 anymore).
+#   * `qwen4`    -> spark ONLY during the rollout window; the oppy deployment
+#                   (NVFP4) is added here at Phase-3 cutover.
+#   * `qwen3.8-long` REMOVED 2026-12-17 — no separate long model is hosted:
+#     both engines serve 262K context, so the alias added no capability,
+#     only selector clutter. Big/long-context requests use the canonical
+#     family name like any other request.
+#   * Naming: clients use canonical family names (`qwen3.8`, `qwen4`);
+#     per-host quantization variants are tagged via `model_info` metadata
+#     (family / variant / node / release) — see docs/model-naming-scheme.md.
+#   * Load-aware routing is active (latency-based-routing, below): both
+#     nodes' :9005 metrics are scraped into shannon's Prometheus.
 #
 # Clients (all pointed at http://192.168.0.15:4000/v1 or llm.robotics-lab.org):
 #   OpenHands (gateway dev plane), OpenWebUI (spark), code-server agents
@@ -35,53 +43,51 @@ model_list:
   #     the redundancy / load-shift partner. With latency-based-routing
   #     (router_settings), each request goes to the currently lowest-latency
   #     node, so the faster oppy gets the heavy lifting and traffic shifts to
-  #     spark when oppy is loaded or down. Both nodes stay in the pool, so a
-  #     single-node outage degrades rather than kills inference.
+  #     spark when oppy is loaded or down. NOTE: during the qwen4 rollout
+  #     window spark serves qwen4 only, so its entry 404s and the lane
+  #     effectively rides oppy (allowed_fails=1 + 30 s cooldown absorbs it).
   - model_name: qwen3.8
     litellm_params:
       model: openai/qwen3.8
       api_base: http://192.168.0.17:8000/v1     # oppy (RTX 5090, NVFP4) — PREFERRED: fastest node
       api_key: vllm-local                        # vLLM does no key auth; non-empty satisfies the client
       timeout: 300
+    model_info:
+      family: qwen3.8
+      variant: nvfp4
+      node: oppy
+      release: v2026-10
   - model_name: qwen3.8
     litellm_params:
       model: openai/qwen3.8
       api_base: http://192.168.0.163:8000/v1    # spark-902f (GB10, fp8) — redundancy / load-shift
       api_key: vllm-local
       timeout: 300
-
-  # --- "qwen3.8-long": long-context / large-session requests -> spark primary
-  #     (GB10's ~121 GiB unified memory + 256K session budget is the best-suited
-  #     home for big requests). oppy is kept as a fallback deployment so a spark
-  #     outage degrades long-context instead of killing it (oppy holds 262K via
-  #     NVFP4 — a preference, not a hard ceiling).
-  - model_name: qwen3.8-long
-    litellm_params:
-      model: openai/qwen3.8
-      api_base: http://192.168.0.163:8000/v1    # spark-902f (GB10, 256K) — PREFERRED for long
-      api_key: vllm-local
-      timeout: 600
-  - model_name: qwen3.8-long
-    litellm_params:
-      model: openai/qwen3.8
-      api_base: http://192.168.0.17:8000/v1    # oppy (RTX 5090, 262K NVFP4) — fallback
-      api_key: vllm-local
-      timeout: 600
+    model_info:
+      family: qwen3.8
+      variant: fp8
+      node: spark-902f
+      release: legacy                          # spark now serves qwen4; entry re-arms if spark rolls back
 
   # --- "qwen4": rollout lane (opened 2026-12-16; re-opened 2026-12-17) —
   #     qwen4 (Qwen4-35B-A3B FP8) on spark-902f. During the rollout window
-  #     spark's engine serves qwen4 exclusively, so the qwen3.8/-long
-  #     deployments above that list spark will 404; the router's failover
-  #     (allowed_fails=1 + 30 s cooldown) absorbs that, so qwen3.8 effectively
-  #     rides oppy. Plan (operator 2026-12-17): 1) spark stable on qwen4,
-  #     2) then bring oppy to qwen4 (NVFP4 weights already staged), 3) cut
-  #     oppy over — at which point add the oppy qwen4 deployment here.
+  #     spark's engine serves qwen4 exclusively, so the qwen3.8 deployment
+  #     above that lists spark will 404; the router's failover (allowed_fails=1
+  #     + 30 s cooldown) absorbs that, so qwen3.8 effectively rides oppy.
+  #     Plan (operator 2026-12-17): 1) spark stable on qwen4, 2) then bring
+  #     oppy to qwen4 (NVFP4 weights already staged), 3) cut oppy over — at
+  #     which point add the oppy qwen4 deployment here (variant: nvfp4).
   - model_name: qwen4
     litellm_params:
       model: openai/qwen4
       api_base: http://192.168.0.163:8000/v1    # spark-902f (GB10, qwen4 FP8)
       api_key: vllm-local
       timeout: 600
+    model_info:
+      family: qwen4
+      variant: fp8
+      node: spark-902f
+      release: v2026-12
 
 litellm_settings:
   # Drop params the target doesn't accept instead of erroring (the two engines
