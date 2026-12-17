@@ -53,7 +53,7 @@ COMPOSE_NEW="$REPO/hosts/shannon/docker-compose.yml"
 COMPOSE_REGISTRY="$REPO/hosts/shannon/registry-compose.yml"
 MARKER="$STACK_DIR/.gitops-cutover-done"
 REGISTRY="192.168.0.15:5000"
-EXPECTED_SERVICES=19
+EXPECTED_SERVICES=18
 
 MODE="preflight"
 case "${1:-}" in
@@ -71,8 +71,10 @@ bad()  { printf '  FAIL %s\n' "$*" >&2; exit 1; }
 warn() { printf '  WARN %s\n' "$*"; }
 
 # image mirror table: "<old-ref> <new-ref>" — one per line. Old refs match the
-# pre-cutover compose (git HEAD~ of hosts/shannon/docker-compose.yml); the two
-# locally-built images (mcp, code-server) exist on shannon as bare tags.
+# pre-cutover compose (git HEAD~ of hosts/shannon/docker-compose.yml); the
+# locally-built image (mcp) exists on shannon as a bare tag.
+# NOTE (2026-12-17): code-server retired from shannon (disk recovery);
+# openhands + outpost STAY (openhands.robotics-lab.org still routes here).
 IMAGE_MAP="
 mariadb:10.11 $REGISTRY/lab/mariadb:10.11
 jc21/nginx-proxy-manager:2.15.1 $REGISTRY/lab/nginx-proxy-manager:2.15.1
@@ -88,7 +90,6 @@ ghcr.io/seriousm4x/upsnap:5 $REGISTRY/lab/upsnap:5
 ghcr.io/homebridge/homebridge:latest $REGISTRY/lab/homebridge:latest
 portainer/agent:2.21.5 $REGISTRY/lab/portainer-agent:2.21.5
 lab-mcp-server:latest $REGISTRY/lab/lab-mcp-server:v1
-lab-code-server:latest $REGISTRY/lab/lab-code-server:v1
 louislam/dockge:1 $REGISTRY/lab/dockge:1
 ghcr.io/berriai/litellm@sha256:67831417c1415ec704b62b1fd75fa5efecd9b3dcec0ad15450e8e5ce4a3333e6 $REGISTRY/lab/litellm:1.105.0
 ghcr.io/all-hands-ai/openhands:0.59.0 $REGISTRY/lab/openhands:0.59.0

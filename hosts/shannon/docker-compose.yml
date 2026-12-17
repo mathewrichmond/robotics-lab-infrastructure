@@ -423,37 +423,11 @@ services:
     env_file:
       - /var/lab/gitops/shannon.env
 
-  # --- DEV PLANE (code-server web IDE + Dockge) ---
-  # Self-hosted VS Code for iPad/iPhone (code.robotics-lab.org — NPM websocket upgrade ON).
-  # Single agent host: Cline/Roo Code/Continue run inside the IDE against the lab's local
-  # LLM endpoints; SSH keys + Colima docker socket are mounted so the in-IDE terminal/agent
-  # can reach every node. Ops notes: docs/gateway-manual.md "Dev Plane".
-  # Image = linuxserver/code-server + docker CLI (local build, see code-server.Dockerfile).
-  # D11/GitOps: GitOps cannot build — build on the host, tag + push to the lab
-  # registry (see hosts/shannon/setup.sh / code-server.Dockerfile header), then
-  # force a redeploy of shannon-stack.
-  code-server:
-    image: 192.168.0.15:5000/lab/lab-code-server:v1
-    container_name: dev_code_server
-    restart: unless-stopped
-    ports:
-      - "8443:8443"
-    environment:
-      PUID: ${PUID:-504}
-      PGID: ${PGID:-20}
-      TZ: America/Los_Angeles
-      DEFAULT_WORKSPACE: /config/workspace
-      # D3: PASSWORD (the web IDE login; derived alias of CODE_SERVER_PASSWORD)
-      # comes from the shared env file — NOT interpolated here.
-    env_file:
-      - /var/lab/gitops/shannon.env
-    volumes:
-      - /Users/labadmin/gateway-stack/services/code-server/config:/config                             # app state + pre-seeded agent extensions (persistent)
-      - /Users/labadmin/gateway-stack:/config/workspace/gateway-stack     # live stack tree — the agent's primary edit target
-      - /Users/labadmin/.ssh:/config/.ssh:ro                              # labadmin's SSH keys -> spark/fermi/oppy from the in-IDE terminal
-      - /var/run/docker.sock:/var/run/docker.sock                         # local Colima daemon control (docker contexts / ps / logs)
-    networks:
-      - lab_network
+  # --- DEV PLANE (Dockge) ---
+  # code-server (dev_code_server, code.robotics-lab.org) was RETIRED from
+  # shannon 2026-12-17 (113 GiB disk recovery; its config tree survives at
+  # /Users/labadmin/gateway-stack/services/code-server/config for a possible
+  # redeploy elsewhere). Ops notes: docs/gateway-manual.md "Dev Plane".
 
   # Dockge — mobile-friendly compose-stack manager for Safari (docker.robotics-lab.org).
   # Portainer stays at portainer.robotics-lab.org; Dockge is the touch-first stack editor.
