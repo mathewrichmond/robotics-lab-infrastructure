@@ -11,10 +11,12 @@ The lab deploys from `main` automatically: Portainer CE on shannon runs a **GitO
 Merged code deploys within ~1 minute with no SSH and no webhook plumbing.
 Design + cutover contract: [docs/gitops-central-ops-plan.md](../../docs/gitops-central-ops-plan.md).
 
-**Live state (2026-10-06):** all four workflows LIVE and healthy: `spark-stack`
-(endpoint 4), `fermi-stack` (endpoint 5), `oppy-stack` (endpoint 6) + canary
-`gitops-selftest` (local endpoint 3). Workflow ids: `gitops-selftest`=8,
-`spark-stack`=10, `oppy-stack`=11, `fermi-stack`=12 (ids change if Portainer
+**Live state (2026-12-17):** all five workflows LIVE: `spark-stack`
+(endpoint 4), `fermi-stack` (endpoint 5), `oppy-stack` (endpoint 6),
+`shannon-stack` (local endpoint 3, control plane split out to
+`shannon-controller` — see below) + canary `gitops-selftest` (endpoint 3).
+Workflow ids: `gitops-selftest`=8, `spark-stack`=10, `oppy-stack`=11,
+`fermi-stack`=12, `shannon-stack`=13 (ids change if Portainer
 data is wiped — re-list via `gitops_workflows()`). Fermi specifics: the edge
 agent runs on host networking (AGENT_PORT 29001) because Asustor's bridge NAT
 is broken; all 8 compose image refs are served by the gateway lab registry
@@ -55,7 +57,8 @@ loopback/bridge access works; GitOps is unaffected — the agent is outbound).
 - **Boot-unit consistency.** Each node's boot systemd unit force-recreates its stack from the local clone. Keep that clone's compose in step with git so the boot unit converges the SAME pinned project GitOps owns — a stale clone starting a different project name-conflicts the GitOps deploy after every reboot (oppy clone synced 2026-10-06; spark host file already equals git; fermi clone pending).
 - **The edge agent is never in a workload stack** (D4). It lives in `agent-compose.yml`, managed by Ansible (`roles/mgmt-stack`). If the agent is down, the endpoint shows disconnected and the workflow's `target` layer degrades.
 - **Canary:** workflow `gitops-selftest` → alpine container on shannon's local endpoint. It's the always-on end-to-end probe (git → portainer → deploy). If the real workflows are healthy but the canary is not, suspect Portainer itself.
-- **Gateway (shannon) stack cutover is staged, not yet live.** Shannon is macOS + Colima (labadmin, no root); its stack lives in `~/gateway-stack` as ansible-driven project `gateway-stack`. The GitOps restructure has landed in git (`hosts/shannon/docker-compose.yml` with `name: shannon-stack`, registry refs, pinned `gateway-stack_*` volumes, env_file secrets; standalone `hosts/shannon/registry-compose.yml`; `scripts/shannon-gitops-cutover.sh`; `scripts/gitops-setup.sh shannon`), but no `shannon-stack` workflow exists until the operator runs the cutover (runbook: plan doc §6.2). Until then shannon stays on the ansible/`manage.sh converge` path — don't expect a `shannon-stack` workflow.
+- **Gateway (shannon) IS a GitOps workflow since 2026-12-17** — `shannon-stack` (stack 22, local endpoint 3, workflow 13), 16 services from `hosts/shannon/docker-compose.yml`. The cutover ran via `scripts/shannon-gitops-cutover.sh` + `scripts/gitops-setup.sh shannon`; shannon is macOS + Colima (labadmin, no host root). **Control-plane split:** `portainer` + `portainer_edge_agent` do NOT live in the stack — they run as standalone project `shannon-controller` from `hosts/shannon/controller-compose.yml` (pinned `gateway-stack_portainer_*` volumes, host-side env_file at `~/gateway-stack/gitops`, external network `shannon-stack_lab_network`, started by `boot-bringup.sh` at boot). **Why (2026-12-17 incident):** with portainer inside the deployed stack, its in-process compose engine stopped + removed its own container mid-deploy ("Deployment interrupted by server restart"), taking most of the gateway down — reproduced 3x even after labels/image IDs were converged. Never add portainer back to the workload stack.
+- **Shannon deploy semantics:** the 60 s auto-update (ref advanced) is incremental — portainer-created containers stay `Running`. But a FORCED redeploy (`PUT /api/stacks/22/git/redeploy`) force-recreates the whole stack: ~30–60 s full gateway bounce and **Vault comes back sealed** — run `python3 ~/gateway-stack/auto_unseal.py` after any forced redeploy (boot-bringup unseals at boot).
 
 ## Creating / operating workflows (operator, on shannon)
 
