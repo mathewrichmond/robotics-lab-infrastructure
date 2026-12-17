@@ -25,9 +25,10 @@
   the engine's `--max-model-len auto` line is authoritative). Weights and
   image are already staged and byte-verified on oppy (runbook manifest).
 - **The bigger risk is host RAM, not VRAM:** the 20.48 GB N-gram table is
-  host-resident (19.1 GiB of oppy's 30 GiB). Stop `oppy_lmcache` during
-  the test window (frees its 4 GiB L1 pool + ~0.4 GiB CUDA context) —
-  it is inert while the KV connector is off, so nothing is lost.
+  host-resident (19.1 GiB of oppy's 30 GiB). The former `oppy_lmcache`
+  (4 GiB L1 pool + ~0.4 GiB CUDA context) was **decommissioned 2026-12-17**
+  with the shared-KV removal — that headroom is already free for the test
+  window, no stop step needed.
 - **KV compatibility: FP8-spark + NVFP4-oppy can NEVER share blocks.**
   Shared blocks are raw KV bytes reused across nodes; they are only
   correct if numerically identical, which requires **identical weights**.
@@ -37,6 +38,11 @@
   ⇔ both nodes run the same quantization ⇔ spark eventually adopts
   NVFP4 (**Path A**). If spark must stay FP8, there is no sharing and the
   answer is two variants + router routing (**Path B**).
+  **Operator decision 2026-12-17: sharing is decommissioned outright** —
+  the `lmcache` + `valkey` services are removed from both hosts' composes
+  (freeing ~12 GiB pinned host RAM + the servers' CUDA contexts) and the
+  engine-side safe-off latch (`VLLM_KV_TRANSFER_CONFIG` hard-empty) stays.
+  Step 5 below is only revisited if the operator reverses that decision.
 - **Tokenizers/embeddings: verified identical** between the FP8 and NVFP4
   repos (§5.1) — not a blocker on either path.
 - **The one unknown that decides Path A:** does the arm64/SM121 build of
@@ -74,12 +80,12 @@ modelopt quant groups (config.json): `group_0` = 4-bit float weights +
   290,768-token window (193 blocks × 1568, live-verified). qwen4 leaves
   ≈6 GB → expect a materially smaller window. `--max-model-len auto`
   prints the fitted value at boot — that line is the gate input.
-- Knobs if the fitted window is too small, in order: stop `oppy_lmcache`
-  (already planned); `max_num_seqs` 16→8 (hybrid models reserve state per
-  sequence — this was qwen3.8's original OOM trigger); disable MTP
-  spec-decode (fewer CUDA graphs); util 0.94→0.95/0.96 **only** with
-  lmcache stopped (the 2026-12-16 crash-loop was 0.96 + resident lmcache
-  context + GNOME).
+- Knobs if the fitted window is too small, in order: `max_num_seqs`
+  16→8 (hybrid models reserve state per sequence — this was qwen3.8's
+  original OOM trigger); disable MTP spec-decode (fewer CUDA graphs);
+  util 0.94→0.95/0.96 (the 2026-12-16 crash-loop was 0.96 + the resident
+  lmcache CUDA context + GNOME — lmcache was decommissioned 2026-12-17,
+  freeing ~0.5 GiB GPU + 4 GiB host RAM, but re-test before raising).
 - Worst case: NVFP4 doesn't fit at all → oppy cannot serve qwen4 in any
   format (FP8 is larger) → oppy stays on qwen3.8, the qwen4 lane stays
   spark-only, and KV sharing is moot. The test answers this.
@@ -87,10 +93,11 @@ modelopt quant groups (config.json): `group_0` = 4-bit float weights +
 **Host RAM** (30 GiB):
 
 - N-gram table 20.48 GB = **19.07 GiB resident** → ≈10.9 GiB left.
-- `oppy_lmcache` L1 = 4 GiB pinned (`LMCACHE_L1_GB` default) + GNOME +
-  system + docker → left running, ≈7 GiB remains for the vLLM host
-  process: **OOM risk is real**. Stopping the server during the window
-  frees 4 GiB RAM and ≈0.3–0.5 GiB VRAM (CUDA context). Restore after.
+- `oppy_lmcache` L1 = 4 GiB pinned + GNOME + system + docker — this was
+  the original OOM risk. **Resolved 2026-12-17:** the `oppy_lmcache`
+  service was decommissioned (shared-KV removal), freeing 4 GiB RAM and
+  ≈0.3–0.5 GiB VRAM (CUDA context); ≈11 GiB remains for the vLLM host
+  process + N-gram table.
 - Swap exists as a backstop but degrades latency if touched.
 
 ## 5. KV-cache compatibility verdict
@@ -153,7 +160,8 @@ one `qwen4` alias (oppy = fast path, spark = long-context/redundancy).
 
 0. ★ **This analysis lands** (docs-only). Operator decides whether to proceed.
 1. ★ **oppy Phase-2b test** — "test qwen4 on oppy first":
-   - Pre-window: `docker stop oppy_lmcache` (4 GiB L1 + CUDA context).
+   - Pre-window: none — the `oppy_lmcache` service was decommissioned
+     2026-12-17 (its 4 GiB L1 + CUDA context are already freed).
      Note: oppy is the qwen3.8-preferred node and spark 404s qwen3.8, so
      the router's qwen3.8 lane is down for the window — schedule it.
    - Commit: oppy compose → qwen4 line (image pin already pulled;
@@ -180,21 +188,24 @@ one `qwen4` alias (oppy = fast path, spark = long-context/redundancy).
    delta before the operator commits.
 4. **Phase-3 cutover** (both paths): router `qwen4` lane adds the oppy
    deployment (latency routing across the two variants or one variant).
-5. *(Path A only)* **Shared-KV enablement:** re-scope the readiness
-   plan's R1–R4 + E0–E4 for the qwen4 era (block 2176, BLNHC, chunk
-   2176, FLUSHALL). Stays OFF until then, forever.
+5. *(Path A only; **superseded 2026-12-17** — sharing decommissioned)*
+   **Shared-KV enablement:** the `lmcache`/`valkey` services are removed
+   from both composes. Re-enabling now requires the operator to reverse
+   that decision, restore the services from git history, and re-scope the
+   readiness plan's R1–R4 + E0–E4 for the qwen4 era (block 2176, BLNHC,
+   chunk 2176, FLUSHALL). Not planned.
 
 ## 7. Risk register
 
 | Risk | Likelihood | Mitigation |
 |---|---|---|
-| oppy VRAM OOM even with auto-fit | medium (≈5.5 GiB headroom after weights) | lmcache stopped; seqs 8; MTP off; util 0.95+ only with lmcache stopped |
-| oppy host-RAM OOM (19.1 GiB N-gram) | medium | L1 stopped; watch RSS; swap backstop |
+| oppy VRAM OOM even with auto-fit | medium (≈5.5 GiB headroom after weights) | seqs 8; MTP off; util 0.95+ (lmcache already removed — ~0.5 GiB freed 2026-12-17) |
+| oppy host-RAM OOM (19.1 GiB N-gram) | medium | lmcache removed (4 GiB freed); watch RSS; swap backstop |
 | very long cold start | high | 3600 s timeout in recipe; schedule a window |
 | qwen3.8 lane down during oppy window | certain (oppy preferred; spark 404s) | schedule/accept; no fallback exists today |
 | spark NVFP4 unsupported on arm64/SM121 | unknown | probe (step 2); Path B fallback |
 | spark quality regression FP8→NVFP4 | low–med | comparison battery; operator decides; Path B keeps FP8 |
-| shared-KV garbling repeat | gated off | R1–R4 + E0–E4; chunk 2176; FLUSHALL discipline |
+| shared-KV garbling repeat | eliminated | services decommissioned 2026-12-17; safe-off latch kept on both engines |
 
 ## 8. LiteLLM router error (related open item, 2026-12-17)
 

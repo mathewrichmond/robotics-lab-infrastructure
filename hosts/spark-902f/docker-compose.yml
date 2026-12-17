@@ -123,51 +123,30 @@ services:
       - VLLM_LINEAR_BACKEND=${VLLM_LINEAR_BACKEND:-triton}   # ⚠ default is triton here (NOT b12x): base image lacks the vllm[b12x] extra; cutlass crashes on sm_120. See .env comment.
       - VLLM_TOOL_PARSER=${VLLM_TOOL_PARSER:-qwen4}       # qwen4 tool-call parser (qwen3.8 used qwen3_xml; see .env comment)
       - VLLM_REASONING_PARSER=${VLLM_REASONING_PARSER:-qwen4}  # qwen4 reasoning parser — routes CoT into separate `reasoning` field
-      # --- Cross-node shared KV cache over the 100G DAC (2026-10-07) --------
-      # docs/scaling-inference-nodes.md "Shared KV cache". Both lab engines (this
-      # one + oppy) point their LMCacheMPConnector at the `lmcache` service below
-      # (published on the DAC IP .164), so prefix-KV blocks produced on either
-      # node are reusable on the other: a conversation routed from one node to
-      # the next no longer pays full prefill. kv_both = publish + fetch.
-      # MUST be LMCacheMPConnector (not the plain LMCacheConnectorV1): the MP
-      # connector declares HMA (hybrid-KV-cache-manager) support, which this
-      # model (Qwen3.8 GDN hybrid attention) requires — the V1 connector crashes
-      # engine startup with "Failed to promote local KV cache specs" (verified
-      # 2026-10-07). The connector is bundled in vLLM 0.29.0 and the lmcache
-      # package ships in this image, so no pip install happens at boot. The
-      # flag is wired into the serve line by vllm-entrypoint.sh (KV_ARGS).
-      # DISABLED 2026-10-07: cross-node shared KV cache garbled reasoning
-      # output (corrupted tokens that "snapped back" mid-stream) — operator
-      # leaving it off while the lab runs unattended. Hard-set to empty (no
-      # `:-` default) so an empty/absent .env value does NOT fall through to
-      # the LMCacheMPConnector JSON. vllm-entrypoint.sh only adds
-      # `--kv-transfer-config` when this is non-empty, so the engine now uses
-      # its local prefix cache only. The `lmcache` MP server + `spark_valkey`
-      # L2 store stay provisioned/running (idle, no clients); to RE-ENABLE on
-      # BOTH nodes, restore this JSON here AND on oppy (see its compose
-      # comment), then redeploy both:
-      #   {"kv_connector":"LMCacheMPConnector","kv_role":"kv_both","kv_connector_extra_config":{"lmcache.mp.server_urls":"tcp://192.168.0.164:5555","lmcache.mp.isolated_ipc":true}}
+      # --- Shared KV cache: DECOMMISSIONED 2026-12-17 -------------------------
+      # The cross-node shared prefix-KV cache (per-host LMCache MP servers +
+      # shared Valkey L2 over the 100G DAC; built AND disabled 2026-10-07) has
+      # been REMOVED from this host's compose by operator decision. Reason:
+      # the qwen4 rollout runs spark on FP8 while the only qwen4 format that
+      # fits oppy is NVFP4, and shared KV blocks are raw KV bytes that demand
+      # IDENTICAL weights on both nodes — FP8 vs NVFP4 can never interoperate
+      # (docs/qwen4-oppy-fit-and-kv-compat.md §3). Sharing is revisitable only
+      # if both nodes converge on one quantization (Path A there); the design
+      # record + re-enable procedure survive in docs/scaling-inference-nodes.md
+      # and docs/shared-kv-readiness-plan.md. Removing the `lmcache` +
+      # `valkey` services freed their 8 GiB pinned-L1 pool (spark_lmcache) and
+      # the L2 store (spark_valkey), plus the servers' CUDA contexts.
+      # Safe-off latch KEPT (hard-set empty, no `:-` default): vllm-entrypoint.sh
+      # only adds --kv-transfer-config when this is non-empty, so the engine
+      # uses its local prefix cache only.
       - 'VLLM_KV_TRANSFER_CONFIG='
-      # (kept for reference: the enabled default was
-      #   VLLM_KV_TRANSFER_CONFIG=${VLLM_KV_TRANSFER_CONFIG:-{"kv_connector":"LMCacheMPConnector","kv_role":"kv_both","kv_connector_extra_config":{"lmcache.mp.server_urls":"tcp://192.168.0.164:5555","lmcache.mp.isolated_ipc":true}}})
-      # ⚠ `lmcache.mp.isolated_ipc: true` (MUST match the server's
-      # `--isolated-ipc` flag): this service and the `lmcache` service run in
-      # SEPARATE containers with `ipc=private` (each its own 64MB /dev/shm).
-      # The default CudaIPCWrapper shares tensors via torch's `_share_cuda_`
-      # storage IPC, which needs a shared /dev/shm → the server fails to map
-      # the client's KV-cache handles (`CUDA error: mapping of buffer object
-      # failed` at register → 300s engine register timeout → EngineCore crash;
-      # verified 2026-10-07). isolated_ipc selects the driver-level
-      # RawCudaIPCWrapper (cudaIpcGetMemHandle/OpenMemHandle rendezvous in the
-      # nvidia kernel driver), which works across fully isolated containers.
-      # lmcache version the entrypoint upgrades to when the connector is enabled
-      # (image ships 0.5.4, which is not vLLM-0.29.0-compatible for this hybrid
-      # model; 0.5.5 is — matches oppy). The entrypoint pip-installs it
-      # --no-deps only when the running version differs, so this is a no-op when
-      # already at the target. See the entrypoint comment + the doc.
+      # Kept (inert): the lmcache version the entrypoint would upgrade to if
+      # the connector were ever re-enabled (no-op at the target version).
       - LMCACHE_VERSION=${LMCACHE_VERSION:-0.5.5}
-      # Pin fp8 KV dtype (matches oppy's production pin) so blocks shared across
-      # the two engines are byte-identical in the shared store.
+      # Pin fp8 KV dtype (production value on both hosts: halves per-token KV
+      # cost, negligible quality loss <150K context). Was also the cross-host
+      # shared-KV byte-identity requirement until that feature was
+      # decommissioned 2026-12-17; the pin itself stays for the memory reason.
       - VLLM_KV_CACHE_DTYPE=${VLLM_KV_CACHE_DTYPE:-fp8}
       # --- qwen4 engine env (runbook "qwen4 engine notes") ---
       # MTP speculative decoding: qwen4 ships mtp_num_hidden_layers=1 in the
@@ -197,122 +176,6 @@ services:
     networks:
       - lab_network
       - lab_network_10g
-
-  # =========================================================================
-  # LMCACHE SERVER — lab-wide shared prefix-KV cache (2026-10-07)
-  # -------------------------------------------------------------------------
-  # LMCache's multiprocess server: both vLLM engines (spark + oppy) run their
-  # LMCacheMPConnector as thin clients to this single server over the 100G DAC
-  # (published on the DAC IP .164:5555), so prefix-KV blocks produced on either
-  # node are reusable on the other (cross-node prefix caching; see docs/
-  # scaling-inference-nodes.md "Shared KV cache").
-  # - The ZMQ server CLI (`/usr/local/bin/lmcache server`) ships in the vllm
-  #   image (lmcache 0.5.4), so this service reuses it — no extra image to pull.
-  #   ⚠ It MUST be `lmcache server` (the ZMQ+HTTP multiprocess server), NOT the
-  #   legacy `/usr/local/bin/lmcache_server` plain-socket CLI: the
-  #   LMCacheMPConnector speaks ZMQ, so the plain-socket server's port accepts a
-  #   raw TCP connect but never completes the ZMQ handshake → the connector
-  #   times out after its 300s mq_timeout and the engine crash-loops (verified
-  #   2026-10-07). The image ENTRYPOINT is ["vllm","serve"], hence the explicit
-  #   entrypoint override (without it the CLI args get appended to `vllm serve`
-  #   and it crash-loops "unrecognized arguments").  # - SERVER VERSION MUST MATCH THE CLIENTS: a 0.5.5 client + 0.5.4 server is
-  #   incompatible on the register path — the 0.5.4 server's IPC wrapper cannot
-  #   map the KV-cache handles the 0.5.5 client sends ("CUDA error: mapping of
-  #   buffer object failed" in the server log), the engine's
-  #   register_kv_caches times out after 300s and EngineCore crashes (verified
-  #   2026-10-07). lmcache-server-entrypoint.sh therefore upgrades the server
-  #   to ${LMCACHE_VERSION:-0.5.5} (same --no-deps guard as vllm-entrypoint.sh)
-  #   before exec'ing the CLI.  # - runtime: nvidia is REQUIRED: the server's import chain infers the device
-  #   at startup and crashes CPU-only (verified 2026-10-07).
-  # - L1 store = pinned HOST RAM on spark (CudaPinMemoryBackend), LRU-evicted,
-  #   NO persistence. Size is ${LMCACHE_L1_GB} (default 8 GiB; keep well under
-  #   the GPU-mem ceiling — it's host RAM, not GPU). Cache LOSS on server
-  #   restart = cache misses only, never request failures (the connector
-  #   degrades to local prefix caching). Watch spark_lmcache RSS under heavy
-  #   sustained traffic; restart the container to reclaim.
-  # - CROSS-NODE L2 SHARING (2026-10-07): CUDA IPC (L1) is device-local, so a
-  #   single server cannot share GPU KV across spark/oppy ("Device UUID not
-  #   found" — verified). The supported pattern: each host runs its OWN local
-  #   MP server (zero-copy L1), and both servers attach the `valkey` service
-  #   below as a shared L2 store via `--l2-adapter` (resp adapter = LMCache's
-  #   native C++ RESP connector, no extra pip deps). Chunks copied over the
-  #   100G DAC as plain bytes (1568-token fp8 chunk ≈ 3.2 MiB ≈ 12 ms on the
-  #   link), so a prefix computed on one node is retrievable on the other.
-  #   Server-side L2 eviction is owned by Valkey (allkeys-lru, ${VALKEY_MAXMEMORY});
-  # - Chunk size MUST be a multiple of this model's vLLM attention block size.
-  #   vLLM pins the block size to 1568 tokens for qwen3.8/fp8 on this image
-  #   ("Setting attention block size to 1568 tokens ... to ensure attention
-  #   page size is >= mamba page size"); the MP connector asserts
-  #   `chunk_size % block_size == 0` and crash-loops the engine otherwise.
-  #   The server default is 256 (NOT a multiple of 1568) => set
-  #   ${LMCACHE_CHUNK_SIZE} explicitly. Bump it only to another multiple of the
-  #   observed block size if the model/image/dtype changes.
-  lmcache:
-    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.29.0-aarch64-cu129-ubuntu2404}   # ships the lmcache ZMQ server CLI; reuses the vllm image
-    container_name: spark_lmcache
-    # Same version-guarded upgrade as vllm-entrypoint.sh (server must match the
-    # clients' lmcache 0.5.5 — see the "SERVER VERSION MUST MATCH" note above).
-    # ABSOLUTE path under the host clone: Portainer deploys from a temp dir.
-    volumes:
-      - ${LAB_REPO_DIR:-/home/labadmin/robotics-lab-infrastructure}/hosts/spark-902f/lmcache-server-entrypoint.sh:/usr/local/bin/lmcache-server-entrypoint.sh:ro
-    entrypoint: ["bash", "/usr/local/bin/lmcache-server-entrypoint.sh"]
-    # `--isolated-ipc`: the containers are `ipc=private` (no shared /dev/shm),
-    # so the default CudaIPCWrapper (torch `_share_cuda_` storage IPC) cannot
-    # map the clients' KV-cache handles — verified `CUDA error: mapping of
-    # buffer object failed` at register (2026-10-07). This flag selects the
-    # driver-level RawCudaIPCWrapper, which rendezvous in the nvidia kernel
-    # driver and work across fully isolated containers. MUST match the
-    # clients' `lmcache.mp.isolated_ipc` connector config.
-    # `--l2-adapter`: shared cross-node L2 = the `valkey` service below (resp
-    # adapter, native C++ client — no pip deps; the valkey-glide-based
-    # "valkey" L2 type is NOT in the image). `.164` = this host's DAC IP, so
-    # this server reaches the store locally (no wire traffic) and oppy's
-    # server reaches it over the 100G DAC. Same JSON on both hosts' servers.
-    command: ["server", "--host", "0.0.0.0", "--port", "5555", "--chunk-size", "${LMCACHE_CHUNK_SIZE:-1568}", "--l1-size-gb", "${LMCACHE_L1_GB:-8}", "--eviction-policy", "LRU", "--disable-observability", "--isolated-ipc", "--l2-adapter", "${LMCACHE_L2_ADAPTER:-{\"type\":\"resp\",\"host\":\"192.168.0.164\",\"port\":6390}}"]
-    environment:
-      # Same knob as the vllm service — server and client must run one version.
-      - LMCACHE_VERSION=${LMCACHE_VERSION:-0.5.5}
-    runtime: nvidia          # import-time device inference needs a visible GPU (crashes CPU-only — verified)
-    ports:
-      - "192.168.0.164:${LMCACHE_MP_PORT:-5555}:5555"   # DAC IP so oppy's engine reaches it peer-to-peer on the 100G link, not the uplink
-    healthcheck:
-      # ZMQ port liveness: a listening socket accepts the raw TCP connect even
-      # though the protocol is ZMQ; if the ZMQ bind fails the process exits, so
-      # a connect failure = server down.
-      test: ["CMD", "python3", "-c", "import socket,sys; s=socket.create_connection(('127.0.0.1', 5555), 3); s.close()"]
-      interval: 30s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
-    restart: unless-stopped
-    networks:
-      - lab_network
-
-  # =========================================================================
-  # VALKEY — shared L2 KV-chunk store for the LMCache MP servers (2026-10-07)
-  # -------------------------------------------------------------------------
-  # The shared prefix-KV cache across spark + oppy. Each host's LMCache MP
-  # server (spark `lmcache` above, oppy `lmcache`) stores/retrieves chunks
-  # here as L2 via the `resp` adapter, so a prefix computed on one node is
-  # retrievable on the other — L1 (zero-copy GPU IPC) is device-local, L2 is
-  # plain bytes over the DAC. See docs/scaling-inference-nodes.md "Shared KV
-  # cache". Cache only: no persistence, LRU-evicted at ${VALKEY_MAXMEMORY}
-  # (16 GiB default); restart = total cache miss (misses, never failures).
-  valkey:
-    image: ${VALKEY_IMAGE:-valkey/valkey:8-alpine}   # pinned in the lab registry (aarch64 present on host, verified 2026-10-07)
-    container_name: spark_valkey
-    command: ["valkey-server", "--maxmemory", "${VALKEY_MAXMEMORY:-17179869184}", "--maxmemory-policy", "allkeys-lru", "--save", "", "--appendonly", "no"]
-    ports:
-      - "192.168.0.164:${VALKEY_PORT:-6390}:6379"   # DAC IP: oppy's LMCache server reaches it on the 100G link; spark's server reaches it locally via the host IP
-    healthcheck:
-      test: ["CMD", "valkey-cli", "-p", "6379", "ping"]
-      interval: 30s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-    restart: unless-stopped
-    networks:
-      - lab_network
 
   # ─── Ollama RETIRED 2026-09-20 ────────────────────────────────────────────
   # The former `ollama` service (spark_ollama, :11434) has been removed — vLLM is
