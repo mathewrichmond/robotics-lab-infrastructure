@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- ========================================================================
+     com.shannon.router-model-sync — System LaunchDaemon
+     Keeps the gateway LiteLLM router's model list in step with the vLLM
+     inference nodes: every 15 min runs litellm-model-sync.py --apply
+     (reads LITELLM_MASTER_KEY from ~/gateway-stack/.env via LITELLM_ENV_FILE;
+     the key never appears in this plist). Session-independent, so it runs
+     headless like the other system daemons in this dir.
+     Installs via scripts/model-update/router-sync.sh with INSTALL_SCHEDULE=1:
+       sudo cp to /Library/LaunchDaemons + launchctl bootstrap system
+     Uninstall: sudo launchctl bootout system/com.shannon.router-model-sync
+     ======================================================================= -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.shannon.router-model-sync</string>
+    <key>UserName</key>
+    <string>labadmin</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/usr/local/bin:/opt/homebrew/bin:/usr/sbin:/sbin:/usr/bin:/bin</string>
+        <key>HOME</key>
+        <string>/Users/labadmin</string>
+        <key>LITELLM_ENV_FILE</key>
+        <string>/Users/labadmin/gateway-stack/.env</string>
+    </dict>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>-c</string>
+        <string>/usr/bin/python3 /Users/labadmin/gateway-stack/scripts/model-update/litellm-model-sync.py --apply &gt;&gt; /Users/labadmin/gateway-stack/logs/router-model-sync.log 2&gt;&amp;1</string>
+    </array>
+    <key>StartInterval</key>
+    <integer>900</integer>
+    <key>StandardOutPath</key>
+    <string>/Users/labadmin/gateway-stack/logs/router-model-sync-daemon.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/labadmin/gateway-stack/logs/router-model-sync-daemon.log</string>
+</dict>
+</plist>

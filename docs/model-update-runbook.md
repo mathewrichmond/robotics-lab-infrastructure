@@ -198,8 +198,15 @@ OpenHands, Open WebUI — without a hand-edited `config.yaml` commit + redeploy:
   host on the control subnet.
 
 ```sh
-# on shannon (key lives in ~/gateway-stack/.env) — dry run:
+# on shannon (as labadmin): pull stack, reload router config, apply the sync,
+# print the resulting model list — and install the 15-min LaunchDaemon too:
+cd ~/gateway-stack && INSTALL_SCHEDULE=1 /home/labadmin/robotics-lab-infrastructure/scripts/model-update/router-sync.sh
+# without the schedule, just INSTALL_SCHEDULE unset; dry-run of the sync alone:
 LITELLM_MASTER_KEY="$(grep '^LITELLM_MASTER_KEY=' ~/gateway-stack/.env | cut -d= -f2)" \
-python3 /home/labadmin/robotics-lab-infrastructure/scripts/model-update/litellm-model-sync.py
-# add --apply to execute, or a launchd/cron job every 15 min for continuous sync
+python3 ~/gateway-stack/scripts/model-update/litellm-model-sync.py
 ```
+The LaunchDaemon (`hosts/shannon/launchd/com.shannon.router-model-sync.plist`)
+re-runs only the model-list sync every 15 min (never the container restart),
+session-independent like the other system daemons; logs in
+`~/gateway-stack/logs/router-model-sync.log`. It reads the master key from
+`~/gateway-stack/.env` via `LITELLM_ENV_FILE`, so no key lives in the plist.
