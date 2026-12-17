@@ -546,11 +546,19 @@ services:
       # config-rs based); the AK_OUTPOST_URL / AK_OUTPOST_TOKEN names from
       # 2024-era outposts no longer exist — the container exits without
       # AUTHENTIK_HOST + AUTHENTIK_TOKEN.
-      # The outpost container sits on the lab_network bridge, so "localhost"
-      # is its own loopback, not the colima VM: reach the published authentik
-      # port through the bridge gateway (172.19.0.1, same target as the
-      # provider's internal_host). Override via .env if colima's subnet moves.
-      AUTHENTIK_HOST: ${OUTPOST_AUTHENTIK_HOST:-http://172.19.0.1:${AUTHENTIK_PORT_HTTP:-9002}}
+      # The 2026 Rust outpost uses AUTHENTIK_HOST for BOTH its backend API
+      # calls AND the base of the browser-facing OAuth login redirect, so it
+      # must be reachable from two different places at once:
+      #   * the outpost container (lab_network bridge → colima NAT → VM), and
+      #   * the user's browser (LAN/public).
+      # The bridge gateway 172.19.0.1 satisfies the first but not the second
+      # (the browser lands on a colima-internal IP and the SSO login page
+      # never loads). The VM's own published port satisfies both: containers
+      # reach 192.168.0.15 through colima NAT, browsers over the LAN.
+      # For public-internet SSO later, set OUTPOST_AUTHENTIK_HOST in .env to
+      # the public authentik URL (https://authentik.robotics-lab.org) once
+      # public routing to the VM exists.
+      AUTHENTIK_HOST: ${OUTPOST_AUTHENTIK_HOST:-http://192.168.0.15:${AUTHENTIK_PORT_HTTP:-9002}}
       AUTHENTIK_TOKEN: ${AK_OUTPOST_TOKEN:?set in .env}
     networks:
       - lab_network
