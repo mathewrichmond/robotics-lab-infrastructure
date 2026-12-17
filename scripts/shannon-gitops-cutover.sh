@@ -53,7 +53,10 @@ COMPOSE_NEW="$REPO/hosts/shannon/docker-compose.yml"
 COMPOSE_REGISTRY="$REPO/hosts/shannon/registry-compose.yml"
 MARKER="$STACK_DIR/.gitops-cutover-done"
 REGISTRY="192.168.0.15:5000"
-EXPECTED_SERVICES=18
+# Services in shannon-stack (post control-plane split 2026-12-17 — portainer +
+# portainer_edge_agent moved to controller-compose.yml, project
+# "shannon-controller", outside GitOps):
+EXPECTED_SERVICES=16
 
 MODE="preflight"
 case "${1:-}" in
