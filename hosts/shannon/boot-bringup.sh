@@ -87,6 +87,18 @@ if [[ -f "$MARKER" ]]; then
     else
         log "WARN: repo clone not found at $REPO_DIR (or registry-compose.yml missing) — cannot start lab-registry at boot. GitOps deploys will fail to pull images until it is up. Fix: git clone/pull the repo there, or start the registry manually and re-run scripts/shannon-gitops-cutover.sh --mirror-only."
     fi
+    # Control plane (Portainer CE + edge agent, project shannon-controller —
+    # deliberately outside GitOps since 2026-12-17; see controller-compose.yml
+    # header). Containers carry restart: always so the daemon normally brings
+    # them back by itself; this only matters after VM/container loss. Needs the
+    # stack's network (external: shannon-stack_lab_network) to exist.
+    if [[ -f "$REPO_DIR/hosts/shannon/controller-compose.yml" ]]; then
+        $COMPOSE_CMD -f "$REPO_DIR/hosts/shannon/controller-compose.yml" -p shannon-controller up -d >>"$LOG_FILE" 2>&1 \
+            && log "shannon-controller (portainer + edge agent) is up." \
+            || log "WARN: shannon-controller bring-up failed — see $LOG_FILE. Is shannon-stack_lab_network present? (Portainer UI/API at :9000 will be down until fixed.)"
+    else
+        log "WARN: controller-compose.yml missing from clone — cannot start portainer/edge agent at boot."
+    fi
     cd "$STACK_DIR" || { log "ERROR: stack directory $STACK_DIR not found."; exit 1; }
 
     # Vault auto-unseal (same as the legacy path below)

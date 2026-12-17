@@ -157,7 +157,7 @@ tail /Users/labadmin/gateway-stack/logs/diskguard.log
 ## After any gateway recovery
 
 1. `df -h /System/Volumes/Data` — confirm headroom.
-2. `docker ps` — 18 containers up (18 = full stack).
+2. `docker ps` — 18 containers up (16 shannon-stack GitOps services + 2 shannon-controller: portainer, edge agent; since the 2026-12-17 control-plane split).
 3. Router: `curl :4000/v1/chat/completions` with `LITELLM_MASTER_KEY`, `model:qwen3.8`, `max_tokens:200`, `reasoning_effort:low` → expect `content:"…ROUTER-OK"`.
 4. OpenHands: `curl :3001/api/settings` → `llm_model=openai/qwen3.8`; if empty, re-POST the 3 LLM fields (env vars are the durable fallback).
 5. lab_mcp: if `gitops_*` tools 401, `docker compose up -d --force-recreate lab_mcp`.

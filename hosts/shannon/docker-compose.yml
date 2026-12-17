@@ -129,43 +129,17 @@ services:
     networks:
       - lab_network
 
-  # --- CENTRALIZED CLUSTER CONTROLLER ---
-  portainer:
-    image: 192.168.0.15:5000/lab/portainer-ce:2.45.1
-    container_name: portainer
-    restart: always
-    ports:
-      - "9000:9000"
-      - "9443:9443"
-      - "8000:8000"   # Edge agent tunnel — LAN-reachable for remote agents (Spark/Fermi)
-    # First-run admin bootstrap (only honored when /data is empty). The original
-    # admin password was lost; the data dir was wiped 2026-09-16 and re-initialized
-    # with these known credentials. Backup of old data: backups/portainer-data-backup-*.tar.gz
-    # D3: PORTAINER_ADMIN_USERNAME / PORTAINER_ADMIN_PASSWORD / LITELLM_MASTER_KEY
-    # come from the shared env file (alias keys generated from .env). The
-    # LITELLM_MASTER_KEY in the portainer process env also feeds compose
-    # interpolation for the spark-stack GitOps deploys (see hosts/spark-902f).
-    env_file:
-      - /var/lab/gitops/shannon.env
-    volumes:
-      # Docker socket — inside Colima's Linux VM, dockerd listens at /var/run/docker.sock.
-      # The previous ${DOCKER_HOST_SOCKET:-/run/docker.sock} resolved to /run/docker.sock which
-      # does NOT exist in the VM (Colima uses /var/run/), causing Portainer to silently fail
-      # container management operations. Use the correct path directly.
-      - /var/run/docker.sock:/var/run/docker.sock
-      - portainer_data:/data
-      # GitOps env-file mount (D3, 2026-10-06): Portainer executes compose
-      # projects for GitOps edge deploys IN THIS CONTAINER (docker CLI over
-      # the edge docker proxy), so per-host env_file host paths
-      # (/var/lab/gitops/<host>.env) resolve against THIS container's
-      # filesystem. The gateway-local copies live in
-      # /Users/labadmin/gateway-stack/gitops/ (Mac virtiofs) and are seeded
-      # by scripts/gitops-env-seed.sh alongside the per-host copies — both
-      # sides must stay identical. Read-only: the portainer server never
-      # writes env files.
-      - /Users/labadmin/gateway-stack/gitops:/var/lab/gitops:ro
-    networks:
-      - lab_network
+  # --- CENTRALIZED CLUSTER CONTROLLER — MOVED OUT OF THIS STACK --------------
+  # portainer + portainer_edge_agent now live in hosts/shannon/controller-
+  # compose.yml (project "shannon-controller"), started OUTSIDE GitOps. WHY:
+  # Portainer's GitOps deploy runs its own compose engine in-process; with the
+  # portainer service IN the deployed stack it decided its own (externally
+  # created) containers were stale and stopped + removed them before the
+  # replacement — killing its own deploy mid-flight ("Deployment interrupted
+  # by server restart") with most of the gateway down (2026-12-17, reproduced
+  # 3x even after labels/image IDs were converged). The deploy vehicle must
+  # not live in the stack it deploys (D4 principle; same pattern as
+  # registry-compose.yml). Do NOT add these services back here.
 
   # --- IMAGE REGISTRY (LAN) — MOVED OUT OF THIS STACK ------------------------
   # The registry:2 service (container lab_registry, port 5000, storage
@@ -352,32 +326,11 @@ services:
 
   # NOTE: The former AirConnect audio bridge was REMOVED 2026-08-31 — legacy-only AirPlay presentation is incompatible with iOS 18+/macOS Sequoia clients (upstream philippe44/AirConnect#532) and aircast is the Chromecast frontend only, useless for our all-Sonos setup. It previously ran natively via system LaunchDaemons because SSDP/mDNS cannot cross the Colima VM boundary in any mode; full decision record + historical diagnosis in hosts/shannon/SETUP.md.
 
-  portainer_edge_agent:
-    image: 192.168.0.15:5000/lab/portainer-agent:2.21.5   # mirrored from portainer/agent
-    container_name: portainer_edge_agent
-    restart: always
-    # NOTE (D4 tension, accepted for shannon): the deploy vehicle normally must
-    # NOT live in the stack it deploys. On the gateway this is unavoidable —
-    # there is no separate edge agent for the LOCAL endpoint — and safe because
-    # GitOps redeploys are incremental (compose up leaves unchanged services
-    # running; proven on spark/oppy). Caveat: an edit to THIS service's
-    # definition can interrupt the in-flight deploy that recreates it; recover
-    # with PUT /api/stacks/<id>/git/redeploy?endpointId=3.
-    environment:
-      EDGE: "1"
-      AGENT_CLUSTER_ADDR: "unix:///var/run/docker.sock"
-      # D3: EDGE_ID / EDGE_KEY (derived aliases of PORTAINER_EDGE_AGENT_ID /
-      # PORTAINER_EDGE_KEY) come from the shared env file — the agent
-      # self-registers with the local Portainer instance on Shannon.
-    env_file:
-      - /var/lab/gitops/shannon.env
-    volumes:
-      # Docker socket — same fix as Portainer above: use Colima's actual socket path.
-      - /var/run/docker.sock:/var/run/docker.sock
-      - /var/lib/docker/volumes:/var/lib/docker/volumes
-      - portainer_edge_data:/data
-    networks:
-      - lab_network
+  # --- CONTROL PLANE (portainer + edge agent) MOVED TO controller-compose.yml --
+  # See the comment at the top of the services section ("CENTRALIZED CLUSTER
+  # CONTROLLER — MOVED OUT OF THIS STACK") and hosts/shannon/controller-compose.yml.
+  # The former portainer_edge_agent service lived here; both are now project
+  # "shannon-controller", outside GitOps. Do NOT add them back to this stack.
 
   # --- MCP SERVICE PLANE (lab-mcp-server) ---
   # Canonical Model Context Protocol endpoint exposing the gateway services (Vault, Portainer CE,
@@ -615,15 +568,13 @@ volumes:
   # Named volumes managed by Docker internally — avoids Colima SSHFS permission issues.
   # Each volume pins its LIVE name (project "gateway-stack", the pre-GitOps
   # project directory name) so the rename to shannon-stack REUSES the existing
-  # data instead of creating empty volumes (Portainer endpoints/workflows/users,
-  # NPM DB, Prometheus TSDB, UPSNap state would all be lost). Verified live
-  # names e.g. gateway-stack_upsnap_keys (see the reseed command in the upsnap
-  # volume comment). NEVER remove these name: pins; scripts/shannon-gitops-
-  # cutover.sh verifies every pinned volume exists before the swap.
-  portainer_data:    # Portainer database (was bind-mounted to /var/gateway-data/portainer/data)
-    name: gateway-stack_portainer_data
-  portainer_edge_data:  # Portainer Edge Agent state (was bind-mounted to /var/gateway-data/portainer/edge-agent)
-    name: gateway-stack_portainer_edge_data
+  # data instead of creating empty volumes (NPM DB, Prometheus TSDB, UPSNap
+  # state would all be lost). Verified live names e.g. gateway-stack_upsnap_keys
+  # (see the reseed command in the upsnap volume comment). NEVER remove these
+  # name: pins; scripts/shannon-gitops-cutover.sh verifies every pinned volume
+  # exists before the swap. The portainer_data / portainer_edge_data pins moved
+  # to controller-compose.yml (control-plane split, 2026-12-17) — they stay
+  # pinned to the same live names there.
   npm_db_data:       # Nginx Proxy Manager MariaDB — local to Shannon, moved off Fermi NAS 2026-09-12 so gateway doesn't depend on storage node availability
     name: gateway-stack_npm_db_data
   prometheus_data:
