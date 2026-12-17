@@ -139,12 +139,16 @@ services:
       - VLLM_SERVED_NAMES=${VLLM_SERVED_NAMES:-${VLLM_SERVED_MODEL_NAME:-qwen4}}  # client-facing name: bare `qwen4` (probe battery + router alias use this)
       # These MUST be injected via `environment:` (compose only passes listed
       # vars into the container); the entrypoint reads them with fallbacks.
-      # EMPTY default = auto-fit (2026-12-17 qwen4 window): the entrypoint omits
-      # --max-model-len entirely and the engine fits the largest window to the
-      # KV headroom left after the 26.38 GB NVFP4 weights (expect materially
-      # smaller than qwen3.8's 262144; the `--max-model-len auto` log line is
-      # authoritative). qwen3.8 rollback restores 262144 via git revert.
-      - VLLM_MAX_MODEL_LEN=${VLLM_MAX_MODEL_LEN:-}
+      # 131072 = measured fit for the qwen4 NVFP4 checkpoint on 32 GiB
+      # (2026-12-17). OMITTING the flag does NOT auto-fit: the engine takes the
+      # checkpoint's 1048576 max position embeddings and hard-fails ("11.94
+      # GiB KV needed, 2.51 GiB available" — the NVFP4 trunk leaves ~2.5 GiB
+      # for KV after disk-offloaded PLE; the engine's own estimate of the max
+      # window is 176256). 128K uses ~1.5 GiB of that and keeps ~1 GiB of
+      # slack for graphs/fragmentation. 256K would need the util 0.96 + MTP-off
+      # knobs and still lands tight; revisit only with a fresh fit pass.
+      # qwen3.8 rollback restores 262144 via git revert.
+      - VLLM_MAX_MODEL_LEN=${VLLM_MAX_MODEL_LEN:-131072}
       # CRITICAL for the hybrid attn+SSM Qwen3.8 family: the linear-attention
       # (mamba) state buffer is ~0.05 GiB PER concurrent sequence. At the
       # default max_num_seqs=256 that reserves ~12 GiB and OOMs a 32 GB card at
