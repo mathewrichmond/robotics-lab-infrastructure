@@ -12,19 +12,25 @@
 > window (spark serves qwen4 exclusively; oppy serves qwen3.8 — different
 > models can never share the store).
 
-> **UPDATE 2026-12-17 (Phase-3 cutover decision — operator-approved).** The
-> cutover proceeds WITHOUT qwen4: both nodes stay on qwen3.8. Spark rolls
-> back from the qwen4 image to the qwen3.8 line (image, parsers, gpu-mem
-> 0.50, no MTP); oppy is untouched; the router's qwen4 test lane closes.
-> Rationale: shared KV requires both engines on the SAME image line (§0 H1,
-> invariance contract) — the qwen4 image's block_size 2176 (H2) is
-> incompatible with oppy's 1568, and oppy cannot leave its NVFP4 qwen3.8
-> line, so collapsing to the qwen3.8 line is the shared-KV-consistent
-> cutover. The qwen4 re-serve path (spark: FP8 via `VLLM_EXTRA_MODELS` or
-> image re-pin; oppy: NVFP4 weights already staged) plus R1–R4 stay valid,
-> sequenced AFTER this rollback. The 2176-vs-1568 facts below describe the
-> qwen4-era mismatch that motivated the decision; after rollback both nodes
-> are back on 1568-block qwen3.8.
+> **UPDATE 2026-12-17 (rollout plan confirmed by the operator).** The
+> rollout proceeds in order: 1) spark stable on qwen4 (FP8 — currently
+> live), 2) bring oppy up on qwen4 (NVFP4, weights + image already staged),
+> 3) cut oppy over to qwen4. (An earlier commit that day had rolled spark
+> back to qwen3.8 on a mis-scoped "shared-KV precondition" reading; that
+> was the wrong plan and has been reverted — both the spark compose and
+> the router's qwen4 lane are back on the qwen4 line.)
+>
+> What this means for THIS document: **shared KV stays OFF through the
+> whole rollout window**, during which the two nodes serve different
+> models — a hard rule regardless of the H1–H4 hypotheses. The moment
+> oppy is also on qwen4, both engines run the SAME image line (one
+> manifest-list digest, per-platform image), and the R1–R4 readiness
+> gates + E0–E4 staged enablement below become the path to safely turning
+> the shared cache on. The block-size facts below (qwen4 image 2176 vs
+> qwen3.8 1568, LMCache `--chunk-size 1568`) are exactly why step 2 of the
+> rollout must finish BEFORE any KV enablement — on the qwen4 line the
+> servers' `--chunk-size` must be re-derived from the qwen4 image's
+> resolved block size (H2) and validated by kv-preflight (R1).
 
 ---
 
