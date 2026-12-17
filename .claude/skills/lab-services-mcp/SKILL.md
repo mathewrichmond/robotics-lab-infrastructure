@@ -12,7 +12,7 @@ The robotics lab exposes **one canonical MCP server** for all gateway-plane serv
 - URL: `http://shannon.local:9100/mcp` (streamable-HTTP transport)
 - Two ways to authenticate; see [docs/mcp-auth-model.md](../../docs/mcp-auth-model.md) for full role matrix and setup steps:
   - **Static bearer token** (`Authorization: Bearer <token>`) — value(s) stored as `MCP_AUTH_TOKEN` in `/Users/labadmin/gateway-stack/.env`. Ask the operator which tier you need; never hardcode or print it. Tokens without an explicit role default to admin-tier for backward compatibility with pre-existing clients.
-  - **Real user/password login** → `POST http://shannon.local:9100/login {"username","password"}` (verified against authentik's LDAP outpost), returns a scoped session token valid for ~8h plus your granted roles. Use this if you have a normal lab account rather than a dedicated API token.
+  - **Real user/password login** → `POST http://shannon.local:9100/login {"username","password"}` (verified against authentik's LDAP outpost), returns a scoped session token valid for ~8h plus your granted roles. Use this if you have a normal lab account rather than a dedicated API token. ⚠️ The LDAP outpost gates every bind on **access to the `ldap-service` app**, which is bound to the MCP tier groups (`mcp-users`, `mcp-operators`, `lab-admins`, `mcp-admins`). A user with a valid password but membership in *none* of those groups gets a uniform 401 ("LDAP bind failed") — that's a group-access problem, not a bad password. Grant access by adding the user to a tier group in authentik; your resulting role tier still comes from that same membership. See the P1 section in [docs/mcp-auth-model.md](../../docs/mcp-auth-model.md).
 
 ### Client configuration examples
 
@@ -60,7 +60,7 @@ async with Client("http://shannon.local:9100/mcp", auth=session_token) as c:
 
 ## Roles quick reference
 
-- **mcp-user** — only `whoami`. Granted automatically as a base tier to everyone who can authenticate successfully.
+- **mcp-user** — only `whoami`. Granted as the base tier to everyone who can authenticate successfully (for LDAP login, that means membership in a tier group — see the gate note above).
 - **mcp-operator** — everything in the table above except Vault read/write secret tools. This is the intended default for day-to-day service inspection and (when writes are enabled) container/power actions.
 - **mcp-admin** — adds `vault_read_secret` / `vault_write_secret`. Treat this like root-equivalent access: use it sparingly, prefer operator-tier tokens wherever possible.
 

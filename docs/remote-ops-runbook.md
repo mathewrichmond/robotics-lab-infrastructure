@@ -53,6 +53,14 @@ Auth: the `lab-mcp` OpenHands service bearer token (admin tier; read-only — wr
 
 > **2026-12-17 incident (access unification P0):** the previous admin MCP token was **leaked publicly** — OpenHands' unauthenticated `GET /api/settings` echoed the MCP `api_key` (the token was mounted into every agent session and registered as an SHTTP server). The token was rotated on 2026-12-17 (old value now 401s), OpenHands re-pointed at a **dedicated service token** (separate from the break-glass admin token in `.env`), and all consumer files updated (`agent-tools/mcp-token`, `mcpconfig/config.toml`, `home/config.toml`, `state/settings.json`). Closing the leak vector (authentik OIDC login gate in front of OpenHands) was delivered and verified on 2026-12-17 — see [OpenHands SSO gate — troubleshooting](#openhands-sso-gateauth-2026-12-17).
 
+## lab_mcp `/login` returns 401 for a non-admin (LDAP app-access gate, 2026-12-17 P1)
+
+If a *valid* username/password still yields `{"error":"invalid_credentials","detail":"LDAP bind failed or server unavailable."}`, it is **not** a bad password — the goauthentik LDAP outpost gates every bind on **access to the `ldap-service` application** (LDAP result 50 `insufficientAccessRights` on the raw bind). The app's policy engine (`any`/OR mode) is bound to the MCP tier groups, so only members of `mcp-users` / `mcp-operators` / `lab-admins` / `mcp-admins` can bind.
+
+- **Fix for a specific user:** add them to a tier group in authentik (Directory → Groups). Because the LDAP provider runs in cached search mode, then `docker restart ldap_outpost` (the Go outpost holds the object cache; restarting `authentik_server` alone won't refresh it).
+- **To add a whole new tier group:** append its name to the matching `MCP_GROUP_*` env var **and** to the "MCP LDAP Access — Allow MCP Tier Groups" policy expression (both must agree), so login access and role resolution stay in sync.
+- Full detail + the exact policy/binding uuids: [docs/mcp-auth-model.md — P1 section](./mcp-auth-model.md).
+
 ## Pushing code to the nodes
 
 GitOps: merge to `main` in `robotics-lab-infrastructure` → Portainer source id=2 (60s poll) → per-host workflows (spark=10, oppy=11, fermi=12, selftest=8). **Secrets must travel via `env_file:`** — GitOps edge-deploy compose interpolation does *not* see `${LITELLM_MASTER_KEY}` from Portainer's env (verified). Per-host env files live at `/var/lab/gitops/<host>.env` on the node **and** byte-identical `~/gateway-stack/gitops/<host>.env` on the Mac.
