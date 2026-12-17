@@ -59,7 +59,8 @@ MCP_AUTH_TOKEN=<token1>[,<token2>=<role>,...]
 ```
 
 - An entry **without** an explicit role defaults to the highest tier (`mcp-admin`) — this is intentional backward-compatibility so existing clients keep working unchanged after auth was added.
-- An entry with an explicit role gets exactly that tier (and everything below it). Example currently in use on shannon: a second token explicitly set to `=mcp-operator` exists purely as a lower-privilege test credential; no LDAP account needed to exercise operator-tier behavior locally.
+- An entry with an explicit role gets exactly that tier (and everything below it).
+- **Live layout on shannon (2026-12-17):** `MCP_AUTH_TOKEN` currently carries three entries — a break-glass admin token (explicit `=mcp-admin`), a dedicated **OpenHands service token** (explicit `=mcp-admin`; this is the only token the agent plane holds, so a leak there never exposes break-glass), and a lower-privilege `=mcp-operator` test credential. On 2026-12-17 the previous admin token was **rotated after it leaked publicly** through OpenHands' unauthenticated `GET /api/settings` (which echoes the MCP `api_key`); OpenHands was re-pointed at its own dedicated token in the same step. The OpenHands login gate (authentik OIDC outpost) that closes the leak vector is a follow-up.
 - Unknown/typo'd role names fail closed to base tier only and log a warning at startup rather than guessing admin.
 
 ### Option B: Real user/password login via LDAP/authentik (recommended for humans)
