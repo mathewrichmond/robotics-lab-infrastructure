@@ -109,6 +109,20 @@ if [ -n "${VLLM_SPECULATIVE_CONFIG:-}" ]; then
     SPEC_ARGS+=(--speculative-config "${VLLM_SPECULATIVE_CONFIG}")
 fi
 
+# --- Free-form pass-through for model-specific flags (qwen4 era, 2026-12-17;
+# ported verbatim from spark-902f's entrypoint) ------------------------------
+# VLLM_EXTRA_ARGS = space-separated extra `vllm serve` flags, e.g. qwen4 on
+# the 5090: "--enable-prefix-caching --disable-flashinfer-autotune
+#  --attention-config.indexer_kv_dtype fp8" (see compose env + docs/
+# model-update-runbook.md "qwen4 engine notes"). Empty = disabled. Appended
+# after the fixed flags so host env can override when needed.
+EXTRA_ARGS=()
+if [ -n "${VLLM_EXTRA_ARGS:-}" ]; then
+    read -ra EXTRA_ARGS <<< "$VLLM_EXTRA_ARGS"
+fi
+EXTRA_ARGS_EXPANDED=()
+if [ ${#EXTRA_ARGS[@]} -gt 0 ]; then EXTRA_ARGS_EXPANDED=("${EXTRA_ARGS[@]}"); fi
+
 # Optional weight offload to host RAM (32 GiB discrete-VRAM hosts like oppy):
 # when weights + KV cache don't fit together, shed N GiB of weights to system
 # memory. Empty = disabled (spark's 121 GiB GB10 never needs it).
@@ -132,6 +146,19 @@ SEQS_ARGS=()
 if [ -n "${VLLM_MAX_NUM_SEQS:-}" ]; then
     SEQS_ARGS+=(--max-num-seqs "${VLLM_MAX_NUM_SEQS}")
 fi
+
+# --max-model-len ONLY when set (qwen4 auto-fit, 2026-12-17): an empty
+# VLLM_MAX_MODEL_LEN omits the flag entirely and the engine fits the largest
+# window to the KV headroom left after loading weights (the `--max-model-len
+# auto` log line at boot is authoritative). qwen4 on oppy ships it unset
+# (26.38 GB NVFP4 weights leave ≈5.5 GiB for KV); pinned values like qwen3.8's
+# 262144 still pass through unchanged.
+MAXLEN_ARGS=()
+if [ -n "${VLLM_MAX_MODEL_LEN:-}" ]; then
+    MAXLEN_ARGS+=(--max-model-len "${VLLM_MAX_MODEL_LEN}")
+fi
+MAXLEN_ARGS_EXPANDED=()
+if [ ${#MAXLEN_ARGS[@]} -gt 0 ]; then MAXLEN_ARGS_EXPANDED=("${MAXLEN_ARGS[@]}"); fi
 
 # Bash <4.4 + `set -u` treats `"${EMPTY_ARR[@]}"` as unbound — guard every
 # optional arg list (SERVED_ARGS can legitimately be empty).
@@ -172,8 +199,9 @@ exec vllm serve \
     "${SPEC_ARGS[@]}" \
     "${SEQS_ARGS[@]}" \
     "${CPU_OFFLOAD_ARGS[@]}" \
+    "${EXTRA_ARGS_EXPANDED[@]}" \
     "${KV_ARGS_EXPANDED[@]}" \
-    --max-model-len "${VLLM_MAX_MODEL_LEN:-32768}" \
+    "${MAXLEN_ARGS_EXPANDED[@]}" \
     --gpu-memory-utilization "${VLLM_GPU_MEMORY_UTILIZATION:-0.85}" \
     --kv-cache-dtype "${VLLM_KV_CACHE_DTYPE:-auto}" \
     --enable-auto-tool-choice \
