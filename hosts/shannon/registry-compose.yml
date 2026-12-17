@@ -1,0 +1,35 @@
+# =============================================================================
+# Shannon lab registry — STANDALONE (project "lab-registry"), NOT GitOps-owned.
+# -----------------------------------------------------------------------------
+# The gateway's private image registry (registry:2, 192.168.0.15:5000) was moved
+# out of hosts/shannon/docker-compose.yml (project shannon-stack) during the
+# 2026-12 GitOps cutover: GitOps auto-redeploy force-pulls every image ref of
+# the stack, so the registry cannot serve its own stack's first deploy
+# (bootstrap chicken-and-egg). It therefore lives here, started:
+#   * by scripts/shannon-gitops-cutover.sh during the swap, and
+#   * by ~/gateway-stack/boot-bringup.sh at every boot (GitOps-era branch).
+# The image ref stays `registry:2` (Docker Hub) deliberately: this project is
+# NEVER auto-redeployed by Portainer, so the D11 lab-registry rule (which
+# exists for force-pull robustness) does not apply — and the registry cannot
+# pull itself. `docker compose up` uses the locally present image.
+# Storage: Mac-side virtiofs bind — durable across Colima VM recreation
+# (named volumes live on the ephemeral VM root disk; see vault's note).
+# Verify the catalog: curl http://127.0.0.1:5000/v2/_catalog
+# =============================================================================
+name: lab-registry
+
+services:
+  registry:
+    image: registry:2
+    container_name: lab_registry
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    volumes:
+      - /Users/labadmin/gateway-data/registry:/var/lib/registry
+    networks:
+      - lab_registry_net
+
+networks:
+  lab_registry_net:
+    driver: bridge

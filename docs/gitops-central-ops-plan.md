@@ -452,6 +452,86 @@ or API), then on spark: `docker compose -p spark-902f up -d` from the clone
   stable, mlflow serving :5000 with verified S3 artifact path, three buckets
   created, zero-recreate no-op push on the whole 4-host pipeline.
 
+## 6.2 Shannon (gateway) cutover runbook
+
+Shannon is the odd host: macOS + Colima, no root for `labadmin`, stack lives in
+`~/gateway-stack` (ansible-driven, project name `gateway-stack` from the
+directory name). Goal: the same GitOps contract as the nodes — workflow
+`shannon-stack` tracks `hosts/shannon/docker-compose.yml` @ `main` and deploys
+to shannon's **local** endpoint. Everything runs as `labadmin`; the only
+privileged step is patching the Colima VM's `/etc/docker/daemon.json`, which
+`colima ssh -- sudo tee` does for us.
+
+Preconditions (all done in-repo before the operator runs anything):
+- `hosts/shannon/docker-compose.yml` restructured: top-level `name: shannon-stack`,
+  every image ref points at `192.168.0.15:5000/lab/*` (D11), all binds absolute,
+  secrets via `env_file: /var/lab/gitops/shannon.env` (D3), and all six named
+  volumes **pinned** to their live `gateway-stack_*` names so the project rename
+  reuses existing data (Portainer DB, edge-agent state, NPM MariaDB, Prometheus
+  TSDB, UPSNap state + break-glass key).
+- `hosts/shannon/registry-compose.yml`: the `registry:2` container moves to a
+  standalone `lab-registry` project — the registry can never live inside the
+  GitOps stack (it would have to pull its own image to serve the stack). Its
+  image stays a Docker Hub ref deliberately; it is never GitOps-deployed.
+- `scripts/shannon-gitops-cutover.sh` (preflight / --swap / --rollback) and
+  `scripts/gitops-setup.sh shannon` support.
+
+Operator steps (on shannon, Terminal.app, as labadmin):
+
+1. **Preflight (no downtime):** `bash scripts/shannon-gitops-cutover.sh`
+   - patches the Colima daemon with `insecure-registries: ["192.168.0.15:5000"]`
+     and restarts colima **only if** the registry isn't already trusted;
+   - seeds `~/gateway-stack/gitops/shannon.env` (copy of `.env` + derived
+     alias keys) and `shannon-outpost.env` (chmod 600). The portainer container
+     already bind-mounts this dir as `/var/lab/gitops:ro`, so one seed feeds
+     both the local bootstrap and every future GitOps deploy;
+   - verifies all six pinned `gateway-stack_*` volumes exist;
+   - parse-validates both compose files (temp copy with env_file paths rewritten
+     to the gateway dir — `/var/lab/gitops` does not exist on the Mac host);
+   - mirrors all 18 stack images into the lab registry (litellm by pinned
+     digest; `lab-mcp-server`/`lab-code-server` from their local build tags).
+2. **Swap (~2–5 min gateway downtime; prompts for `cutover`):**
+   `bash scripts/shannon-gitops-cutover.sh --swap`
+   - stops the legacy project **without** `-v` (named volumes carry the data);
+   - starts the standalone `lab-registry` project;
+   - bootstraps `shannon-stack` through a short-lived `docker:dind`
+     "migrator" container that mounts the gitops dir at `/var/lab/gitops` and
+     the repo, so env_file paths resolve **exactly** as Portainer will see them
+     — the first GitOps deploy is then a no-op (no portainer self-recreate
+     mid-deploy);
+   - waits for 19/19 containers, unseals Vault (`auto_unseal.py`), smoke-tests
+     portainer :9000 / litellm :4000 / vault :8200 / npm :81 / mcp :9100;
+   - writes `~/gateway-stack/.gitops-cutover-done` and installs the
+     GitOps-aware `boot-bringup.sh` (LaunchDaemon unchanged; at boot the script
+     now only starts `lab-registry` + unseals Vault — `shannon-stack` is owned
+     by Portainer + restart policies).
+3. **Arm the workflow:** `bash scripts/gitops-setup.sh shannon` (the swap
+   offers to run it). Creates endpoint-side workflow `shannon-stack` on the
+   local endpoint via the CE 2.45 git-backed-stack API; 60 s auto-update.
+4. **Verify:** `gitops_workflows(name="shannon-stack")` shows source/artifact/
+   target healthy; canary `gitops-selftest` still healthy; push a trivial
+   commit to `main` and watch it redeploy (zero-recreate no-op expected).
+
+Rollback: pause or delete the `shannon-stack` workflow in the Portainer UI
+**first** (else GitOps redeploys over it within ~60 s), then
+`bash scripts/shannon-gitops-cutover.sh --rollback` — tears down
+`shannon-stack`, stops `lab-registry`, removes the marker, and restarts the
+legacy project from `~/gateway-stack` (volumes were never touched). Bad merge
+after cutover: `git revert` on `main` as usual.
+
+Post-cutover retirements:
+- **Ansible gateway converge is retired for the compose file.** The gateway
+  role's "copy repo compose → `docker-compose up -d`" step must not run
+  anymore (it would fight the GitOps project). Other role tasks are unaffected.
+- **`hosts/shannon/deploy-mcp.sh`** detects the marker and switches to the
+  registry path: build → push `lab-mcp-server:v1` → force-recreate only
+  `lab_mcp` in `shannon-stack`. The legacy build/up path remains for
+  pre-cutover hosts.
+- Rebuilding any locally-built image (mcp, code-server): build on shannon,
+  tag + push to `192.168.0.15:5000/lab/*`, then either force-recreate the
+  service or let the next merge's deploy pick it up (D11 contract, same as
+  fermi/spark).
+
 ## 7. Risks & mitigations
 
 | Risk | Mitigation |

@@ -29,8 +29,13 @@
 # compose project stopped. Order matters — this script prints the checklist.
 #
 # Usage:
-#   ./scripts/gitops-setup.sh <node> [<node> ...]     # nodes: spark fermi oppy
+#   ./scripts/gitops-setup.sh <node> [<node> ...]     # nodes: spark fermi oppy shannon
 #   ./scripts/gitops-setup.sh --status                # list sources/workflows/endpoints
+#
+# shannon is special: its workflow targets Portainer's LOCAL endpoint (no edge
+# agent provisioning), and the host-side swap (env seed, image mirror, project
+# rename gateway-stack -> shannon-stack) is done by
+# scripts/shannon-gitops-cutover.sh BEFORE this script creates the workflow.
 #
 # Env overrides: PORTAINER_URL, PORTAINER_ADMIN_USER, PORTAINER_ADMIN_PASSWORD
 # (otherwise read from ~/gateway-stack/.env on the gateway).
@@ -72,6 +77,7 @@ node_endpoint() { # node -> Portainer edge endpoint name
         spark) echo "spark-edge-node-01" ;;
         fermi) echo "fermi-edge-node-01" ;;
         oppy)  echo "oppy-edge-node-01" ;;
+        shannon) echo "local" ;;   # Portainer's built-in local Docker endpoint (Colima socket)
         *) return 1 ;;
     esac
 }
@@ -80,6 +86,7 @@ node_path() { # node -> compose artifact path in the repo
         spark) echo "hosts/spark-902f/docker-compose.yml" ;;
         fermi) echo "hosts/fermi/docker-compose.yml" ;;
         oppy)  echo "hosts/oppy/docker-compose.yml" ;;
+        shannon) echo "hosts/shannon/docker-compose.yml" ;;
         *) return 1 ;;
     esac
 }
@@ -88,8 +95,12 @@ node_workflow() { # node -> GitOps workflow name
         spark) echo "spark-stack" ;;
         fermi) echo "fermi-stack" ;;
         oppy)  echo "oppy-stack" ;;
+        shannon) echo "shannon-stack" ;;
         *) return 1 ;;
     esac
+}
+node_is_local() { # node -> 0 when the node targets the local endpoint (no edge provisioning)
+    [[ "$1" == "shannon" ]]
 }
 
 # --- Tiny API helper (python, prints JSON or exits 1) --------------------------
@@ -156,7 +167,7 @@ for e in json.load(sys.stdin):
     exit 0
 fi
 
-[[ $# -ge 1 ]] || die "usage: $0 <node>... | --status   (nodes: spark fermi oppy)"
+[[ $# -ge 1 ]] || die "usage: $0 <node>... | --status   (nodes: spark fermi oppy shannon)"
 
 login
 
@@ -202,12 +213,15 @@ for NODE in "$@"; do
     PATH_IN_REPO=$(node_path "$NODE")
     log "=== node: $NODE (endpoint=$EP workflow=$WF) ==="
 
-    # Edge endpoint (delegates to the battle-tested provisioning script)
+    # Edge endpoint (delegates to the battle-tested provisioning script).
+    # Shannon targets Portainer's LOCAL endpoint — nothing to provision.
     EDGE_KEY=""
-    if [[ -x "$SCRIPT_DIR/portainer-edge-setup.sh" ]]; then
+    if node_is_local "$NODE"; then
+        :
+    elif [[ -x "$SCRIPT_DIR/portainer-edge-setup.sh" ]]; then
         EDGE_KEY=$("$SCRIPT_DIR/portainer-edge-setup.sh" "$EP" 2>/dev/null | awk -F'\t' -v n="$EP" '$1==n{print $2}')
+        [[ -n "$EDGE_KEY" ]] || { log "FAILED: could not provision/resolve edge endpoint '$EP'"; FAIL=1; continue; }
     fi
-    [[ -n "$EDGE_KEY" ]] || { log "FAILED: could not provision/resolve edge endpoint '$EP'"; FAIL=1; continue; }
 
     EP_ID=$(api GET "/api/endpoints?unrestricted=true" | python3 -c 'import sys,json
 eps = json.load(sys.stdin)
@@ -244,6 +258,8 @@ PY
         log "Created workflow $WF (verify via '$0 --status')."
     fi
 
+    FERMI_NOTES=""
+    SHANNON_NOTES=""
     case "$NODE" in
         fermi) FERMI_NOTES="   NOTE (fermi): docker is root-only on this host — every step below runs with sudo.
    NOTE (fermi): the canonical env file needs two ALIAS keys beyond the .env copy
@@ -255,7 +271,21 @@ PY
    on the host before the first GitOps deploy (GitOps cannot build): sudo docker
    compose -f <clone>/hosts/fermi/docker-compose.yml build."
         ;;
-        *) FERMI_NOTES=""
+        shannon) SHANNON_NOTES="   NOTE (shannon): this workflow targets the LOCAL endpoint (Id 3, Colima
+   docker socket) — there is NO edge agent step. The checklist above applies
+   from step 4 onward, with shannon specifics:
+     * env files live ONLY in the gateway copy (the portainer container mounts
+       ~/gateway-stack/gitops as /var/lab/gitops:ro):
+         /Users/labadmin/gateway-stack/gitops/shannon.env          (shared + derived aliases)
+         /Users/labadmin/gateway-stack/gitops/shannon-outpost.env  (outpost AUTHENTIK_TOKEN)
+       Both are (re)generated from ~/gateway-stack/.env by
+       scripts/shannon-gitops-cutover.sh — do not hand-edit.
+     * steps 1-3 (edge agent) and 6 (old project down) were done by
+       scripts/shannon-gitops-cutover.sh BEFORE this script ran; the standalone
+       lab-registry project (hosts/shannon/registry-compose.yml) must be up —
+       every image ref in the stack is pulled from 192.168.0.15:5000.
+     * rollback: pause/delete this workflow, then
+       scripts/shannon-gitops-cutover.sh --rollback (see plan doc §6.2)."
         ;;
     esac
     echo
@@ -282,6 +312,7 @@ PY
     echo "      (PUT /api/stacks/<id>/git/redeploy?endpointId=<EP_ID>) if a name"
     echo "      conflict or env-file gap blocks the auto cycle."
     echo "$FERMI_NOTES"
+    echo "$SHANNON_NOTES"
     echo "=============================================================================="
 done
 

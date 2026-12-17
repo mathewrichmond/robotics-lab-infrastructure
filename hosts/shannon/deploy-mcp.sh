@@ -3,12 +3,18 @@
 # Shannon Gateway — lab-mcp-server Deployment Helper
 # -----------------------------------------------------------------------------
 # One-command (re)deployment of the canonical MCP endpoint for gateway services:
-#   1. Syncs repo mcp/ sources to /Users/labadmin/mcp (compose build context)
-#   2. Copies hosts/shannon/docker-compose.yml into ~/gateway-stack/
-#      (only if the live copy lacks the lab_mcp service, or --force is given)
+#   1. Syncs repo mcp/ sources to /Users/labadmin/mcp (build context)
+#   GitOps path (~/gateway-stack/.gitops-cutover-done marker present):
+#   2a. Builds + pushes 192.168.0.15:5000/lab/lab-mcp-server:v1, then
+#       force-recreates only lab_mcp in the shannon-stack project (D11: the
+#       GitOps-managed stack pulls every image from the lab registry)
+#   Legacy path (no marker):
+#   2b. Copies hosts/shannon/docker-compose.yml into ~/gateway-stack/ (only if
+#       the live copy lacks the lab_mcp service), then builds + restarts via
+#       docker-compose
+#   Both paths:
 #   3. Ensures MCP_AUTH_TOKEN exists in ~/gateway-stack/.env (generates one)
-#   4. Builds + restarts the lab_mcp container via Colima Docker
-#   5. Smoke-tests http://shannon.local:9100/mcp (auth rejection + tool list)
+#   4. Smoke-tests http://shannon.local:9100/mcp (auth rejection + tool list)
 # Safe to re-run — idempotent. Never prints token values.
 # =============================================================================
 
@@ -48,41 +54,83 @@ ls "${HOME}/.colima/default/docker.sock" >/dev/null 2>&1 || log_warn "Colima soc
 
 export DOCKER_HOST="$COLIMA_SOCK"
 
-# --- 1. Sync build context ----------------------------------------------------
-log_info "Syncing mcp/ -> ${LIVE_MCP}"
-mkdir -p "$LIVE_MCP"
-cp "$MCP_SRC/mcp_server.py" "$MCP_SRC/pyproject.toml" "$MCP_SRC/Dockerfile" "$MCP_SRC/README.md" "$LIVE_MCP/"
-log_ok "Sources synced (4 files)."
-
-# --- 2. Compose file ----------------------------------------------------------
-if [[ ! -f "$GATEWAY_STACK/docker-compose.yml" ]]; then
-    die "~/gateway-stack/docker-compose.yml not found — is the gateway stack deployed on this host?"
-fi
-if grep -q 'container_name: lab_mcp' "$GATEWAY_STACK/docker-compose.yml"; then
-    log_info "Live compose already has lab_mcp; leaving live copy untouched."
-else
-    cp "$SCRIPT_DIR/docker-compose.yml" "$GATEWAY_STACK/docker-compose.yml"
-    log_warn "Live compose lacked lab_mcp — overwrote it with the repo copy. Review with: git diff $(cd "$REPO_ROOT" && git rev-parse --show-toplevel 2>/dev/null || echo .)/hosts/shannon/docker-compose.yml if you had local edits."
-fi
-
-# --- 3. .env token ------------------------------------------------------------
+# GitOps-era marker written by scripts/shannon-gitops-cutover.sh --swap: when
+# present, the shannon-stack project is Portainer-owned and lab_mcp's image must
+# come from the lab registry (D11) — build+push, then force-recreate just that
+# one service in the shannon-stack project. Legacy path (no marker) is unchanged.
+MARKER="$GATEWAY_STACK/.gitops-cutover-done"
+GITOPS_COMPOSE="$REPO_ROOT/hosts/shannon/docker-compose.yml"
+REGISTRY_IMG="192.168.0.15:5000/lab/lab-mcp-server:v1"
 ENV_FILE="$GATEWAY_STACK/.env"
-touch "$ENV_FILE"
-if grep -q '^MCP_AUTH_TOKEN=' "$ENV_FILE"; then
-    log_info "MCP_AUTH_TOKEN already present in $ENV_FILE — keeping existing value."
+
+ensure_mcp_token() {
+    touch "$ENV_FILE"
+    if grep -q '^MCP_AUTH_TOKEN=' "$ENV_FILE"; then
+        log_info "MCP_AUTH_TOKEN already present in $ENV_FILE — keeping existing value."
+    else
+        TOKEN="$(openssl rand -hex 32)"
+        { echo ""; echo "# --- lab-mcp-server (MCP endpoint http://shannon.local:9100/mcp) ---"; echo "MCP_AUTH_TOKEN=$TOKEN"; echo "MCP_ALLOW_WRITES=0"; } >> "$ENV_FILE"
+        log_ok "Generated new MCP_AUTH_TOKEN and appended to .env. Store it securely for clients; rotate by editing that line + restarting the container."
+    fi
+}
+
+sync_mcp_sources() {
+    log_info "Syncing mcp/ -> ${LIVE_MCP}"
+    mkdir -p "$LIVE_MCP"
+    cp "$MCP_SRC/mcp_server.py" "$MCP_SRC/pyproject.toml" "$MCP_SRC/Dockerfile" "$MCP_SRC/README.md" "$LIVE_MCP/"
+    log_ok "Sources synced (4 files)."
+}
+
+# --- 1..4. Deploy (GitOps-aware branch) ---------------------------------------
+if [[ -f "$MARKER" ]]; then
+    log_info "GitOps cutover marker present — registry-push deploy path."
+    sync_mcp_sources
+    ensure_mcp_token
+    [[ -f "$GITOPS_COMPOSE" ]] || die "repo compose missing at $GITOPS_COMPOSE — pull the repo."
+
+    log_info "Building image (context ${LIVE_MCP}) -> ${REGISTRY_IMG} ..."
+    docker build -q -t "$REGISTRY_IMG" "$LIVE_MCP" >/dev/null || die "docker build failed."
+    log_info "Pushing to lab registry ..."
+    docker push "$REGISTRY_IMG" >/dev/null || die "push to $REGISTRY failed — is lab-registry up? (docker ps lab_registry)"
+
+    log_info "Force-recreating lab_mcp in project shannon-stack ..."
+    docker compose version >/dev/null 2>&1 || die "docker compose v2 plugin required for the GitOps deploy path."
+    TMPD="$(mktemp -d)"
+    # /var/lab/gitops only exists inside the VM/portainer; rewrite to the gateway
+    # copy for this local recreate. Only lab_mcp is touched, so the rest of the
+    # project (and Portainer's tracked config) is unaffected.
+    sed "s|/var/lab/gitops/|$GATEWAY_STACK/gitops/|g" "$GITOPS_COMPOSE" > "$TMPD/docker-compose.yml"
+    (cd "$TMPD" && docker compose -f docker-compose.yml up -d --force-recreate --no-deps lab_mcp >/dev/null) \
+        || { rm -rf "$TMPD"; die "compose up lab_mcp failed."; }
+    rm -rf "$TMPD"
 else
-    TOKEN="$(openssl rand -hex 32)"
-    { echo ""; echo "# --- lab-mcp-server (MCP endpoint http://shannon.local:9100/mcp) ---"; echo "MCP_AUTH_TOKEN=$TOKEN"; echo "MCP_ALLOW_WRITES=0"; } >> "$ENV_FILE"
-    log_ok "Generated new MCP_AUTH_TOKEN and appended to .env. Store it securely for clients; rotate by editing that line + restarting the container."
+    # --- Legacy path (pre-cutover): compose copy + docker-compose build/up -----
+    # --- 1. Sync build context ----------------------------------------------------
+    sync_mcp_sources
+
+    # --- 2. Compose file ----------------------------------------------------------
+    if [[ ! -f "$GATEWAY_STACK/docker-compose.yml" ]]; then
+        die "~/gateway-stack/docker-compose.yml not found — is the gateway stack deployed on this host?"
+    fi
+    if grep -q 'container_name: lab_mcp' "$GATEWAY_STACK/docker-compose.yml"; then
+        log_info "Live compose already has lab_mcp; leaving live copy untouched."
+    else
+        cp "$SCRIPT_DIR/docker-compose.yml" "$GATEWAY_STACK/docker-compose.yml"
+        log_warn "Live compose lacked lab_mcp — overwrote it with the repo copy. Review with: git diff $(cd "$REPO_ROOT" && git rev-parse --show-toplevel 2>/dev/null || echo .)/hosts/shannon/docker-compose.yml if you had local edits."
+    fi
+
+    # --- 3. .env token -------------------------------------------------------------
+    ensure_mcp_token
+
+    # --- 4. Build & launch -----------------------------------------------------------
+    log_info "Building image (Colima VM, build context ${LIVE_MCP})..."
+    (cd "$GATEWAY_STACK" && docker-compose build lab_mcp >/dev/null) || die "docker-compose build failed — see output above."
+    log_ok "Image built: lab-mcp-server:latest"
+
+    log_info "Starting/restarting lab_mcp ..."
+    (cd "$GATEWAY_STACK" && docker-compose up -d lab_mcp >/dev/null) || die "docker-compose up failed."
 fi
 
-# --- 4. Build & launch --------------------------------------------------------
-log_info "Building image (Colima VM, build context ${LIVE_MCP})..."
-(cd "$GATEWAY_STACK" && docker-compose build lab_mcp >/dev/null) || die "docker-compose build failed — see output above."
-log_ok "Image built: lab-mcp-server:latest"
-
-log_info "Starting/restarting lab_mcp ..."
-(cd "$GATEWAY_STACK" && docker-compose up -d lab_mcp >/dev/null) || die "docker-compose up failed."
 sleep 3
 LOG="$(docker logs lab_mcp --tail 5 2>&1)"
 echo "$LOG" | grep -q 'Uvicorn running' || { echo "$LOG"; die "Container did not report a listening server."; }
