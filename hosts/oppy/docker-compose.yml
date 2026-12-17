@@ -78,7 +78,7 @@ services:
   #   595.91.07 satisfies the image's NVIDIA_REQUIRE_CUDA (cuda>=13.0). v0.30.0
   #   (also cuda 13.0.2) is available if you want to bump BOTH nodes together.
   vllm:
-    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.29.0}   # ⚠ x86_64: plain versioned tags ARE amd64 (the OPPOSITE of spark's GB10, where plain tags are amd64-only). Do not "upgrade" to an aarch64 tag here.
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:qwen4@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286}   # qwen4 pin (2026-12-17, Phase-2b test window): the `qwen4` tag's manifest-list digest — SAME pin spark uses; oppy amd64 resolves image `63a160daa7b2` 35 GB (pre-pulled 2026-12-16). ⚠ x86_64: plain versioned tags ARE amd64 (the OPPOSITE of spark's GB10, where plain tags are amd64-only). Do not "upgrade" to an aarch64 tag here.
     container_name: oppy_vllm
     ports:
       - "${VLLM_HOST_PORT:-8000}:8000"   # OpenAI-compatible HTTP API (matches client config verbatim)
@@ -129,14 +129,22 @@ services:
       # Local NVFP4 dir FIRST (verified 2026-10-05: the only root that can serve the
       # full 262144 context on 32 GiB), NFS FP8 dir second as fallback.
       - VLLM_WEIGHTS_PATH=${VLLM_WEIGHTS_PATH:-/models-local:/models/weights}
-      - VLLM_MODEL_NAME=${VLLM_MODEL_NAME:-qwen3.8}
+      # qwen4 Phase-2b test window (2026-12-17): EXPLICIT versioned path — the
+      # NVFP4 5090 checkpoint on local NVMe (/models-local/qwen4/nvfp4-v2026-12,
+      # 84 files / 46.9 GB, byte-exact). Auto "latest version" resolve is NOT
+      # used: the Fermi NFS root also carries qwen4/ dirs and the version pick
+      # must be unambiguous (spark pins its path the same way).
+      - VLLM_MODEL_NAME=${VLLM_MODEL_NAME:-qwen4/nvfp4-v2026-12}
       - VLLM_EXTRA_MODELS=${VLLM_EXTRA_MODELS:-}
-      - VLLM_SERVED_NAMES=${VLLM_SERVED_NAMES:-${VLLM_SERVED_MODEL_NAME:-qwen3.8}}
+      - VLLM_SERVED_NAMES=${VLLM_SERVED_NAMES:-${VLLM_SERVED_MODEL_NAME:-qwen4}}  # client-facing name: bare `qwen4` (probe battery + router alias use this)
       # These MUST be injected via `environment:` (compose only passes listed
       # vars into the container); the entrypoint reads them with fallbacks.
-      # 262144 = the verified NVFP4 production value (2026-10-05): full 256K window
-      # fits on the 5090 with this checkpoint set (see .env context-length note).
-      - VLLM_MAX_MODEL_LEN=${VLLM_MAX_MODEL_LEN:-262144}
+      # EMPTY default = auto-fit (2026-12-17 qwen4 window): the entrypoint omits
+      # --max-model-len entirely and the engine fits the largest window to the
+      # KV headroom left after the 26.38 GB NVFP4 weights (expect materially
+      # smaller than qwen3.8's 262144; the `--max-model-len auto` log line is
+      # authoritative). qwen3.8 rollback restores 262144 via git revert.
+      - VLLM_MAX_MODEL_LEN=${VLLM_MAX_MODEL_LEN:-}
       # CRITICAL for the hybrid attn+SSM Qwen3.8 family: the linear-attention
       # (mamba) state buffer is ~0.05 GiB PER concurrent sequence. At the
       # default max_num_seqs=256 that reserves ~12 GiB and OOMs a 32 GB card at
@@ -169,8 +177,25 @@ services:
       # crash-loop; switch to `auto` for max perf only after confirming the
       # amd64 build's CUTLASS FP8 path is clean on this GPU.
       - VLLM_LINEAR_BACKEND=${VLLM_LINEAR_BACKEND:-triton}
-      - VLLM_TOOL_PARSER=${VLLM_TOOL_PARSER:-qwen3_xml}
-      - VLLM_REASONING_PARSER=${VLLM_REASONING_PARSER:-qwen3}
+      - VLLM_TOOL_PARSER=${VLLM_TOOL_PARSER:-qwen4}       # qwen4 tool-call parser (qwen3.8 used qwen3_xml; rollback = git revert)
+      - VLLM_REASONING_PARSER=${VLLM_REASONING_PARSER:-qwen4}  # qwen4 reasoning parser — routes CoT into separate `reasoning` field
+      # --- qwen4 engine env (runbook "qwen4 engine notes"; Phase-2b window) ---
+      # MTP speculative decoding: qwen4 ships mtp_num_hidden_layers=1 in the
+      # checkpoint; 3 draft tokens, N-gram index shared across MTP iterations.
+      # Hard-set literal (like the KV-transfer line below): no `${:-}` default
+      # because the JSON braces would break compose interpolation.
+      - 'VLLM_SPECULATIVE_CONFIG={"method":"mtp","num_speculative_tokens":3,"index_share_for_mtp_iteration":true}'
+      # Rust frontend (qwen4 recipe) + generous first-boot ready timeout:
+      # N-gram table offload (~20.5 GB to host RAM) + CUDA-graph capture makes
+      # the first cold start take up to an hour (spark's first cold start did).
+      - VLLM_USE_RUST_FRONTEND=1
+      - VLLM_ENGINE_READY_TIMEOUT_S=3600
+      # Free-form pass-through of extra `vllm serve` flags wired into the
+      # entrypoint (EXTRA_ARGS block, ported from spark's entrypoint): qwen4
+      # indexer-KV fp8 + prefix caching + no flashinfer autotune. Default IS
+      # the qwen4 flag set; override via host env for other models (empty
+      # string disables).
+      - 'VLLM_EXTRA_ARGS=${VLLM_EXTRA_ARGS:---enable-prefix-caching --disable-flashinfer-autotune --attention-config.indexer_kv_dtype fp8}'
       # --- Shared KV cache: DECOMMISSIONED 2026-12-17 -------------------------
       # The cross-node shared prefix-KV cache (per-host LMCache MP servers +
       # shared Valkey L2 over the 100G DAC; built AND disabled 2026-10-07) has
@@ -198,7 +223,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 5
-      start_period: 120s   # first-time weight load from NFS + CUDA graph capture
+      start_period: 3600s  # qwen4: first cold start can take up to 1h (N-gram table host-RAM offload + CUDA-graph capture; VLLM_ENGINE_READY_TIMEOUT_S=3600). Same value spark carries.
     restart: unless-stopped
     networks:
       - lab_network
