@@ -109,7 +109,14 @@ compose_cli() {
 
 require_colima_docker() {
   command -v colima >/dev/null 2>&1 || bad "colima not on PATH — run on shannon."
-  colima status >/dev/null 2>&1 || bad "colima is not running — 'colima start' first."
+  # colima status can false-negative ("error retrieving current runtime:
+  # empty value", seen on colima 0.10.3 with a healthy running instance) —
+  # the running daemon is the real signal.
+  if ! colima status >/dev/null 2>&1; then
+    docker info >/dev/null 2>&1 \
+      || bad "colima is not running and docker is unreachable — 'colima start' first."
+    warn "colima status errors but the docker daemon is reachable — continuing."
+  fi
   docker info >/dev/null 2>&1 || bad "docker daemon not reachable (DOCKER_HOST/context wrong?)."
   ok "colima + docker reachable"
   docker compose version >/dev/null 2>&1 \
