@@ -817,6 +817,15 @@ async def portainer_container_action(container_id: str, action: str, endpoint_id
 # ------------------------------------------------------------------- authentik tools --
 
 
+# authentik's internal API moved between /if/v2 (<=2025.x) and /api/v3 (2026.x):
+# users -> core/users/, apps -> core/applications/, outposts -> outposts/instances/.
+# Resolve the live layout once (probe the new path; only fall back to the legacy
+# prefix when the route genuinely does not exist, i.e. 404/405 — not on 401/403).
+_AUTHENTIK_API: tuple[str, dict[str, str]] | None = None
+_AUTHENTIK_PATHS_NEW = {"users": "core/users/", "apps": "core/applications/", "outposts": "outposts/instances/"}
+_AUTHENTIK_PATHS_OLD = {"users": "users/", "apps": "apps/", "outposts": "outposts/"}
+
+
 async def _authentik_headers() -> dict[str, str]:
     h: dict[str, str] = {}
     if AUTHENTIK_API_TOKEN:
@@ -827,11 +836,24 @@ async def _authentik_headers() -> dict[str, str]:
     )
 
 
+async def _authentik_api() -> tuple[str, dict[str, str]]:
+    global _AUTHENTIK_API
+    if _AUTHENTIK_API:
+        return _AUTHENTIK_API
+    headers = await _authentik_headers()
+    code, _ = await request("GET", AUTHENTIK_BASE_URL, "api/v3/core/users/?limit=1", headers=headers)
+    if code in (404, 405):
+        _AUTHENTIK_API = ("if/v2", _AUTHENTIK_PATHS_OLD)
+    else:
+        _AUTHENTIK_API = ("api/v3", _AUTHENTIK_PATHS_NEW)
+    return _AUTHENTIK_API
+
+
 @mcp.tool
 async def authentik_users(limit: int = Field(default=50, ge=1, le=200)) -> list[dict[str, Any]]:
     """List directory users from authentik's internal API."""
-    headers = await _authentik_headers()
-    code, payload = await request("GET", AUTHENTIK_BASE_URL, f"if/v2/users/?limit={int(limit)}&ordering=username", headers=headers)
+    base, paths = await _authentik_api()
+    code, payload = await request("GET", AUTHENTIK_BASE_URL, f"{base}/{paths['users']}/?limit={int(limit)}", headers=await _authentik_headers())
     if code != 200 or not isinstance(payload, dict):
         raise RuntimeError(err(code, payload))
     return [
@@ -844,13 +866,14 @@ async def authentik_users(limit: int = Field(default=50, ge=1, le=200)) -> list[
 @mcp.tool
 async def authentik_apps() -> list[dict[str, Any]]:
     """List applications registered in authentik."""
-    headers = await _authentik_headers()
-    code, payload = await request("GET", AUTHENTIK_BASE_URL, "if/v2/apps/?limit=100&ordering=name", headers=headers)
+    base, paths = await _authentik_api()
+    code, payload = await request("GET", AUTHENTIK_BASE_URL, f"{base}/{paths['apps']}/?limit=100", headers=await _authentik_headers())
     if code != 200 or not isinstance(payload, dict):
         raise RuntimeError(err(code, payload))
     return [
         {"pk": a.get("pk"), "name": a.get("name"), "slug": a.get("slug"),
-         "protocol": (a.get("proto") or "").split(".")[-1], "enabled": a.get("is_active")}
+         "protocol": (a.get("proto") or "").split(".")[-1],
+         "enabled": a.get("enabled", a.get("is_active"))}
         for a in (payload.get("results") or [])
     ]
 
@@ -858,8 +881,8 @@ async def authentik_apps() -> list[dict[str, Any]]:
 @mcp.tool
 async def authentik_outposts() -> list[dict[str, Any]]:
     """List outposts (proxy/LDAP/... instances) with their type and status."""
-    headers = await _authentik_headers()
-    code, payload = await request("GET", AUTHENTIK_BASE_URL, "if/v2/outposts/?limit=50&ordering=name", headers=headers)
+    base, paths = await _authentik_api()
+    code, payload = await request("GET", AUTHENTIK_BASE_URL, f"{base}/{paths['outposts']}/?limit=50", headers=await _authentik_headers())
     if code != 200 or not isinstance(payload, dict):
         raise RuntimeError(err(code, payload))
     return [
