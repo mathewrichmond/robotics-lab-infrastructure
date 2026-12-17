@@ -342,10 +342,21 @@ mirror_images() {
       docker pull "$old" >/dev/null 2>&1 || { warn "pull failed: $old"; failures=1; continue; }
     fi
     docker tag "$old" "$new"
-    if docker push "$new" >/dev/null 2>&1; then
+    # retries: registry storage is a virtiofs bind on the Mac side; manifest
+    # commits occasionally fail transiently (blobs dedupe, so retries are cheap)
+    local attempt push_ok=0
+    for attempt in 1 2 3; do
+      if docker push "$new" >/dev/null 2>&1; then
+        push_ok=1
+        break
+      fi
+      warn "push attempt $attempt failed: $new — retrying"
+      sleep 3
+    done
+    if [[ "$push_ok" == "1" ]]; then
       ok "$old -> $new"
     else
-      warn "push failed: $new"
+      warn "push failed after 3 attempts: $new"
       failures=1
     fi
   done <<EOF
