@@ -196,6 +196,16 @@ services:
       # the qwen4 flag set; override via host env for other models (empty
       # string disables).
       - 'VLLM_EXTRA_ARGS=${VLLM_EXTRA_ARGS:---enable-prefix-caching --disable-flashinfer-autotune --attention-config.indexer_kv_dtype fp8}'
+      # qwen4 PLE (n-gram) table placement — hard-set literal (JSON braces
+      # would break ${:-} interpolation; the entrypoint appends it to the
+      # vllm argv as one space-free word). disk_offload keeps the single
+      # 20.5 GB table in the checkpoint files and reads rows on demand:
+      # oppy's cpu_offload default needs ONE 19.07 GiB pinned allocation,
+      # which cuMemHostAlloc refuses here (measured 2026-12-17: single-pin
+      # ceiling between 16 and 18 GiB; chunked pinning to 24 GiB is fine;
+      # spark's 128 GB GB10 pins the same table without issue). Side benefit:
+      # the table stops consuming ~19 GiB of resident host RAM.
+      - 'VLLM_ENGRAM_CONFIG={"disk_offload":true}'
       # --- Shared KV cache: DECOMMISSIONED 2026-12-17 -------------------------
       # The cross-node shared prefix-KV cache (per-host LMCache MP servers +
       # shared Valkey L2 over the 100G DAC; built AND disabled 2026-10-07) has
