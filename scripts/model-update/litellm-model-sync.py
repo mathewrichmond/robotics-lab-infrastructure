@@ -41,7 +41,11 @@ subnet); stdlib only, so it works on shannon's macOS without pip installs.
 
 Environment:
   LITELLM_BASE_URL        default http://192.168.0.15:4000
-  LITELLM_MASTER_KEY      required for anything touching the router
+  LITELLM_MASTER_KEY      required for anything touching the router; when
+                          unset, LITELLM_ENV_FILE (default ~/gateway-stack/.env
+                          on shannon) is parsed for it so the launchd job
+                          (hosts/shannon/launchd/com.shannon.router-model-sync.plist)
+                          needs no key in the plist
   ROUTER_SYNC_UPSTREAMS   "label=url,label=url" pairs. Default:
                           spark=http://192.168.0.163:8000,oppy=http://192.168.0.17:8000
 
@@ -133,6 +137,17 @@ def main():
     status = "--status" in sys.argv
     base = os.environ.get("LITELLM_BASE_URL", DEFAULT_BASE_URL).rstrip("/")
     key = os.environ.get("LITELLM_MASTER_KEY", "")
+    if not key:  # launchd path: read from the gateway stack's .env
+        envfile = os.environ.get("LITELLM_ENV_FILE",
+                                 os.path.expanduser("~/gateway-stack/.env"))
+        try:
+            with open(envfile) as fh:
+                for line in fh:
+                    if line.startswith("LITELLM_MASTER_KEY="):
+                        key = line.split("=", 1)[1].strip().strip("\"'")
+                        break
+        except OSError:
+            pass
     upstreams = parse_upstreams()
 
     print(f"== litellm-model-sync: base={base} apply={apply}")
@@ -147,7 +162,11 @@ def main():
         print("   (upstream discovery above is key-free; set the key to diff/sync the router)")
         return 0
 
-    deps = router_deployments(base, key)
+    try:
+        deps = router_deployments(base, key)
+    except Exception as e:
+        print(f"\nrouter: could not read /v1/model/info ({e}) — check LITELLM_BASE_URL and the key")
+        return 2
     managed = {}
     for d in deps:
         if d["marker"]:
