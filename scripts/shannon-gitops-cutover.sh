@@ -111,7 +111,9 @@ require_colima_docker() {
   ok "colima + docker reachable"
   docker compose version >/dev/null 2>&1 \
     && ok "docker compose v2 plugin available" \
-    || warn "docker compose v2 plugin missing — host-side operations fall back to v1 (project name pinning will NOT work); install the plugin before --swap"
+    || warn "docker compose v2 plugin missing — install before --swap:
+         brew install docker-compose
+         mkdir -p ~/.docker/cli-plugins && ln -sf \"\$(which docker-compose)\" ~/.docker/cli-plugins/docker-compose"
 }
 
 # ---------------------------------------------------------------- preflight 1: sanity
@@ -132,24 +134,33 @@ preflight_sanity() {
 preflight_daemon() {
   log "preflight 2/6: colima daemon insecure-registries ($REGISTRY)"
   local current
-  current="$(colima ssh -- cat /etc/docker/daemon.json 2>/dev/null || echo '{}')"
+  # NOTE: colima ssh quotes each argument, so multi-word commands with
+  # redirections must go through `sh -c '<script>'` (a bare quoted string
+  # gets executed as a single command NAME -> exit 127).
+  current="$(colima ssh -- sh -c 'cat /etc/docker/daemon.json 2>/dev/null')" || current=""
   if printf '%s' "$current" | grep -q "$REGISTRY"; then
     ok "daemon already trusts $REGISTRY"
     return
   fi
   warn "daemon does NOT trust $REGISTRY — patching daemon.json and restarting colima."
   warn "(all containers bounce; restart policies bring them back; GitOps may blip ~1 min)"
-  local patched
+  local patched b64
   patched="$(printf '%s' "$current" | python3 -c '
 import json,sys
-cfg=json.load(sys.stdin)
+raw = sys.stdin.read().strip() or "{}"
+cfg=json.loads(raw)
 reg=sys.argv[1]
 ir=cfg.get("insecure-registries",[])
 if reg not in ir: ir.append(reg)
 cfg["insecure-registries"]=ir
 print(json.dumps(cfg,indent=2))
 ' "$REGISTRY")" || bad "failed to merge daemon.json"
-  printf '%s\n' "$patched" | colima ssh -- "sudo tee /etc/docker/daemon.json >/dev/null"
+  # keep a backup inside the VM before overwriting
+  colima ssh -- sh -c 'sudo cp -a /etc/docker/daemon.json /etc/docker/daemon.json.bak-cutover 2>/dev/null || true'
+  # base64 through sh -c: avoids stdin/quoting pitfalls over colima ssh
+  b64="$(printf '%s\n' "$patched" | base64 | tr -d '\n')"
+  colima ssh -- sh -c "echo '$b64' | base64 -d | sudo tee /etc/docker/daemon.json >/dev/null" \
+    || bad "failed to write /etc/docker/daemon.json in the colima VM (sudo issue?)"
   colima restart
   local i
   for i in $(seq 1 60); do
@@ -157,6 +168,9 @@ print(json.dumps(cfg,indent=2))
     sleep 5
   done
   docker info >/dev/null 2>&1 || bad "docker did not come back after colima restart"
+  # confirm the daemon actually picked it up
+  colima ssh -- sh -c 'cat /etc/docker/daemon.json 2>/dev/null' | grep -q "$REGISTRY" \
+    || bad "daemon.json written but registry not present after restart — inspect manually"
   ok "colima restarted; daemon now trusts $REGISTRY"
 }
 
