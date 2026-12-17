@@ -500,9 +500,19 @@ Operator steps (on shannon, Terminal.app, as labadmin):
    - starts the standalone `lab-registry` project;
    - bootstraps `shannon-stack` through a short-lived `docker:dind`
      "migrator" container that mounts the gitops dir at `/var/lab/gitops` and
-     the repo, so env_file paths resolve **exactly** as Portainer will see them
-     — the first GitOps deploy is then a no-op (no portainer self-recreate
-     mid-deploy);
+     the repo, so env_file paths resolve **exactly** as Portainer will see them.
+     ~~the first GitOps deploy is then a no-op (no portainer self-recreate
+     mid-deploy)~~ **DISPROVEN 2026-12-17:** Portainer's in-process compose
+     engine does not adopt externally-created containers no matter how
+     converged the labels/image ids are — it stops + removes them (including
+     its own `portainer` container) and the deploy dies with the gateway
+     mostly down. Fix: the control plane (`portainer` +
+     `portainer_edge_agent`) moved out of the stack into the standalone
+     `shannon-controller` project (`hosts/shannon/controller-compose.yml`);
+     Portainer must never be part of the stack it deploys. After the split,
+     Portainer creates the 16 stack services itself; the 60 s auto-update is
+     then incremental, while a forced API redeploy force-recreates everything
+     (Vault returns sealed — run `auto_unseal.py` after one).
    - waits for 19/19 containers, unseals Vault (`auto_unseal.py`), smoke-tests
      portainer :9000 / litellm :4000 / vault :8200 / npm :81 / mcp :9100;
    - writes `~/gateway-stack/.gitops-cutover-done` and installs the
