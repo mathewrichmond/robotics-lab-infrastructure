@@ -125,10 +125,10 @@ All hosts green:
 | 1 | Download FP8 → Fermi NFS `qwen4/fp8-v2026-12` | ✅ done 2026-12-16 (spark egress, `hf download`; 54 files / 60.2 GB, 0 incomplete) |
 | 1 | Download NVFP4 → oppy NVMe `qwen4/nvfp4-v2026-12` | ✅ done 2026-12-16 (spark egress → Fermi NFS, relayed to oppy NVMe over 100 GbE DAC; 84 files / 46.9 GB, byte-exact) |
 | 1 | Pre-pull `vllm/vllm-openai:qwen4` (both nodes) | ✅ spark (arm64, image `b20a53a612d5`, 26.7 GB); ✅ oppy (amd64, image `63a160daa7b2`, 35 GB) — both nodes' `RepoDigests` match the current tag list digest `63a160da…` (tag re-pushed upstream 2026-12-16; see image notes) |
-| 2 | spark → qwen4 (FP8, `kv-cache-dtype fp8`, gate) | 🚧 in progress — spark is serving `qwen4` (fp8-v2026-12; probe battery 5/5 PASS 2026-12-16 from the gateway); operator gate pending |
-| 2 | oppy → qwen4 (NVFP4, `modelopt` loader, gate) | ⬜ not started |
-| 3 | Router + WebUI cutover (gate) | ⬜ not started |
-| 4 | Soak + close-out | ⬜ not started |
+| 2 | spark → qwen4 (FP8, `kv-cache-dtype fp8`, gate) | ✅ GATE PASSED 2026-12-17 — spark served `qwen4` (fp8-v2026-12): probe battery 5/5 (2026-12-16, from the gateway), MTP spec-decode ~52% acceptance, ~22 tok/s, zero errored requests; operator approved proceeding |
+| 2 | oppy → qwen4 (NVFP4, `modelopt` loader, gate) | ⏸ SKIPPED 2026-12-17 — operator cutover decision: oppy stays on qwen3.8 NVFP4 (shared-KV single-image-line precondition; `docs/shared-kv-readiness-plan.md` update). NVFP4 weights + image remain staged on oppy for a later attempt |
+| 3 | Router + WebUI cutover (gate) | 🚧 in progress 2026-12-17 — decision = rollback-to-qwen3.8 cutover: spark compose reverts to the qwen3.8 line (image/parsers/0.50/no-MTP), router qwen4 test lane closes, qwen3.8/-long resume both nodes. Gateway live router copy + WebUI default need the operator (see commit notes) |
+| 4 | Soak + close-out | ⬜ not started — soak begins once spark's rollback deploy is verified healthy on qwen3.8 |
 
 ### Weight manifest (fill in as downloads complete)
 

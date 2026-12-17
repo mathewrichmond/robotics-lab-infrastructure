@@ -68,19 +68,13 @@ model_list:
       api_key: vllm-local
       timeout: 600
 
-  # --- "qwen4": Phase-2 TEST lane (opened 2026-12-16) — qwen4 (Qwen4-35B-A3B
-  #     FP8) on spark-902f ONLY: during the test window spark's engine serves
-  #     qwen4 exclusively, so the qwen3.8/-long deployments above that list
-  #     spark will 404 until rollback/cutover; the router's failover
-  #     (allowed_fails=1 + 30 s cooldown) absorbs that, so qwen3.8 effectively
-  #     rides oppy for the test window. When spark passes the probe gate, add
-  #     the oppy deployment here (qwen4 NVFP4) at cutover.
-  - model_name: qwen4
-    litellm_params:
-      model: openai/qwen4
-      api_base: http://192.168.0.163:8000/v1    # spark-902f (GB10, qwen4 FP8 Phase-2 test)
-      api_key: vllm-local
-      timeout: 600
+  # --- "qwen4": Phase-2 TEST lane — CLOSED 2026-12-17. Spark PASSED the probe
+  #     gate (5/5, MTP spec-decode ~52% acceptance), but the cutover decision
+  #     (docs/shared-kv-readiness-plan.md §2, operator 2026-12-17) is to keep
+  #     both nodes on qwen3.8 (one image line = shared-KV precondition), so
+  #     this lane is removed: spark rolled back to the qwen3.8 line and no
+  #     node serves qwen4. The lane will return when qwen4 is re-served on
+  #     both nodes (weights remain: spark FP8 on NFS, oppy NVFP4 pre-verified).
 
 litellm_settings:
   # Drop params the target doesn't accept instead of erroring (the two engines

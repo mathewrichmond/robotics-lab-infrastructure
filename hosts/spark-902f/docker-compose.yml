@@ -86,7 +86,7 @@ services:
   # Verified via registry manifest inspection (os=linux arch=arm64, CUDA_VERSION=13.0.2)
   # before pinning — do not regress to an amd64 tag without re-verifying the same way.
   vllm:
-    image: ${VLLM_IMAGE:-vllm/vllm-openai:qwen4@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286}   # qwen4 Phase-2 TEST pin (2026-12-16): the CURRENT `qwen4` tag's manifest-list digest — each host resolves its own platform manifest from it (spark arm64 → image `b20a53a612d5` 26.7 GB pre-pulled; oppy amd64 → 35 GB pre-pulled). Pin by this digest, not the tag: upstream re-pushed the tag 2026-12-16 and the per-platform digests recorded that morning are gone. Rollback = revert this commit (qwen3.8 line: `v0.29.0-aarch64-cu129-ubuntu2404`; weights stay on NFS).
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.29.0-aarch64-cu129-ubuntu2404}   # qwen3.8 rollback (2026-12-17 Phase-3 decision): qwen4 Phase-2 gate PASSED but the cutover proceeds with oppy staying on the qwen3.8 NVFP4 line — spark rolls back to the pre-qwen4 image so BOTH nodes serve qwen3.8 on one image line (shared-KV precondition; docs/shared-kv-readiness-plan.md §2). qwen4 re-deploy = re-serve the FP8 weights via VLLM_EXTRA_MODELS on this line or re-pin the qwen4 image (`qwen4@sha256:63a160da…`, manifest-list digest; upstream re-pushed the 2026-12-16 tag).
     container_name: spark_vllm
     ports:
       - "${VLLM_HOST_PORT:-8000}:8000"   # OpenAI-compatible HTTP API (matches outline client config verbatim)
@@ -113,16 +113,16 @@ services:
       - TOKENIZERS_PARALLELISM=false            # avoid fork-safety warnings under multi-worker serving
       - VLLM_LOGGING_LEVEL=${VLLM_LOGGING_LEVEL:-INFO}
       - VLLM_WEIGHTS_PATH=${VLLM_WEIGHTS_PATH:-/models/weights}   # Fermi's /volume1/model-mgr export has a top-level weights/ dir inside it (see TRITON_NFS_PATH on Fermi side); without this, vllm-entrypoint.sh scans /models/<name>/ directly and never finds <name>/<version>/config.json one level deeper — root cause of the "no weight dir found" crash-loop even with weights present on disk.
-      - VLLM_MODEL_NAME=${VLLM_MODEL_NAME:-qwen4/fp8-v2026-12}   # qwen4 Phase-2 TEST (2026-12-16): EXPLICIT versioned path — the entrypoint's auto "latest version" resolve would pick the `nvfp4-v2026-12` Fermi staging dir (sorts after `fp8-`) visible on this NFS mount; GB10 needs the FP8 checkpoint. FP8 weights verified 54 files / 60.2 GB. Rollback = revert commit (back to qwen3.8).
-      - VLLM_EXTRA_MODELS=${VLLM_EXTRA_MODELS:-}   # e.g. "llava-qwen,phi4" — comma-separated logical names
-      - VLLM_SERVED_NAMES=${VLLM_SERVED_NAMES:-qwen4}  # client-facing name for the primary model; qwen4 Phase-2 TEST: keep it the bare `qwen4` (probe battery + router alias use this) even though VLLM_MODEL_NAME is the versioned path
+      - VLLM_MODEL_NAME=${VLLM_MODEL_NAME:-qwen3.8}   # qwen3.8 rollback (2026-12-17): auto-resolve picks the newest qwen3.8/<version> dir. qwen4 Phase-2 gate passed (probe 5/5, MTP spec-decode ~52% acceptance) but cutover keeps both nodes on qwen3.8 (shared-KV precondition) — the qwen4 FP8 weights stay on NFS at qwen4/fp8-v2026-12 (54 files / 60.2 GB) for a later re-serve via VLLM_EXTRA_MODELS.
+      - VLLM_EXTRA_MODELS=${VLLM_EXTRA_MODELS:-}   # e.g. "llava-qwen,phi4" — comma-separated logical names. qwen4 soak-window option: "qwen4/fp8-v2026-12" (explicit versioned path — auto-resolve would pick the nvfp4 Fermi staging dir) would serve qwen4 alongside qwen3.8 from ONE engine (shared KV pool), but the qwen4-era flags (parsers/spec-config) are model-scoped and this line runs the qwen3.8 flag set — validate on the node before relying on it.
+      - VLLM_SERVED_NAMES=${VLLM_SERVED_NAMES:-}  # empty = each model served under its own logical name (qwen3.8, or qwen3.8+qwen4 with EXTRA_MODELS). qwen4-only Phase-2 TEST used the bare `qwen4` here.
       # These two MUST be injected here too (not just in .env): compose only passes vars listed in `environment:` into the container at runtime; vllm-entrypoint.sh reads them from its own ENV with fallbacks of 262144 / 0.78. GB10 unified-memory ceiling: the startup free-memory hard check fails above utilization ≈ 0.727 when other residents hold memory ("Free memory ... less than desired GPU memory utilization" crash-loop). 0.60 after the 2026-09-28 lockups; 0.50 as of 2026-10-05 because the whole-box lockups RECUR at 0.60 (see .env VLLM_GPU_MEMORY_UTILIZATION comment + apply-mem-fixes.sh).
       - VLLM_MAX_MODEL_LEN=${VLLM_MAX_MODEL_LEN:-262144}   # 2026-10-01: 128k -> 256k = model's native max_position_embeddings (no rope scaling)
-      - VLLM_GPU_MEMORY_UTILIZATION=${VLLM_GPU_MEMORY_UTILIZATION:-0.75}   # qwen4 Phase-2 TEST: official qwen4 recipe value (runbook "qwen4 engine notes"). ⚠ whole-box lockups recurred at 0.60 with qwen3.8 (2026-10-05 → 0.50) — monitor the test closely and drop to 0.60/0.50 if lockups recur.
+      - VLLM_GPU_MEMORY_UTILIZATION=${VLLM_GPU_MEMORY_UTILIZATION:-0.50}   # qwen3.8 rollback (2026-12-17): back to the proven 0.50 — whole-box lockups recurred at 0.60 with qwen3.8 (2026-10-05). The qwen4 recipe value 0.75 passed the Phase-2 gate but is NOT carried over to the qwen3.8 line.
       # GB10/sm_120 WORKAROUND (v0.29.0-cu129 line): the CUTLASS W8A8-FP8 block-scaled GEMM crashes in profile_run ("cutlass_gemm_caller ... Error Internal") on this model arch — NOT a torch.compile issue (--enforce-eager still routes through CutlassFp8BlockScaledMMKernel and crashed identically). Real fix = --linear-backend b12x (NVIDIA native cuBLASLt SM12x kernels), wired via VLLM_LINEAR_BACKEND below; vllm-entrypoint.sh defaults to it too. Set to auto only after re-testing parity on a fixed image line. MUST be injected here, not just .env: compose only passes vars listed under `environment:` into the container at runtime.
       - VLLM_LINEAR_BACKEND=${VLLM_LINEAR_BACKEND:-triton}   # ⚠ default is triton here (NOT b12x): base image lacks the vllm[b12x] extra; cutlass crashes on sm_120. See .env comment.
-      - VLLM_TOOL_PARSER=${VLLM_TOOL_PARSER:-qwen4}       # qwen4 Phase-2 TEST (2026-12-16): qwen4 tool-call parser (qwen3.8 used qwen3_xml; see .env comment)
-      - VLLM_REASONING_PARSER=${VLLM_REASONING_PARSER:-qwen4}  # qwen4 reasoning parser — routes CoT into separate `reasoning` field
+      - VLLM_TOOL_PARSER=${VLLM_TOOL_PARSER:-qwen3_xml}       # qwen3.8 rollback (2026-12-17): qwen3_xml tool parser (qwen4 Phase-2 TEST used `qwen4`; see .env comment)
+      - VLLM_REASONING_PARSER=${VLLM_REASONING_PARSER:-qwen3}  # qwen3 reasoning parser — routes CoT into separate `reasoning` field (qwen4 TEST used `qwen4`)
       # --- Cross-node shared KV cache over the 100G DAC (2026-10-07) --------
       # docs/scaling-inference-nodes.md "Shared KV cache". Both lab engines (this
       # one + oppy) point their LMCacheMPConnector at the `lmcache` service below
@@ -169,22 +169,16 @@ services:
       # Pin fp8 KV dtype (matches oppy's production pin) so blocks shared across
       # the two engines are byte-identical in the shared store.
       - VLLM_KV_CACHE_DTYPE=${VLLM_KV_CACHE_DTYPE:-fp8}
-      # --- qwen4 Phase-2 TEST additions (2026-12-16; runbook "qwen4 engine notes") ---
-      # MTP speculative decoding: qwen4 ships mtp_num_hidden_layers=1 in the
-      # checkpoint; 3 draft tokens, N-gram index shared across MTP iterations.
-      # Hard-set literal (like the KV-transfer line above): no `${:-}` default
-      # because the JSON braces would break compose interpolation.
-      - 'VLLM_SPECULATIVE_CONFIG={"method":"mtp","num_speculative_tokens":3,"index_share_for_mtp_iteration":true}'
-      # Rust frontend (qwen4 recipe) + generous first-boot ready timeout:
-      # N-gram table offload to host RAM + CUDA-graph capture makes the first
-      # cold start take up to an hour (VLLM_ENGINE_READY_TIMEOUT_S).
-      - VLLM_USE_RUST_FRONTEND=1
-      - VLLM_ENGINE_READY_TIMEOUT_S=3600
-      # Free-form pass-through of extra `vllm serve` flags wired into the
-      # entrypoint (EXTRA_ARGS block): qwen4 indexer-KV fp8 + prefix caching
-      # + no flashinfer autotune. Default IS the qwen4 flag set; override via
-      # host env for other models (empty string disables).
-      - 'VLLM_EXTRA_ARGS=${VLLM_EXTRA_ARGS:---enable-prefix-caching --disable-flashinfer-autotune --attention-config.indexer_kv_dtype fp8}'
+      # --- qwen4 Phase-2 TEST additions: REMOVED at the 2026-12-17 rollback ---
+      # The qwen4-era env (MTP speculative-config, VLLM_USE_RUST_FRONTEND=1,
+      # VLLM_ENGINE_READY_TIMEOUT_S=3600, qwen4 VLLM_EXTRA_ARGS flag set) was
+      # model-scoped to qwen4 and is NOT carried onto the qwen3.8 line. If
+      # qwen4 is re-served later (VLLM_EXTRA_MODELS=qwen4/fp8-v2026-12 or a
+      # qwen4 image re-pin), restore them from commit 9b8a605 and validate —
+      # the parsers/spec-config are per-model and this line runs qwen3.8's.
+      # VLLM_EXTRA_ARGS stays wired (empty default): the entrypoint's
+      # pass-through is generic and useful for any future model flags.
+      - 'VLLM_EXTRA_ARGS=${VLLM_EXTRA_ARGS:-}'
     entrypoint: ["bash", "/usr/local/bin/vllm-entrypoint.sh"]   # MUST override image ENTRYPOINT (["vllm","serve"]) — otherwise Docker appends this as args to `vllm serve`, producing "unrecognized arguments" and a crash-loop. See Known Caveats / bring-up notes if you ever change how models are resolved.
     healthcheck:
       # ⚠ image ships only `python3` (no bare `python`) — the original CMD used python and could NEVER pass. Fixed 2026-09-20.
@@ -192,7 +186,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 5
-      start_period: 3600s  # 2026-12-16 (qwen4 Phase-2): first cold start can take up to 1h (N-gram table offload + CUDA-graph capture; VLLM_ENGINE_READY_TIMEOUT_S=3600). Drop back to ~900s after the first successful boot is observed.
+      start_period: 900s  # 2026-10-06: measured full cold start ~9min (NFS weights ~2.5min + torch.compile + 51 CUDA graphs); 90s caused false "unhealthy" flaps after every host reboot. (qwen4's 3600s was for its N-gram offload boot; removed with the 2026-12-17 rollback.)
     restart: unless-stopped
     networks:
       - lab_network
