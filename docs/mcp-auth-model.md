@@ -80,7 +80,9 @@ Role assignment comes from **group membership**, not per-user config:
 | `mcp-operators` (`MCP_GROUP_OPERATOR`) | mcp-operator (+ user) |
 | `lab-admins`, `mcp-admins` (`MCP_GROUP_ADMIN`) | mcp-admin (+ operator + user) |
 
-**Current real state of the directory (verified 2026-09-18):** only one MCP-relevant group exists in goauthentik — **`cn=lab-admins,ou=groups,dc=lab,dc.local`**, whose members are `matr` and `labadmin`. The `.env` on shannon sets `MCP_GROUP_ADMIN=lab-admins,mcp-admins`, so those users log in with full admin tier (`mcp-user + mcp-operator + mcp-admin`). There is **no dedicated operator-tier LDAP group yet**; an operator-tier credential currently exists only as a static token entry (`...=mcp-operator`) in `MCP_AUTH_TOKEN`. If you want an intermediate role for someone who should not read Vault secrets, create a group (e.g., `lab-operators`) in authentik's UI (Directory → Groups), add the user to it, then append that name to `MCP_GROUP_OPERATOR` in `~/gateway-stack/.env` — no code change or rebuild needed.
+**Current real state of the directory (updated 2026-12-17, P1):** the MCP-relevant groups that exist in goauthentik are **`lab-admins`** (members `labadmin`, `matr`, `akadmin`), **`mcp-operators`** (member `mcp-tier-test2`), and the base/placeholder **`mcp-users`** (empty; reserved for base-tier users who need no elevated tools). `mcp-admins` is configured in `.env` (`MCP_GROUP_ADMIN=lab-admins,mcp-admins`) but is currently empty. So today the tier split is: `lab-admins` members → full `mcp-admin`; `mcp-operators` members → `mcp-operator`; everyone else who can bind → base `mcp-user` only. To grant an intermediate role to someone who should not read Vault secrets, add them to `mcp-operators` (Directory → Groups) — no code change or rebuild needed; if a new group name is preferred, append it to `MCP_GROUP_OPERATOR` in `~/gateway-stack/.env`.
+
+> ⚠️ **LDAP outpost app-access gate (verified 2026-12-17, P1):** the goauthentik LDAP outpost does not just check the password — every bind is also gated on **access to the `ldap-service` application** (see the P1 section below). A user with a valid password but *no* `ldap-service` app access is denied with LDAP code 50 (`insufficientAccessRights`), which `lab_mcp` surfaces as a uniform 401 "LDAP bind failed". This is why "can log in but gets 50" is a *policy* problem, not a credential problem.
 
 > ⚠️ **LDAP cache gotcha (verified 2026-09-18):** goauthentik's LDAP provider runs with cached search mode; group memberships written directly into its Postgres database do NOT appear via LDAP until the server is restarted (`docker restart authentik_server`). A test account inserted at DB level initially logged in as base-tier only and showed all four `npm_*` tools hidden ("Unknown tool"); after restarting `authentik_server`, the same login returned full admin tier and live NPM data through MCP. If a user "can log in but has no roles", check this first before suspecting the mapping code.
 
@@ -206,3 +208,34 @@ Operational notes:
 - **Recovery if the gate loops again:** check `docker logs core_openhands_outpost` for `InvalidIssuer`; if present, compare the delivered `oidc_configuration.issuer` (any `Host`-dependent endpoint, e.g. `curl -H "Host: 192.168.0.15:9002" http://192.168.0.15:9002/api/v3/outposts/proxy/`) against the instance config `authentik_host` and the `AUTHENTIK_HOST` env — all three must describe the same authority. Clear the browser's cookies for the outpost domain + `192.168.0.15:9002` before retesting.
 - `akadmin` was added to the `lab-admins` authentik group on 2026-12-17 (directory users now [7, 8, 6]); its password lives in Vault at `secret/authentik-admin`.
 - NPM admin credential (separate store from authentik): login **email `labadmin@robotics-lab.org`** (not `admin`), password in `~/gateway-data/npm-admin-pw.txt` (reset 2026-12-17, re-verified against the NPM 2.15.1 UI login the same day). The 365-day `NPM_API_TOKEN` was re-minted 2026-12-17 via the two-call flow below (`/api/tokens` short JWT → `?expiry=365d&scope=user` long token) and stored in `.env` + `~/gateway-data/npm-api-token.txt`.
+
+### 2026-12-17 (P1) — LDAP login access gate + MCP tier groups
+
+**Symptom.** `POST /login` on `lab_mcp` returned 401 ("LDAP bind failed") for every non-admin user, while `labadmin`/`matr`/`akadmin` (all in `lab-admins`) logged in fine. Raw `ldapsearch` binds against `:389` reproduced it: admin-tier users succeeded, others got LDAP result code **50 `insufficientAccessRights`** on every bind-DN candidate.
+
+**Root cause (verified against the `goauthentik/ldap:2026.8.2` outpost source + live `check_access`).** The direct-mode LDAP outpost does two things per bind:
+1. runs the provider's `authorization_flow` (here `default-authentication-flow`) with the supplied username+password — a wrong password stops here (LDAP 49);
+2. calls the server's `check_access` endpoint, which evaluates the **application-policy engine** for the bound user against the provider's application — the `ldap-service` app. If the user does not pass that app's access policies, the outpost returns **LDAP 50 `insufficientAccessRights`** *even with a correct password*.
+
+The `ldap-service` application (uuid `b51538ed-eec6-4cc4-8981-2158a8e15011`) had a **single** policy binding — expression policy **"Allow Lab Admins"** (`return ak_is_group_member(request.user, name="lab-admins")`). Its `policy_engine_mode` is the default **`any`** (OR): a user passes iff *any* bound policy passes. With only that one binding, only `lab-admins` members could bind — which is exactly the observed split.
+
+**Fix (applied 2026-12-17).** Added a second expression policy and bound it to the same app, so access is now the OR of "lab-admins" and "any MCP tier group":
+
+| Object | Value |
+| :--- | :--- |
+| New policy | **"MCP LDAP Access — Allow MCP Tier Groups"** (uuid `38508275-cd3b-4b06-af2c-8cdc4430e5db`), expression `return (ak_is_group_member(request.user, name="mcp-users") or ak_is_group_member(request.user, name="mcp-operators") or ak_is_group_member(request.user, name="lab-admins") or ak_is_group_member(request.user, name="mcp-admins"))` |
+| Binding | target = `ldap-service` app uuid `b51538ed-…`, `enabled=true`, `order=0`, `failure_result=false` (pk `073d3625-dbf3-419f-9dd8-c827f4633063`) |
+| Kept | the original "Allow Lab Admins" binding (now redundant under the OR but harmless; kept for clarity) |
+
+The policy group set deliberately mirrors the `.env` tier mapping (`MCP_GROUP_USER=mcp-users`, `MCP_GROUP_OPERATOR=mcp-operators`, `MCP_GROUP_ADMIN=lab-admins,mcp-admins`) so that *exactly the users who should use lab_mcp* can bind, and their **tier is still resolved from group membership after the bind** (the `memberOf` search in `ldap_verify`). This keeps access **managed and explicit** (you grant access by placing someone in a tier group) rather than opening the directory to every authenticated user.
+
+**Verification (live, 2026-12-17).**
+- `mcp-tier-test2` (in `mcp-operators`) → `/login` OK, roles `["mcp-operator","mcp-user"]` (correct: operator, *not* admin).
+- `akadmin` (in `lab-admins`) → `/login` OK, roles `["mcp-admin","mcp-operator","mcp-user"]`.
+- **Fail-closed check:** a throwaway user with a valid password but membership in *no* tier group → `/login` 401 (bind code 50 on every DN). Access is granted only via the four named groups.
+- Test user `mcp-tier-test` (no group) was deleted; the working operator-tier test user **`mcp-tier-test2`** is retained. A stale, unused `return True` expression policy created during diagnosis was deleted.
+
+**Operational notes.**
+- *Granting access* = add the user to a tier group in authentik (Directory → Groups → `mcp-users` / `mcp-operators` / `lab-admins` / `mcp-admins`). Because the LDAP provider runs in **cached** search mode, new group memberships are not visible via LDAP until the outpost's cache is refreshed — `docker restart ldap_outpost` (the Go process holds the in-memory object cache; restarting `authentik_server` alone does not clear it).
+- *Revoking / tightening* = remove the user from their tier group, or edit the "MCP LDAP Access" expression to drop a group name. To revert to admin-only, delete that binding (keep "Allow Lab Admins").
+- The `mcp-users` group is the **base-tier** group: put any user who should get read-only MCP visibility (no elevated tools) in it. Users in no tier group at all cannot use `lab_mcp /login` — that is intentional fail-closed behaviour.
