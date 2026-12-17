@@ -178,6 +178,27 @@ one `qwen4` alias (oppy = fast path, spark = long-context/redundancy).
      tool-calling, reasoning). Rollback = `git revert` (~60 s + cold
      start); qwen3.8 weights stay on NVMe.
    - ★ Operator gate: fit results → **choose Path A or B**.
+
+   **Outcome (2026-12-17, executed):** oppy IS on qwen4 NVFP4 (commits
+   2779120 → 09393a4). Three findings the plan didn't anticipate:
+   1. **PLE table can't be pinned here.** The default `cpu_offload` engram
+      backend makes ONE 19.07 GiB `cuMemHostAlloc` for the N-gram table;
+      this box refuses single pins above ~16–18 GiB (chunked pinning to
+      24 GiB works; 27 GiB MemAvailable; spark's GB10 pins it fine). Fix:
+      `VLLM_ENGRAM_CONFIG={"disk_offload":true}` — table stays in the
+      checkpoint files, rows read on demand. Host RSS dropped from ~25 GiB
+      to ~6 GiB; no measurable latency cost in the comparison battery.
+   2. **Omitting `--max-model-len` does NOT auto-fit.** The engine takes the
+      checkpoint's 1048576 max position embeddings and hard-fails KV
+      planning. Measured: ~2.5 GiB KV before CUDA graphs, ~1.77 GiB after;
+      engine max-window estimate ~108800. **96K (98304) is the production
+      window** (KV 106,611 tokens, 1.08x full-window concurrency). 256K
+      never fit this card for qwen4 — the "auto-fit 256K" assumption in the
+      plan was wrong.
+   3. Cold start ~6 min (not 1 h) once disk_offload replaced the 20.5 GB
+      host-RAM table load. Probe battery 4/4 (metrics blip aside); decode
+      ~640 tok/s vs spark FP8 ~35–45 → router lane makes oppy PREFERRED
+      (qwen3.8 lane retired in the same change).
 2. *(Path A only)* ★ **spark NVFP4 kernel probe:** one-off container on
    spark, no model load — import vllm/modelopt and run a tiny NVFP4 linear
    smoke test on the GPU (~2–4 GB of the ~30 GB unallocated unified
@@ -199,8 +220,8 @@ one `qwen4` alias (oppy = fast path, spark = long-context/redundancy).
 
 | Risk | Likelihood | Mitigation |
 |---|---|---|
-| oppy VRAM OOM even with auto-fit | medium (≈5.5 GiB headroom after weights) | seqs 8; MTP off; util 0.95+ (lmcache already removed — ~0.5 GiB freed 2026-12-17) |
-| oppy host-RAM OOM (19.1 GiB N-gram) | medium | lmcache removed (4 GiB freed); watch RSS; swap backstop |
+| oppy VRAM OOM even with auto-fit | medium (≈5.5 GiB headroom after weights) | seqs 8; MTP off; util 0.95+ (lmcache already removed — ~0.5 GiB freed 2026-12-17). **Outcome:** didn't trigger — the real constraint was KV headroom, solved by pinning max_model_len to 96K |
+| oppy host-RAM OOM (19.1 GiB N-gram) | ~~medium~~ **realized, mis-scoped** | Not aggregate RAM (27 GiB was free) — a single 19.07 GiB `cuMemHostAlloc` exceeds this box's 16–18 GiB single-pin ceiling; swap could never have helped. Fixed by engram `disk_offload` (2026-12-17, commit 45bc0ab); table no longer host-resident |
 | very long cold start | high | 3600 s timeout in recipe; schedule a window |
 | qwen3.8 lane down during oppy window | certain (oppy preferred; spark 404s) | schedule/accept; no fallback exists today |
 | spark NVFP4 unsupported on arm64/SM121 | unknown | probe (step 2); Path B fallback |
