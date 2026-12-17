@@ -8,6 +8,14 @@
 # Steps: wait for Colima's Docker API -> docker-compose up -d --remove-orphans
 #        in this directory -> auto-unseal Vault if it came up sealed.
 # All output is appended to logs/boot.log next to this script.
+#
+# GitOps era (after scripts/shannon-gitops-cutover.sh --swap writes the marker
+# ~/gateway-stack/.gitops-cutover-done): the shannon-stack project is owned by
+# Portainer GitOps + container restart policies, so boot only (a) starts the
+# standalone lab-registry project (the registry must exist before any GitOps
+# deploy can pull stack images) and (b) keeps the Vault auto-unseal. The legacy
+# compose up in step 2 is skipped entirely. Remove the marker to go back to the
+# ansible-driven path.
 # =============================================================================
 set -u
 
@@ -53,9 +61,6 @@ if [[ "$docker_ready" != "1" ]]; then
 fi
 log "Docker daemon is up ($(docker version --format '{{.Server.Version}}' 2>/dev/null || echo 'version unknown'))."
 
-# --- Step 2: Bring the compose stack up (idempotent) --------------------------
-cd "$STACK_DIR" || { log "ERROR: stack directory $STACK_DIR not found."; exit 1; }
-
 COMPOSE_CMD=""
 if command -v docker-compose >/dev/null 2>&1; then
     COMPOSE_CMD="docker-compose"
@@ -65,6 +70,40 @@ else
     log "ERROR: no docker-compose binary or docker compose plugin found."
     exit 1
 fi
+
+# --- Step 1b: GitOps-era branch ----------------------------------------------
+# Marker written by scripts/shannon-gitops-cutover.sh --swap. When present,
+# shannon-stack is Portainer-owned: do NOT run the legacy compose up (it would
+# name-conflict with the GitOps project). Only the standalone registry comes up
+# here, from the repo clone; Vault auto-unseal still applies.
+MARKER="$STACK_DIR/.gitops-cutover-done"
+REPO_DIR="${LAB_REPO_DIR:-$LABADMIN_HOME/robotics-lab-infrastructure}"
+if [[ -f "$MARKER" ]]; then
+    log "GitOps cutover marker present — shannon-stack is Portainer-owned; starting standalone lab-registry only."
+    if [[ -f "$REPO_DIR/hosts/shannon/registry-compose.yml" ]]; then
+        $COMPOSE_CMD -f "$REPO_DIR/hosts/shannon/registry-compose.yml" -p lab-registry up -d >>"$LOG_FILE" 2>&1 \
+            && log "lab-registry project is up." \
+            || log "WARN: lab-registry bring-up failed — see $LOG_FILE (GitOps deploys will fail to pull until fixed)."
+    else
+        log "WARN: repo clone not found at $REPO_DIR (or registry-compose.yml missing) — cannot start lab-registry at boot. GitOps deploys will fail to pull images until it is up. Fix: git clone/pull the repo there, or start the registry manually and re-run scripts/shannon-gitops-cutover.sh --mirror-only."
+    fi
+    cd "$STACK_DIR" || { log "ERROR: stack directory $STACK_DIR not found."; exit 1; }
+
+    # Vault auto-unseal (same as the legacy path below)
+    log "Checking Vault seal state ..."
+    if python3 "$STACK_DIR/auto_unseal.py" >>"$LOG_FILE" 2>&1; then
+        log "Vault is initialized and UNSEALED — gateway stack fully operational."
+    else
+        rc=$?
+        [[ "$rc" == "2" ]] && log "WARN: Vault not reachable yet (may still be starting). Check $LOG_FILE / curl http://localhost:8200/v1/sys/health" \
+                           || log "ERROR: auto-unseal failed (exit $rc) — unseal manually, keys at $KEYS_FILE"
+    fi
+    log "=== boot-bringup finished (GitOps mode) ==="
+    exit 0
+fi
+
+# --- Step 2: Bring the compose stack up (idempotent) --------------------------
+cd "$STACK_DIR" || { log "ERROR: stack directory $STACK_DIR not found."; exit 1; }
 
 log "Running '$COMPOSE_CMD up -d --remove-orphans' in $STACK_DIR ..."
 $COMPOSE_CMD up -d --remove-orphans >>"$LOG_FILE" 2>&1 \
