@@ -1,4 +1,17 @@
-# Shared KV cache readiness plan (qwen3.8 dual-node) — DRAFT, nothing enabled
+# Shared KV cache readiness plan (qwen3.8 dual-node) — DECOMMISSIONED 2026-12-17
+
+> **UPDATE 2026-12-17 (DECOMMISSIONED).** Operator decision: the shared
+> KV cache is removed outright — the `lmcache` + `valkey` services are
+> gone from both hosts' composes (freeing ~12 GiB pinned host RAM +
+> servers' CUDA contexts) and the engine-side safe-off latch
+> (`VLLM_KV_TRANSFER_CONFIG` hard-empty) stays. The blocker is
+> quantization divergence: spark serves qwen4 on FP8, the only qwen4
+> format that fits oppy is NVFP4, and shared blocks require identical
+> weights (fit doc §3). This plan is kept as the design record for the
+> only viable future re-enable path — Path A of
+> [qwen4-oppy-fit-and-kv-compat.md](qwen4-oppy-fit-and-kv-compat.md)
+> (both nodes on one quantization) — which would also require restoring
+> the services from git history. Nothing in this plan is active.
 
 > **Purpose:** a concrete plan to make cross-node shared KV cache *safe*
 > (spark + oppy serving the same model with byte-identical KV blocks) before
