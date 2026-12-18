@@ -50,17 +50,22 @@ after it — no half-deployed interleave.
 
 `scripts/gitops-autoupdate.sh {status|pause|resume} [nodes...]`:
 
-- Pause repoints each host stack's git config to a second GitOps source
-  `lab-infra-manual` whose interval is empty (never polled — verified against
-  Portainer 2.45.1 source: the scheduler only jobs sources with a non-empty
-  interval). Same repo/ref/path, so *content* is identical; only the poll job
-  disappears.
-- Resume repoints back to source `lab-infra` (60 s).
+- Pause sets the `lab-infra` GitOps source's poll interval to `""` — the
+  source scheduler never jobs a source without an interval (verified against
+  Portainer 2.45.1 source). All host stacks KEEP source `lab-infra` (which
+  holds the repo credentials), so forced redeploys via `ci-redeploy.sh` / the
+  DAG still clone fine; only the 60 s auto-poll disappears.
+- Resume restores interval `60s`.
 - While paused, the ONLY deploy paths are `ci-redeploy.sh` (forced) and the
-  DAG. `gitops-selftest` (canary) stays on polling by design — it is the
-  end-to-end probe of the GitOps path itself, and the DAG does not deploy it.
-- The stack→source mapping is verified after every change (GitSourceId only
-  appears in the stack DETAIL record, not the list endpoint).
+  DAG. Note the canary `gitops-selftest` also stops syncing while paused —
+  while the DAG is the deploy path that is intended; its probe still exercises
+  forced redeploys of the real host stacks.
+- An earlier design repointed stacks to a second unpolled source; that needs
+  duplicate repo credentials in Portainer and breaks forced redeploys on a
+  private repo — do not reintroduce it.
+- The stack→source mapping is verified before pause/resume and after every
+  change (GitSourceId only appears in the stack DETAIL record, not the list
+  endpoint).
 
 Manual escape hatch (lab is paused, DAG is down): redeploy any host by hand
 from shannon: `scripts/ci-redeploy.sh <node>` (credentials from

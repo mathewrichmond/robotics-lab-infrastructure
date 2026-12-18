@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # =============================================================================
 # gitops-autoupdate.sh — pause/resume Portainer GitOps auto-deploy per host.
-# Runs on shannon (the gateway). Invoked by .github/workflows/ci-deploy.yml
-# (operator step) or by hand.
+# Runs on shannon (the gateway). Operator-run (the DAG never calls it —
+# while paused, Portainer simply does not poll).
 # -----------------------------------------------------------------------------
 # WHY: in the CI DAG model the GitHub Actions pipeline owns every redeploy —
 # it builds and pushes images FIRST, then triggers ci-redeploy.sh. If
@@ -15,16 +15,19 @@
 # redeploys every artifact whose compose hash advanced (artifact-level
 # AutoUpdate.Interval is NOT consulted by the scheduler; verified against
 # api/gitops/scheduling/scheduler.go @ 2.45.1). A source with interval ""
-# is never scheduled. So "pause" = repoint the host stacks to a second
-# source ("lab-infra-manual", same repo, NO interval) and "resume" = repoint
-# them back to the polled source ("lab-infra", 60 s). The canary workflow
-# gitops-selftest stays on the polled source permanently — it is the
-# always-on pipeline-health probe.
+# is never scheduled. So "pause" = set the 'lab-infra' source interval to ""
+# (poll job stops; stacks KEEP their source credentials, so forced redeploys
+# via ci-redeploy.sh / the DAG still clone fine) and "resume" = back to 60s.
+# NOTE: this pauses polling for EVERY stack on the source, including the
+# gitops-selftest canary — while the DAG is the deploy path that is intended.
+# (An earlier design repointed stacks to a second unpolled source; that needs
+# duplicate repo credentials in Portainer and breaks forced redeploys — do
+# not reintroduce it.)
 #
 # Usage:
 #   ./scripts/gitops-autoupdate.sh status                 # sources + per-stack mapping
-#   ./scripts/gitops-autoupdate.sh pause  [node ...]      # default: all four hosts
-#   ./scripts/gitops-autoupdate.sh resume [node ...]      # default: all four hosts
+#   ./scripts/gitops-autoupdate.sh pause  [node ...]      # verify nodes are on the source, then stop its poll
+#   ./scripts/gitops-autoupdate.sh resume [node ...]      # restore the 60s poll
 #   nodes: spark fermi oppy shannon
 #
 # Env overrides: PORTAINER_URL, PORTAINER_ADMIN_USER, PORTAINER_ADMIN_PASSWORD
@@ -36,8 +39,6 @@ set -euo pipefail
 
 GATEWAY_ENV="${GATEWAY_ENV:-$HOME/gateway-stack/.env}"
 POLLED_SOURCE="${POLLED_SOURCE:-lab-infra}"
-MANUAL_SOURCE="${MANUAL_SOURCE:-lab-infra-manual}"
-PAUSED_INTERVAL="${PAUSED_INTERVAL:-87600h}"   # marker on stack-level AutoUpdate while paused
 POLLED_INTERVAL="${POLLED_INTERVAL:-60s}"
 
 log() { echo "[gitops-autoupdate] $*" >&2; }
@@ -136,64 +137,31 @@ else:
 '
 }
 
-# --- ensure the manual (unpolled) source exists --------------------------------
-ensure_manual_source() { # -> source id
-    local id url
-    if id=$(source_id_by_name "$MANUAL_SOURCE" 2>/dev/null); then
-        # make sure it is never scheduled (interval "" = no poll job)
-        local cur
-        cur=$(api GET "/api/gitops/sources" | SRC="$MANUAL_SOURCE" python3 -c '
-import json, os, sys
+# --- set the source poll interval ------------------------------------------------
+set_source_interval() { # <interval>  ("" = never scheduled)
+    local sid cur
+    sid=$(source_id_by_name "$POLLED_SOURCE") || { log "ERROR: source '$POLLED_SOURCE' not found"; return 1; }
+    cur=$(api GET "/api/gitops/sources" | SRC="$POLLED_SOURCE" python3 -c '
+import json, sys, os
 for s in json.load(sys.stdin):
-    if s.get("name") == os.environ["SRC"]:
+    if s.get("name") == os.environ.get("SRC"):
         print(s.get("interval") or ""); break
-')
-        if [[ -n "$cur" ]]; then
-            log "manual source exists with interval '$cur' — clearing it"
-            api PUT "/api/gitops/sources/$id" '{"interval":""}' >/dev/null
-        fi
-        echo "$id"; return 0
+' 2>/dev/null || true)
+    if [[ "$cur" == "$1" ]]; then
+        log "source '$POLLED_SOURCE' interval already '$1'"
+        return 0
     fi
-    url=$(api GET "/api/gitops/sources" | POLLED="$POLLED_SOURCE" python3 -c '
-import json, os, sys
-for s in json.load(sys.stdin):
-    if s.get("name") == os.environ["POLLED"]:
-        print(s["url"]); break
-else:
-    sys.exit(1)
-')
-    log "creating manual source '$MANUAL_SOURCE' for $url (no interval)"
-    api POST "/api/gitops/sources/git" \
-        "$(python3 -c 'import json,sys; print(json.dumps({"name":sys.argv[1],"url":sys.argv[2],"tlsSkipVerify":False,"interval":""}))' "$MANUAL_SOURCE" "$url")" \
-        | python3 -c 'import sys,json;print(json.load(sys.stdin)["id"])'
+    SRC="$POLLED_SOURCE" api PUT "/api/gitops/sources/$sid" \
+        "$(python3 -c 'import json,sys; print(json.dumps({"interval":sys.argv[1]}))' "$1")" >/dev/null \
+        || { log "ERROR: cannot set interval"; return 1; }
+    log "source '$POLLED_SOURCE' (id $sid) interval: '$cur' -> '$1'"
 }
 
-# --- repoint one stack to a source ---------------------------------------------
-repoint_stack() { # <node> <source-id> <stack-autoupdate-interval>
-    local node="$1" src="$2" interval="$3" sid ref path
-    sid=$(stack_id_by_name "$node") || { log "ERROR: cannot resolve stack id for $node"; return 1; }
-    # preserve the current branch + compose path
-    read -r ref path < <(api GET "/api/stacks/$sid?endpointId=$(node_endpoint_id "$node")" | python3 -c '
-import sys,json
-s=json.load(sys.stdin)
-g=s.get("GitConfig") or {}
-print(g.get("ReferenceName","refs/heads/main"), g.get("ConfigFilePath") or s.get("EntryPoint",""))
-')
-    [[ -n "$ref" && -n "$path" ]] || { log "ERROR: $node: cannot read git config"; return 1; }
-    api POST "/api/stacks/$sid/git?endpointId=$(node_endpoint_id "$node")" \
-        "$(python3 -c 'import json,sys
-print(json.dumps({"SourceID":int(sys.argv[3]),
-                  "RepositoryReferenceName":sys.argv[1],
-                  "ConfigFilePath":sys.argv[2],
-                  "AutoUpdate":{"Interval":sys.argv[4],"Webhook":"","JobID":"","ForceUpdate":False,"ForcePullImage":False}}))' \
-          "$ref" "$path" "$src" "$interval")" >/dev/null \
-        || { log "ERROR: $node: repoint to source $src failed"; return 1; }
-    log "$node: stack $sid -> source $src ($ref, $path)"
-}
-
-# --- verify: the requested workflows' artifacts point at the wanted source -----
-verify_mapping() { # <wanted-source-id> <node ...>
-    api GET "/api/gitops/workflows" | WSD="$1" NODES="${*:2}" python3 -c '
+# --- verify every host stack still points at the polled source -----------------
+verify_all_on_source() { # [node ...]
+    local pid
+    pid=$(source_id_by_name "$POLLED_SOURCE") || { log "ERROR: source not found"; return 1; }
+    api GET "/api/gitops/workflows" | WSD="$pid" NODES="${*:-$ALL_NODES}" python3 -c '
 import json, os, sys
 want = int(os.environ["WSD"])
 names = {n + "-stack" for n in os.environ["NODES"].split()}
@@ -213,7 +181,7 @@ for n in sorted(names - seen):
     ok = False
 if not ok:
     sys.exit(1)
-print("  verified: %s" % ", ".join(sorted(names)))
+print("  verified: %s all on source %s" % (", ".join(sorted(names)), want))
 '
 }
 
@@ -247,26 +215,17 @@ print((s.get("GitConfig") or {}).get("SourceId") or s.get("GitSourceId") or "?")
 
 # --- pause / resume ---------------------------------------------------------------
 cmd_pause() {
-    local nodes="${*:-$ALL_NODES}" node
-    local mid; mid=$(ensure_manual_source) || die "cannot ensure manual source"
-    log "manual source id=$mid (unpolled)"
-    local failed=0
-    for node in $nodes; do
-        repoint_stack "$node" "$mid" "$PAUSED_INTERVAL" || failed=1
-    done
-    verify_mapping "$mid" $nodes || failed=1
-    [[ $failed -eq 0 ]] || die "pause incomplete for: $nodes"
-    log "PAUSED: $nodes now deploy only via forced redeploy (ci-redeploy.sh / DAG)"
+    local nodes="${*:-$ALL_NODES}"
+    verify_all_on_source $nodes || die "some stacks are not on '$POLLED_SOURCE' — fix the mapping first (redeploy via ci-redeploy.sh after repointing)"
+    set_source_interval "" || die "pause failed"
+    log "PAUSED: '$POLLED_SOURCE' poll stopped — deploys only via forced redeploy (ci-redeploy.sh / DAG). Canary gitops-selftest also stops syncing while paused."
 }
 
 cmd_resume() {
-    local nodes="${*:-$ALL_NODES}" node
-    local pid; pid=$(source_id_by_name "$POLLED_SOURCE") || die "polled source '$POLLED_SOURCE' not found"
-    for node in $nodes; do
-        repoint_stack "$node" "$pid" "$POLLED_INTERVAL" || die "resume failed for $node"
-    done
-    verify_mapping "$pid" $nodes || die "resume verification failed"
-    log "RESUMED: $nodes back on '$POLLED_SOURCE' (interval-polled)"
+    local nodes="${*:-$ALL_NODES}"
+    verify_all_on_source $nodes || die "some stacks are not on '$POLLED_SOURCE' — fix the mapping first"
+    set_source_interval "$POLLED_INTERVAL" || die "resume failed"
+    log "RESUMED: '$POLLED_SOURCE' polling at $POLLED_INTERVAL — merge-to-main auto-deploy is live again. Do NOT run this while the DAG is also deploying (double-deploy race)."
 }
 
 # --- main -------------------------------------------------------------------------

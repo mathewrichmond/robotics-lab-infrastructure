@@ -108,12 +108,21 @@ fi
 git config user.email >/dev/null 2>&1 || git config user.email "ci-rollback@robotics-lab.local"
 git config user.name  >/dev/null 2>&1 || git config user.name  "lab-ci-rollback"
 
-if ! git revert --no-edit "${REVERTS[@]}" >/tmp/rollback-revert.log 2>&1; then
-  cat /tmp/rollback-revert.log >&2
-  git revert --abort 2>/dev/null || true
-  die "revert conflict — main left untouched. Resolve manually:
-  git revert --no-edit ${REVERTS[0]} ${REVERTS[${#REVERTS[@]}-1]}  # one by one if needed, then fix-forward"
-fi
+ORIG="$(git rev-parse HEAD)"
+for c in "${REVERTS[@]}"; do
+  # merge commits need -m 1 (revert the merge against its first parent —
+  # i.e. undo everything the merged branch brought in)
+  parents=$(git rev-list --parents -n 1 "$c" | wc -w | tr -d ' ')
+  if [ "$parents" -gt 2 ]; then
+    git revert --no-edit -m 1 "$c" >/tmp/rollback-revert.log 2>&1 \
+      || { cat /tmp/rollback-revert.log >&2; git revert --abort 2>/dev/null || true; git reset --hard -q "$ORIG"; \
+           die "revert conflict on merge $c — main left untouched; resolve manually (git revert -m 1 $c)"; }
+  else
+    git revert --no-edit "$c" >/tmp/rollback-revert.log 2>&1 \
+      || { cat /tmp/rollback-revert.log >&2; git revert --abort 2>/dev/null || true; git reset --hard -q "$ORIG"; \
+           die "revert conflict on $c — main left untouched; resolve manually (git revert $c)"; }
+  fi
+done
 log "reverted ${#REVERTS[@]} commit(s) locally"
 
 if ! git push origin HEAD:main 2>/tmp/rollback-push.log; then

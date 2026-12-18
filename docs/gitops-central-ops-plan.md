@@ -102,9 +102,11 @@ workflow control).
 
 > **Amendment (CI DAG, 2026-12):** the 60 s poll is no longer the deploy trigger.
 > `.github/workflows/ci-deploy.yml` (validate → build → forced redeploy → probes →
-> record-good/rollback) owns deploys; Portainer AutoUpdate polling is paused on the
-> host workflows via `scripts/gitops-autoupdate.sh` (repoint to the unpolled
-> `lab-infra-manual` source). Native GitOps remains the checkout/deploy engine.
+> record-good/rollback) owns deploys; Portainer AutoUpdate polling is paused by
+> setting the `lab-infra` source's interval to `""` via
+> `scripts/gitops-autoupdate.sh` (forced redeploys — the DAG's deploy path —
+> keep working because stacks keep their source credentials). Native GitOps
+> remains the checkout/deploy engine.
 > Contract: [docs/ci-dag-deployment.md](ci-dag-deployment.md).
 
 **D2 — Gateway stack is not a GitOps workflow (yet).**
