@@ -133,6 +133,17 @@ router_settings:
   #      per FIRST request of each session. Falls back to the normal strategy
   #      when the preferred deployment is down; no-op for clients that send
   #      no session id.
+  #      Measured skew note (2026-12-18): agent clients (OpenHands,
+  #      code-server agents) reuse ONE session id per long-lived session, so
+  #      each such client pins to a single node for the TTL and the
+  #      instantaneous split can look lopsided (a 40-request stateless burst
+  #      measures ~70/30 as configured; a single long session reads ~100/0
+  #      for its duration). This is the affinity tradeoff working as
+  #      designed — prefix-cache hits beat perfect balance for chat-shaped
+  #      traffic. Verified: litellm 1.114.0's Rust router core honors
+  #      per-deployment `weight` under simple-shuffle (in-process 5000-pick
+  #      test: 71/29 for 0.7/0.3). Only lower the TTL below if real-world
+  #      balance matters more than cache locality.
   #
   # KV note: the 100 GbE oppy<->spark link is useless in the request path;
   # node choice is per-request and cache-local. See docs/scaling-inference-nodes.md.
