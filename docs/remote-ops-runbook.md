@@ -11,7 +11,7 @@ Everything routes through Nginx Proxy Manager (`*.robotics-lab.org` → shannon)
 | :--- | :--- | :--- |
 | **OpenHands root-admin agent** | `https://openhands.robotics-lab.org` | The single ops interface: an LLM agent that edits the infra repo, drives the lab MCP toolchain, and SSHes into spark/fermi/oppy. **Since 2026-12-17 it sits behind the authentik SSO gate** (OIDC proxy outpost, port 9301): the browser is redirected to the authentik login at `192.168.0.15:9002` until a session exists. Also available as `hands.robotics-lab.org` (re-pointed to the same target). |
 | LiteLLM router | `https://llm.robotics-lab.org` → `:4000` | OpenAI-compatible front door to qwen3.8 on spark+oppy. |
-| Web IDE (code-server) | `https://code.robotics-lab.org` → `:8443` | VS Code; vllm-copilot offers `qwen3.8-router` (via the router). Login pw = `CODE_SERVER_PASSWORD` in `~/gateway-stack/.env`. |
+| Web IDE (code-server) | *RETIRED 2026-12-18* | — | Use OpenHands at `https://openhands.robotics-lab.org` (authentik SSO) or SSH + local editor. The code-server container, proxy host, and authentik app were removed. |
 | Open WebUI | `https://ui.robotics-lab.org` → spark `:3000` | Chat UI, also pointed at the router. |
 | Portainer | `https://portainer.robotics-lab.org` → `:9000` | Container + GitOps control. |
 | NPM admin | `https://shannon.local:81` (LAN only) | Proxy-rule admin. |
