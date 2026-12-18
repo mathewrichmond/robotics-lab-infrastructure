@@ -62,28 +62,34 @@ probes:
   - name: gateway-container-lab-registry
     host: gateway
     kind: container
+    retries: 10
     container: lab_registry
   - name: gateway-container-portainer
     host: gateway
     kind: container
+    retries: 10
     container: portainer
   - name: gateway-container-vault
     host: gateway
     kind: container
+    retries: 10
     container: core_vault
 
   # --- fermi (endpoint 5) -----------------------------------------------------
   - name: fermi-nas-mlflow
     host: "5"
     kind: container
+    retries: 5
     container: nas_mlflow
   - name: fermi-nas-model-dispatcher
     host: "5"
     kind: container
+    retries: 5
     container: nas_model_dispatcher
   - name: fermi-nas-minio
     host: "5"
     kind: container
+    retries: 5
     container: nas_minio
 
   # --- spark (endpoint 4) ------------------------------------------------------
