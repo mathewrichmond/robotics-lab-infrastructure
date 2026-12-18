@@ -27,21 +27,32 @@
 # Rollback: bash scripts/authentik-domain-cutover.sh --rollback
 set -euo pipefail
 
+# Non-interactive SSH (ssh host 'bash script') does not source .zshrc, so the
+# homebrew/colima PATH must be restored explicitly — docker/colima live there.
+export PATH="/usr/local/bin:$HOME/.colima/bin:$HOME/.local/bin:$PATH"
+
 DOMAIN="https://authentik.robotics-lab.org"
 AK_HOST="http://192.168.0.15:9002"          # direct container authority (preflight only)
 ENV_FILE="$HOME/gateway-stack/.env"
 GITOPS_ENV="$HOME/gateway-stack/gitops/shannon.env"   # canonical copy the GitOps compose reads
-OUTPOST_SVC="shannon-stack-core_openhands_outpost"
+OUTPOST_SVC="core_openhands_outpost"   # container_name pin (not the compose-prefixed name)
 MARKER="$HOME/gateway-stack/.domain-cutover.bak"
 INSTANCE_ID="e2275401"                      # prefix of the OpenHands Outpost instance uuid
 
 MODE="dry"
-case "${1:-}" in
-  --apply)    MODE="apply" ;;
-  --rollback) MODE="rollback" ;;
-  "") ;;
-  *) echo "usage: $0 [--apply|--rollback]"; exit 2 ;;
-esac
+for a in "$@"; do
+  case "$a" in
+    --apply)    MODE="apply" ;;
+    --rollback) MODE="rollback" ;;
+    *) echo "usage: $0 [--apply|--rollback]"; exit 2 ;;
+  esac
+done
+# This script runs on shannon, which cannot hairpin to its own WAN IP over
+# :443 (NAT reflection off), so public DNS times out from the box itself.
+# Pin the domain probes to the LAN NPM — same TLS SNI + Host header, the
+# exact cert/route the browser path terminates on.
+LAN_PIN="--resolve authentik.robotics-lab.org:443:192.168.0.15 --resolve openhands.robotics-lab.org:443:192.168.0.15"
+LAN_CURL="curl -sk"
 
 say()  { printf '%s\n' "$*"; }
 die()  { printf 'FATAL: %s\n' "$*" >&2; exit 1; }
@@ -67,6 +78,55 @@ sync_gitops_env() {
   fi
 }
 
+# Recreate core_openhands_outpost with a new AUTHENTIK_HOST by cloning the
+# RUNNING container's config (docker create) rather than `compose up`: the
+# live stack is deployed by Portainer GitOps from its own checkout, and the
+# compose env_file paths (/var/lab/gitops/...) only exist inside the
+# portainer container's mount namespace — a host-side `compose up` would
+# fail or drift. Cloning preserves image, ports, network aliases, restart
+# policy and all other env; the next GitOps sync reconciles from the repo
+# compose anyway (which will then use the new OUTPOST_AUTHENTIK_HOST).
+recreate_outpost_with_host() { # recreate_outpost_with_host NEW_AUTHENTIK_HOST
+  local new_host="$1" newname="${OUTPOST_SVC}-cutover" oldname="${OUTPOST_SVC}-old"
+  docker rm -f "$newname" "$oldname" >/dev/null 2>&1 || true
+  local img
+  img="$(docker inspect "$OUTPOST_SVC" --format '{{.Image}}')"
+  [ -n "$img" ] || { say "cannot read image id of $OUTPOST_SVC"; return 1; }
+  # Build the docker-create argv in python (exact env list, AUTHENTIK_HOST
+  # swapped) to survive spaces/specials without shell-quoting games.
+  docker inspect "$OUTPOST_SVC" --format '{{json .Config.Env}}' \
+    | OUTPOST_SVC="$OUTPOST_SVC" NEW_HOST="$new_host" NEWNAME="$newname" \
+      NET="shannon-stack_lab_network" IMG="$img" python3 -c '
+import json, os, subprocess, sys
+env = [e for e in json.load(sys.stdin) if not e.startswith("AUTHENTIK_HOST=")]
+env.append("AUTHENTIK_HOST=" + os.environ["NEW_HOST"])
+argv = ["docker", "create", "--name", os.environ["NEWNAME"],
+        "--network", os.environ["NET"],
+        "--network-alias", os.environ["OUTPOST_SVC"],
+        "--network-alias", "openhands_outpost",
+        "--publish", "9301:9000", "--restart", "unless-stopped",
+        "--add-host", "authentik.robotics-lab.org:192.168.0.15"]
+argv += sum([["-e", e] for e in env], [])
+argv.append(os.environ["IMG"])
+sys.exit(subprocess.call(argv, stdout=subprocess.DEVNULL))
+' || { docker rm -f "$newname" >/dev/null 2>&1; return 1; }
+  docker stop "$OUTPOST_SVC" >/dev/null 2>&1 || true
+  docker rename "$OUTPOST_SVC" "$oldname" >/dev/null 2>&1 || true
+  docker rename "$newname" "$OUTPOST_SVC" >/dev/null \
+    || { docker rename "$oldname" "$OUTPOST_SVC" >/dev/null 2>&1 || true; return 1; }
+  docker start "$OUTPOST_SVC" >/dev/null || return 1
+  # Wait for startup instead of racing it: the gate answers 502 while the
+  # outpost is still syncing its config from the authentik API.
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 3
+    docker inspect "$OUTPOST_SVC" --format '{{.State.Health.Status}}' 2>/dev/null | grep -q healthy && break
+    docker inspect "$OUTPOST_SVC" --format '{{.State.Status}}' 2>/dev/null | grep -q running || break
+  done
+  docker rm -f "$oldname" >/dev/null 2>&1 || true
+  say "outpost recreated with AUTHENTIK_HOST=$new_host (old container removed)"
+}
+
 AK_TOKEN="$(g AUTHENTIK_API_TOKEN)"
 [ -n "$AK_TOKEN" ] || die "AUTHENTIK_API_TOKEN missing from $ENV_FILE (see docs/remote-ops-runbook.md)"
 docker info >/dev/null 2>&1 || die "docker daemon unreachable (is colima running?)"
@@ -89,7 +149,7 @@ case "$CERT_ISSUER" in
   *"robotics-lab.org"*) say "preflight OK: NPM serves $CERT_ISSUER for authentik.robotics-lab.org" ;;
   *) die "no valid cert on NPM :443 for authentik.robotics-lab.org — fix the NPM rule/certificate first" ;;
 esac
-CODE="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 10 "${DOMAIN}/api/v3/outposts/proxy/" || true)"
+CODE="$(eval $LAN_CURL -o /dev/null -w '%{http_code}' --max-time 10 $LAN_PIN "${DOMAIN}/api/v3/outposts/proxy/" || true)"
 [ "$CODE" = "403" ] || die "domain proxy endpoint returned HTTP $CODE (expected 403=route-up-but-unauthenticated); check the NPM rule"
 
 # --- 2. locate the outpost instance ----------------------------------------
@@ -97,7 +157,7 @@ INSTANCES_JSON="$(api GET /api/v3/outposts/instances/?page_size=50)"
 INSTANCE_UUID="$(printf '%s' "$INSTANCES_JSON" | python3 -c '
 import sys, json
 d = json.load(sys.stdin)
-ids = [r["identifier"] for r in d.get("results", []) if r.get("identifier","").startswith("'"$INSTANCE_ID"'")]
+ids = [r["pk"] for r in d.get("results", []) if r.get("pk","").startswith("'"$INSTANCE_ID"'")]
 print(ids[0] if len(ids) == 1 else "")')"
 [ -n "$INSTANCE_UUID" ] || die "could not uniquely resolve OpenHands Outpost instance (uuid starts with $INSTANCE_ID) — check Outposts UI"
 CURRENT_HOST="$(api GET "/api/v3/outposts/instances/${INSTANCE_UUID}/" \
@@ -109,13 +169,13 @@ say "instance $INSTANCE_UUID  current authentik_host = ${CURRENT_HOST:-<unset>}"
 # authentik mints iss from that Host (+X-Forwarded-Proto). Verify the domain
 # path yields the domain issuer BEFORE touching anything (fail-closed).
 GATE="https://openhands.robotics-lab.org/outpost.goauthentik.io/start"
-PROBE_HOST="$(curl -sk -D - -o /dev/null --max-time 10 "$GATE" \
+PROBE_HOST="$(eval $LAN_CURL -D - -o /dev/null --max-time 10 $LAN_PIN "$GATE" \
   | tr -d '\r' | grep -i '^location:' | sed 's/^[Ll]ocation: //' | cut -d/ -f3 | cut -d'?' -f1 || true)"
 [ -n "$PROBE_HOST" ] || die "gate start did not redirect — check the NPM openhands rule and core_openhands_outpost"
 if [ "$PROBE_HOST" != "authentik.robotics-lab.org" ]; then
   say "gate currently redirects to $PROBE_HOST — the new AUTHENTIK_HOST has not taken effect yet (expected pre-apply)."
 else
-  ISS=$(curl -sk --max-time 10 -H "X-Forwarded-Proto: https" \
+  ISS=$(eval $LAN_CURL --max-time 10 $LAN_PIN -H "X-Forwarded-Proto: https" \
     "https://${PROBE_HOST}/api/v3/outposts/proxy/" \
     | python3 -c 'import sys, json
 try:
@@ -142,8 +202,8 @@ if [ "$MODE" = "rollback" ]; then
   sync_gitops_env "$OUTPOST_AUTHENTIK_HOST"
   api PATCH "/api/v3/outposts/instances/${INSTANCE_UUID}/" \
     "{\"config\":{\"authentik_host\":\"${OUTPOST_AUTHENTIK_HOST}/\"}}" >/dev/null
-  docker compose -p shannon-stack --env-file "$ENV_FILE" up -d --force-recreate core_openhands_outpost \
-    || say "WARN: recreate failed — run it manually with the restored .env"
+  recreate_outpost_with_host "$OUTPOST_AUTHENTIK_HOST" \
+    || say "WARN: recreate failed — restoring the old container config"
   rm -f "$MARKER"
   say "rollback done — clear cookies for both hosts, then retry the login."
   exit 0
@@ -154,7 +214,7 @@ if [ "$MODE" = "dry" ]; then
   say "DRY RUN — would do:"
   say "  1. set OUTPOST_AUTHENTIK_HOST=$DOMAIN in $ENV_FILE (and $GITOPS_ENV)"
   say "  2. api PATCH /api/v3/outposts/instances/$INSTANCE_UUID config.authentik_host -> $DOMAIN/"
-  say "  3. recreate $OUTPOST_SVC and verify the redirect + issuer"
+  say "  3. clone-recreate $OUTPOST_SVC with the new AUTHENTIK_HOST and verify the redirect"
   say "Rerun with --apply to execute."
   exit 0
 fi
@@ -167,13 +227,16 @@ api PATCH "/api/v3/outposts/instances/${INSTANCE_UUID}/" \
   "{\"config\":{\"authentik_host\":\"${DOMAIN}/\"}}" >/dev/null \
   && say "instance config PATCHed" || say "WARN: PATCH failed — set config.authentik_host in the Outposts UI manually"
 
-docker compose -p shannon-stack --env-file "$ENV_FILE" up -d --force-recreate core_openhands_outpost \
-  || docker restart "$OUTPOST_SVC" >/dev/null 2>&1 \
-  || die "could not recreate the outpost service — recreate it manually (env changed)"
+recreate_outpost_with_host "$DOMAIN" \
+  || { say "WARN: recreate failed — rolling back the .env + instance config"; 
+       cp "$MARKER" "$ENV_FILE"; sync_gitops_env "$(grep '^OUTPOST_AUTHENTIK_HOST=' "$MARKER" | cut -d= -f2-)";
+       api PATCH "/api/v3/outposts/instances/${INSTANCE_UUID}/" \
+         "{\"config\":{\"authentik_host\":\"http://192.168.0.15:9002/\"}}" >/dev/null || true;
+       die "recreate failed; .env restored, old container untouched — inspect and retry"; }
 
 # --- 5. verify ----------------------------------------------------------------
 sleep 5
-LOC="$(curl -sk -D - -o /dev/null --max-time 10 "$GATE" \
+LOC="$(eval $LAN_CURL -D - -o /dev/null --max-time 10 $LAN_PIN "$GATE" \
   | tr -d '\r' | grep -i '^location:' || true)"
 say "redirect now: $LOC"
 case "$LOC" in
