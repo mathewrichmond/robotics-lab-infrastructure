@@ -37,3 +37,4 @@ provisioning/ansible/static/
 **/vault/vault/*
 **/prometheus/data/*
 .aider*
+__pycache__/
