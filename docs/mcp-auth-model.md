@@ -62,6 +62,7 @@ MCP_AUTH_TOKEN=<token1>[,<token2>=<role>,...]
 - An entry with an explicit role gets exactly that tier (and everything below it).
 - **Live layout on shannon (updated 2026-12-17, P1.2 complete):** `MCP_AUTH_TOKEN` carries exactly **one** entry — the break-glass admin token (explicit `=mcp-admin`). All migrated per-consumer entries were removed in P1.2 step 4; OpenHands uses its dedicated `lab-mcp-openhands` OAuth2 client and humans use device-flow tokens via `scripts/lab-mcp-device-login.py`. History: on 2026-12-17 the previous admin token was **rotated after it leaked publicly** through OpenHands' unauthenticated `GET /api/settings` (which echoes the MCP `api_key`); the OpenHands login gate (authentik OIDC outpost) that closes the leak vector was deployed and verified end-to-end the same day — see [P0.2 — OpenHands SSO gate](#2026-12-17-p02--openhands-sso-gate-authentik-oidc-outpost) below.
 - Unknown/typo'd role names fail closed to base tier only and log a warning at startup rather than guessing admin.
+- **Usage is not silent (P2, 2026-12-18):** every successful auth increments `lab_mcp_auth_total` exposed at `GET /metrics` (no auth); Prometheus alert `LabMCPBreakGlassAuth` fires on any static-token use in a 15m window — see the P2 step-1 section below.
 
 ### Option B: Real user/password login via LDAP/authentik (human fallback; canonical human path is the OAuth2 device flow — see below and the device-flow helper `scripts/lab-mcp-device-login.py`)
 
@@ -421,3 +422,17 @@ The last static-token consumer (Copilot CLI on shannon) is migrated. Humans mint
 **shannon `~/.copilot/mcp.json`:** stale pre-rotation Bearer `ba0dc87c…` removed; config is now headerless (backup: `~/.copilot/mcp.json.bak-20261217-p12s5`). Operators who need an authenticated session run the helper and paste the token into a temporary `Authorization` header (or use the break-glass token from Vault for disaster recovery — the only remaining `MCP_AUTH_TOKEN` entry).
 
 **Static-token deprecation path: complete.** `MCP_AUTH_TOKEN` holds only the break-glass admin entry; every consumer (OpenHands `mcp.py`, humans) now uses OAuth2. `/login` LDAP and static-token fallback remain in `verify_token()` purely as authentik-down safety valves.
+
+### 2026-12-18 (P2, step 1) — break-glass usage telemetry + Prometheus alert (verified)
+
+Break-glass is kept permanently as disaster recovery, so its use must never be silent. lab_mcp now counts every successful authentication by credential type and exposes them in Prometheus text format.
+
+**What shipped**
+- **`GET http://shannon.local:9100/metrics`** (no auth, totals only — no sensitive data): counter `lab_mcp_auth_total{auth_type="static"|"session"|"oauth2"}`, incremented in `verify_token()` per branch. Hand-rolled text rendering — no `prometheus_client` dependency.
+- **Prometheus scrape job `lab-mcp`** (`192.168.0.15:9100/metrics`, target `up` on core_prometheus) — added to `provisioning/ansible/templates/prometheus.yml.j2` along with the first-ever `rule_files:` block (`/etc/prometheus/rules/*.yml`).
+- **Alert rule `LabMCPBreakGlassAuth`** (`hosts/shannon/services/prometheus/lab-mcp-rules.yml`, Ansible-deployed to `~/gateway-stack/prometheus-config/rules/`, bind-mounted read-only into core_prometheus via the compose change in `hosts/shannon/docker-compose.yml`): fires on `increase(lab_mcp_auth_total{auth_type="static"}[15m]) > 0`, severity warning. Any break-glass use within 15 minutes means either intentional DR or a silently-leaked/deprecated-credential consumer — act on it.
+- **No Alertmanager yet:** alerts evaluate and are visible at `http://192.168.0.15:9090/alerts` (or `GET /api/v1/alerts`). Routing (email/ntfy) is a P2 follow-up.
+
+**Verified live (2026-12-18):** deployed via `hosts/shannon/deploy-mcp.sh`; `core_prometheus` recreated by GitOps with the rules mount; `/metrics` served; one controlled break-glass initialize (HTTP 200) bumped `auth_type="static"` 1→2 and `LabMCPBreakGlassAuth` flipped `inactive` → `firing` within one 15s evaluation cycle. (Note: the deploy script's own post-deploy smoke test authenticates with the break-glass token, so **every lab_mcp deploy trips this alert by design** — a firing alert right after a deploy is expected; it clears after the 15m window.)
+
+**Check usage manually:** `curl -s http://127.0.0.1:9100/metrics` on shannon, or PromQL `lab_mcp_auth_total` in the Prometheus UI.
