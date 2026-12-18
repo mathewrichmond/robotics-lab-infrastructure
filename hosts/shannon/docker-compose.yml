@@ -423,6 +423,10 @@ services:
       # Live router config — managed by scripts/model-update/router-sync.sh, NOT
       # by GitOps (GitOps staging cannot deliver files outside the compose).
       - /Users/labadmin/gateway-stack/services/litellm/config.yaml:/app/config/litellm-config.yaml:ro
+      # reasoning_effort remap callback (litellm_settings.callbacks in the
+      # config resolves it relative to this file's dir — keep it in /app/config).
+      # Delivered by router-sync.sh alongside config.yaml.
+      - /Users/labadmin/gateway-stack/services/litellm/plugins/qwen_reasoning_effort_map.py:/app/config/qwen_reasoning_effort_map.py:ro
     environment:
       - LITELLM_CONFIG_FILE=/app/config/litellm-config.yaml
       - DETAILED_DEBUG=${LITELLM_DETAILED_DEBUG:-false}
