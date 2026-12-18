@@ -239,3 +239,28 @@ The policy group set deliberately mirrors the `.env` tier mapping (`MCP_GROUP_US
 - *Granting access* = add the user to a tier group in authentik (Directory → Groups → `mcp-users` / `mcp-operators` / `lab-admins` / `mcp-admins`). Because the LDAP provider runs in **cached** search mode, new group memberships are not visible via LDAP until the outpost's cache is refreshed — `docker restart ldap_outpost` (the Go process holds the in-memory object cache; restarting `authentik_server` alone does not clear it).
 - *Revoking / tightening* = remove the user from their tier group, or edit the "MCP LDAP Access" expression to drop a group name. To revert to admin-only, delete that binding (keep "Allow Lab Admins").
 - The `mcp-users` group is the **base-tier** group: put any user who should get read-only MCP visibility (no elevated tools) in it. Users in no tier group at all cannot use `lab_mcp /login` — that is intentional fail-closed behaviour.
+
+### 2026-12-17 (P1.1, step 1) — authentik OAuth2 provider for lab_mcp (provisioned; server verification pending)
+
+Goal: replace/augment the static per-role bearer tokens with **per-user/per-machine OAuth2 tokens issued by authentik**, verified by `lab_mcp` via RFC 7662 introspection. Human flows: `authorization_code` + `device_code`. Machine flows: `client_credentials` with per-consumer clients. Static tokens remain as a transition fallback. **This section covers the authentik-side provisioning (verified live); the `mcp_server.py` introspection branch lands in the next step.**
+
+**Provisioned objects (all verified live 2026-12-17):**
+
+| Object | Value |
+| :--- | :--- |
+| OAuth2 provider | **"lab-mcp"** (pk 8) — grants `authorization_code`, `refresh_token`, `client_credentials`, `device_code`; `sub_mode=user_username`; `issuer_mode=global` (matches OpenHands provider); access-token validity 8h, refresh 30d; standard redirect `http://localhost:8888/callback`; property mappings = the same 5 defaults as the OpenHands provider |
+| Application | **"lab-mcp"** (uuid `164a120e-c2a1-47de-adfd-5fd1e3376039`, slug `lab-mcp`, provider 8, `policy_engine_mode=any`) |
+| App-access policies (OR) | (1) **"MCP LDAP Access — Allow MCP Tier Groups"** (pk `38508275-…`, the P1 policy reused, binding `0b12f356-…`); (2) **"MCP OAuth2 Access - Tier Groups or Machine Client"** (pk `ad86b067-74c2-4240-8dbd-c055837db549`, binding `92a6e31a-…`): allows the four tier groups **or** an unauthenticated request **or** authentik's per-app machine pseudo-user (`ak-<provider-name>-client_credentials`) |
+| Client credentials | provider's own `client_id`/`client_secret` (GET `/api/v3/providers/oauth2/8/`); stored in Vault `secret/lab-mcp-oauth` + `~/gateway-stack/gitops/shannon.env` as `LAB_MCP_OAUTH_CLIENT_ID` / `LAB_MCP_OAUTH_CLIENT_SECRET` / `LAB_MCP_OAUTH_INTROSPECT_URL` |
+| Machine identity | pseudo-user **`ak-lab-mcp-client_credentials`** (uid 15, service account, auto-created on first client_credentials mint) added to **`lab-admins`** → machine tokens carry `groups: ["lab-admins"]` → admin tier. Per-consumer clients: create one provider per machine consumer; each gets its own pseudo-user whose group membership defines its tier. |
+
+**Verified behaviours (curl, live):**
+- `POST /application/o/token/` with `grant_type=client_credentials&client_id=…&client_secret=…&scope=profile` → 200, JWT access token.
+- `POST /application/o/introspect/` **requires client authentication** (`client_secret_post` or Basic): without it, `{"active": false}` — `lab_mcp` must always send its own client credentials when introspecting.
+- With client auth: `{"active": true, "sub": "ak-lab-mcp-client_credentials", "groups": ["lab-admins"], …}`.
+
+**Gotchas found (do not re-derive):**
+1. **client_credentials fails `invalid_grant` ("User not authenticated for application") with only tier-group policies bound.** The grant evaluates the app policy engine against authentik's *pseudo-user* (`ak-…-client_credentials`, a real active User), not an anonymous user — so an expression must explicitly allow the pseudo-user (see policy `ad86b067` above). Source: `authentik/providers/oauth2/token/base.py::check_policy_access`.
+2. **The `groups` claim requires `scope=profile` at mint time** — the built-in "OAuth Mapping: OpenID 'profile'" already emits `groups` from `request.user.groups.all()`. There is **no** separate groups property mapping; do not create one (a custom scope mapping appends duplicates — verified and removed).
+3. REST API cannot create property mappings (`/propertymappings/all/` is GET/DELETE-only); scope mappings live at `/api/v3/propertymappings/provider/scope/`. Not needed here, but noted.
+4. Group membership changes for the pseudo-user: use `POST /api/v3/core/groups/<uuid>/add_user/` with body `{"pk": <user_pk>}` (there is no `groups/<uuid>/users/` collection endpoint).
