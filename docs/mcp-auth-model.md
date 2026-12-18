@@ -385,3 +385,20 @@ The OpenHands `agent-tools/mcp.py` helper now authenticates via OAuth2 client_cr
 - shannon + oppy host-run `mcp.py whoami` → `subject: ak-lab-mcp-openhands-client_credentials`, roles `[mcp-user, mcp-operator, mcp-admin]` (OAuth2 path, no fallback message).
 - Fallback paths on shannon: `mcp-oauth.env` removed → static `mcp-token` used; bogus creds → stderr message + static fallback. Both return `subject: static:e793993f…` as expected.
 - oppy reaches authentik + the gateway across hosts (mint succeeds from oppy).
+
+### 2026-12-17 (P1.2, step 4) — static entries 2 & 3 removed from `MCP_AUTH_TOKEN`
+
+After step 3 verification, both migrated static tokens were removed. `MCP_AUTH_TOKEN` now holds **one entry: the break-glass admin token** (entry 1, also the token `deploy-mcp.sh`'s smoke test uses).
+
+**Where the token actually lives (gotcha):** the running `lab_mcp` container is Portainer/GitOps-managed (`name: shannon-stack`) and reads its env from `~/gateway-stack/gitops/shannon.env` (per-service `env_file`), **not** `~/gateway-stack/.env` (that file only feeds the legacy local compose). Both files were trimmed; keep them in sync. Backups: `<file>.bak-20261217-p12s4` on shannon.
+
+**Recreate procedure (GitOps path, no rebuild needed for env-only changes):**
+`sed "s|/var/lab/gitops/|$HOME/gateway-stack/gitops/|g" hosts/shannon/docker-compose.yml` into a temp dir, then `docker compose up -d --force-recreate --no-deps lab_mcp` from there (same as `deploy-mcp.sh` does for code changes).
+
+**Verified live after recreate:**
+- Kept break-glass entry → HTTP 200 on `/mcp` initialize.
+- Removed entry 2 (former OpenHands service token) → **401**.
+- Removed entry 3 (orphaned operator token) → **401**.
+- OAuth2 path unaffected: `mcp.py whoami` still returns `ak-lab-mcp-openhands-client_credentials` with admin roles on shannon (and oppy).
+
+**Residual notes:** `agent-tools/mcp-token` on shannon/oppy now contains a rotated-invalid value — harmless dead fallback weight; the `mcp.py` OAuth2 path is canonical. Shannon `~/.copilot/mcp.json` still holds a stale pre-rotation Bearer (rotated-invalid, 401s) — replaced by the human device-flow helper in step 5.
