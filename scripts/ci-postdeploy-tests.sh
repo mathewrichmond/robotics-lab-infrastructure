@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+# =============================================================================
+# ci-postdeploy-tests.sh — CI test step: probe every host after a deploy.
+# Runs on shannon (the gateway). Invoked by .github/workflows/ci-deploy.yml
+# after ci-redeploy.sh, or by hand.
+# -----------------------------------------------------------------------------
+# Two probe kinds (ci/probes.yml):
+#   http      — curl the URL; 2xx/3xx passes, optionally + expect_body match
+#               and forbid_body (body must NOT contain a marker). With
+#               fail_on_status: false the status code is advisory and
+#               expect_body alone decides (used by the vault probe, which
+#               answers 403 without a token).
+#   container — the named container is Running on its host
+# `host: gateway` probes run on this machine; `host: <endpoint-id>` container
+# probes list the node's containers through the Portainer edge API (proven
+# path: GET /api/endpoints/<id>/docker/containers/json). Node HTTP probes run
+# via `docker exec` in an existing container on that node (create at
+# /api/endpoints/<id>/docker/containers/<name>/exec, start at
+# /docker/exec/<id>/start) — fermi's firewall blocks LAN-inbound, so
+# node-local probes are the only portable ones.
+#
+# Usage:
+#   ./scripts/ci-postdeploy-tests.sh            # all probes
+#   ./scripts/ci-postdeploy-tests.sh --quick    # gateway-only probes (pre-gate)
+#
+# Env overrides: PORTAINER_URL, PORTAINER_ADMIN_USER, PORTAINER_ADMIN_PASSWORD
+# (same resolution as gitops-setup.sh / ci-redeploy.sh).
+# Exit: 0 = all probes passed, 1 = at least one failed.
+# =============================================================================
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+GATEWAY_ENV="${GATEWAY_ENV:-$HOME/gateway-stack/.env}"
+PROBES="${PROBES:-$REPO_ROOT/ci/probes.yml}"
+
+log()  { echo "[ci-test] $*"; }
+fail() { echo "::error::ci-test: $*" >&2; FAILED=1; }
+
+command -v curl >/dev/null || { echo "curl required" >&2; exit 1; }
+command -v python3 >/dev/null || { echo "python3 required" >&2; exit 1; }
+[[ -f "$PROBES" ]] || { echo "missing probes file $PROBES" >&2; exit 1; }
+
+# --- Portainer credentials + API (same pattern as ci-redeploy.sh) ------------
+if [[ -f "$GATEWAY_ENV" ]]; then
+    while IFS='=' read -r k v; do
+        case "$k" in
+            PORTAINER_URL|PORTAINER_ADMIN_USER|PORTAINER_ADMIN_PASSWORD)
+                export "$k=${v%\"}" ;;
+        esac
+    done < <(grep -E '^(PORTAINER_URL|PORTAINER_ADMIN_USER|PORTAINER_ADMIN_PASSWORD)=' "$GATEWAY_ENV" 2>/dev/null || true)
+fi
+if [[ -z "${PORTAINER_ADMIN_USER:-}" ]] && grep -q '^PORTAINER_USERNAME=' "$GATEWAY_ENV" 2>/dev/null; then
+    export PORTAINER_ADMIN_USER="$(grep -E '^PORTAINER_USERNAME=' "$GATEWAY_ENV" | cut -d= -f2- | tr -d '"')"
+    export PORTAINER_ADMIN_PASSWORD="${PORTAINER_ADMIN_PASSWORD:-$(grep -E '^PORTAINER_PASSWORD=' "$GATEWAY_ENV" | cut -d= -f2- | tr -d '"')}"
+fi
+BASE_URL="${PORTAINER_URL:-http://localhost:9000}"; BASE_URL="${BASE_URL%/}"
+export BASE_URL
+
+portainer_api() { # portainer_api <method> <path> [json-body] -> body on stdout
+    # Portainer rejects bodyless POSTs with 400 "Invalid request payload: EOF",
+    # so every call must carry an explicit JSON body (default "{}").
+    python3 - "$1" "$2" "${3:-{}}" <<'PY'
+import json, os, sys, urllib.request, urllib.error
+method, path, body = sys.argv[1], sys.argv[2], sys.argv[3]
+data = body.encode() if method != "GET" else None
+req = urllib.request.Request(os.environ["BASE_URL"] + path, data=data, method=method)
+req.add_header("Content-Type", "application/json")
+tok = os.environ.get("PORTAINER_TOKEN", "")
+if tok: req.add_header("Authorization", "Bearer " + tok)
+try:
+    with urllib.request.urlopen(req, timeout=60) as r:
+        print(r.read().decode())
+except urllib.error.HTTPError as e:
+    sys.stderr.write("ERR %s %s\n" % (e.code, e.read().decode()[:200]))
+    sys.exit(1)
+except Exception as e:
+    sys.stderr.write("ERR %s\n" % e)
+    sys.exit(1)
+PY
+}
+
+login() {
+    local resp tok
+    resp=$(curl -s -m 10 -X POST "$BASE_URL/api/auth" -H 'Content-Type: application/json' \
+        -d "{\"username\":\"${PORTAINER_ADMIN_USER:-admin}\",\"password\":\"${PORTAINER_ADMIN_PASSWORD:-}\"}") || return 1
+    tok=$(python3 -c 'import sys,json;print(json.load(sys.stdin).get("jwt",""))' <<<"$resp" 2>/dev/null || true)
+    [[ -n "$tok" ]] || return 1
+    export PORTAINER_TOKEN="$tok"
+}
+
+# --- node helpers via Portainer edge API --------------------------------------
+# Container listing (proven path). $1 endpoint-id -> newline-separated names.
+node_container_names() {
+    portainer_api GET "/api/endpoints/$1/docker/containers/json" \
+        | python3 -c 'import sys,json
+for c in json.load(sys.stdin):
+    for n in c.get("Names") or []:
+        print(n.lstrip("/"))' 2>/dev/null
+}
+
+# Run a command inside an EXISTING container on a node; command output lands
+# on stdout. Docker exec is container-scoped: create at
+# /containers/<name>/exec, then start at /exec/<id>/start (the stream comes
+# back from the start call — verified live on fermi 2026-12-18).
+# $1 endpoint-id, $2 container name, $3 shell command string.
+node_exec() { # <endpoint-id> <container> <command>
+    local ep="$1" cont="$2" cmd="$3" execid create_resp
+    create_resp=$(portainer_api POST "/api/endpoints/$ep/docker/containers/$cont/exec" \
+        "$(python3 -c 'import json,sys; print(json.dumps({"AttachStdout":True,"AttachStderr":True,"Cmd":["/bin/sh","-c",sys.argv[1]]}))' "$cmd")") || {
+        echo "node_exec: exec create failed on $ep/$cont" >&2; return 1; }
+    execid=$(printf '%s' "$create_resp" | python3 -c 'import sys,json; print(json.load(sys.stdin).get("Id",""))' 2>/dev/null)
+    [[ -n "$execid" ]] || { echo "node_exec: exec create failed on $ep/$cont" >&2; return 1; }
+    portainer_api POST "/api/endpoints/$ep/docker/exec/$execid/start" \
+        "$(python3 -c 'import json,sys; print(json.dumps({"Detach":False,"Tty":False}))')"
+}
+
+# --- probe implementations -----------------------------------------------------
+probe_http_gateway() { # <url> <expect_body> <timeout> <retries> <fail_on_status> <expect_any> <forbid_body>
+    local url="$1" expect="$2" t="${3:-10}" n="${4:-3}" fos="${5:-true}" any="${6:--}" forbid="${7:--}" i code body
+    for i in $(seq 1 "$n"); do
+        body=$(curl -s -w '\n%{http_code}' --max-time "$t" "$url" 2>/dev/null) || body=$'\n000'
+        code="${body##*$'\n'}"
+        body="${body%$'\n'*}"
+        # fail fast (no retry) on a forbidden body marker
+        if [[ -n "$forbid" && "$forbid" != "-" && "$body" == *"$forbid"* ]]; then
+            return 2
+        fi
+        # pass if: status listed in expect_any, or (2xx/3xx or advisory-status
+        # with a matching expect_body), or plain 2xx/3xx with no expect
+        if [[ ",${any}," == *",${code},"* ]]; then
+            return 0
+        fi
+        if [[ -n "$expect" && "$expect" != "-" ]]; then
+            if { [[ "$code" =~ ^(2|3) ]] || [[ "$fos" == "false" ]]; } && [[ "$body" == *"$expect"* ]]; then
+                return 0
+            fi
+        else
+            [[ "$code" =~ ^(2|3) ]] && return 0
+        fi
+        sleep 5
+    done
+    return 1
+}
+
+probe_container_gateway() { # <container>
+    docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$1"
+}
+
+FAILED=0
+PASSED=0
+QUICK=0
+[[ "${1:-}" == "--quick" ]] && QUICK=1
+
+# Parse probes.yml — PyYAML when available, else the minimal indent parser
+# below (probes are flat lists of scalar key: value pairs).
+parse_probes() {
+    python3 - "$PROBES" "$QUICK" <<'PY'
+import sys
+probes_file, quick = sys.argv[1], sys.argv[2] == "1"
+try:
+    import yaml
+    docs = list(yaml.safe_load_all(open(probes_file)))
+    probes = docs[0]["probes"]
+except ImportError:
+    probes = []
+    cur = None
+    in_probes = False
+    for raw in open(probes_file):
+        line = raw.rstrip("\n")
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped == "probes:":
+            in_probes = True
+            continue
+        if not in_probes:
+            continue
+        if stripped.startswith("- "):
+            cur = {}
+            probes.append(cur)
+            stripped = stripped[2:]
+        if cur is None:
+            continue
+        if ":" in stripped:
+            k, _, v = stripped.partition(":")
+            v = v.strip().strip('"')
+            cur[k.strip()] = v
+for p in probes:
+    if quick and p.get("host") != "gateway":
+        continue
+    print("|".join(str(p.get(k, d)) for k, d in [
+        ("name", "?"), ("host", "gateway"), ("kind", "http"), ("url", "-"),
+        ("container", "-"), ("expect_body", "-"), ("timeout_s", "10"),
+        ("retries", "3"), ("fail_on_status", "true"), ("expect_any", "-"),
+        ("forbid_body", "-")]))
+PY
+}
+
+login || { log "ERROR: Portainer login failed — node probes need the API"; }
+
+while IFS='|' read -r name host kind url container expect t n fos any forbid; do
+    [[ -z "$name" ]] && continue
+    case "$kind" in
+        http)
+            if [[ "$host" == "gateway" ]]; then
+                probe_http_gateway "$url" "$expect" "$t" "$n" "${fos:-true}" "${any:--}" "${forbid:--}"
+                rc=$?
+                if [[ $rc -eq 0 ]]; then
+                    log "PASS $name ($url)"
+                    PASSED=$((PASSED+1))
+                elif [[ $rc -eq 2 ]]; then
+                    fail "$name: $url body contains forbidden marker '${forbid}'"
+                else
+                    fail "$name: $url did not become healthy"
+                fi
+            else
+                # node-local http probe via docker exec in an existing container
+                out=$(node_exec "$host" "$container" "curl -s -o /dev/null -w '%{http_code}' --max-time $t '$url'" 2>/dev/null)
+                if [[ "$out" =~ ^[23] ]]; then
+                    log "PASS $name (node $host: $url)"
+                    PASSED=$((PASSED+1))
+                else
+                    fail "$name: node $host probe of $url got '$out'"
+                fi
+            fi
+            ;;
+        container)
+            if [[ "$host" == "gateway" ]]; then
+                if probe_container_gateway "$container"; then
+                    log "PASS $name (container $container)"
+                    PASSED=$((PASSED+1))
+                else
+                    fail "$name: container $container not running on gateway"
+                fi
+            else
+                # single listing per probe: match the pinned container_name
+                if node_container_names "$host" | grep -qx "$container"; then
+                    log "PASS $name (node $host: container $container)"
+                    PASSED=$((PASSED+1))
+                else
+                    fail "$name: container $container not running on node $host"
+                fi
+            fi
+            ;;
+        *)
+            fail "$name: unknown probe kind '$kind'"
+            ;;
+    esac
+done < <(parse_probes)
+
+log "done: passed=$PASSED failed=$FAILED"
+exit "$FAILED"
