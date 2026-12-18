@@ -174,4 +174,4 @@ Until then, leave the profile off. Do not treat the A2000 as a live part of the 
 - [hosts/oppy/.env.template](.env.template)
 - [hosts/oppy/vllm-entrypoint.sh](vllm-entrypoint.sh)
 - [docs/scaling-inference-nodes.md](../../docs/scaling-inference-nodes.md)
-- [hosts/oppy/config/litellm-config.yaml](config/litellm-config.yaml)
+- [hosts/oppy/config/litellm-config.yaml](config/litellm-config.yaml) — ⚠ retired 2026-12-17 (stale qwen3.8 lanes); production router config is [hosts/shannon/services/litellm/config.yaml](../shannon/services/litellm/config.yaml)
