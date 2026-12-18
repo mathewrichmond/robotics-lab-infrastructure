@@ -56,7 +56,7 @@ The entire stack is hosted in a system-standard directory to ensure path stabili
 | Authentik Worker | authentik\_worker | N/A | Background | N/A | N/A |
 | Authentik Outpost | ldap\_outpost | 389, 6636 | LDAP | N/A | N/A |
 | Prometheus | core\_prometheus | 9090 | Active |  | [http://shannon.local:9090](http://shannon.local:9090) |
-| code-server Web IDE | dev\_code\_server | 8443 | Dev Plane | [https://code.robotics-lab.org](https://code.robotics-lab.org) | [http://shannon.local:8443](http://shannon.local:8443) |
+| ~~code-server Web IDE~~ | *retired 2026-12-18* | — | — | *removed — use OpenHands* | — |
 | Dockge (stack UI) | core\_dockge | 5001 | Dev Plane | [https://docker.robotics-lab.org](https://docker.robotics-lab.org) | [http://shannon.local:5001](http://shannon.local:5001) |
 
 # **Code Files**
@@ -304,42 +304,19 @@ docker-compose down --remove-orphans
 docker-compose up -d --force-recreate
 ```
 
-## **Dev Plane (code-server Web IDE + Dockge)**
+## **Dev Plane (Dockge)**
 
-Self-hosted VS Code in the browser (iPad/iPhone via Safari PWA) plus a touch-first
-compose-stack manager. Both run in the gateway stack and are routed through NPM;
-the NPM rules **require "Websockets Support" enabled** (VS Code depends on persistent
-WebSocket streams).
+A touch-first compose-stack manager running in the gateway stack and routed through NPM.
 
 | Piece | Container | Subdomain | Notes |
 | :--- | :--- | :--- | :--- |
-| Web IDE + agent host | `dev_code_server` (image `lab-code-server:latest` = linuxserver/code-server + docker CLI, built from `hosts/shannon/code-server.Dockerfile`) | `code.robotics-lab.org` | Password = `CODE_SERVER_PASSWORD` in `~/gateway-stack/.env` (Ansible-vaulted). Workspace `/config/workspace`; Cline/Roo Code/Continue pre-installed via `services/code-server/config/.openvscode-server/extensions`. |
 | Stack manager | `core_dockge` (`louislam/dockge:1`) | `docker.robotics-lab.org` | `DOCKGE_STACKS_DIR=/Users/labadmin/gateway-stack` — edits the live stack's compose file from Safari; Portainer (`portainer.robotics-lab.org`) remains the full controller. |
 
-**What the IDE can reach** (by design):
-- **Local Colima Docker** — `/var/run/docker.sock` mounted, so `docker ps`/`logs`/`build` work from the in-IDE terminal.
-- **Every lab node over SSH** — `/Users/labadmin/.ssh` mounted read-only; `known_hosts` pre-seeded (see `SETUP.md`).
-- **The live stack tree** — `~/gateway-stack` at `/config/workspace/gateway-stack`, so the agent edits the same compose the gateway runs.
-- **Remote Docker daemons via contexts** (register once in the in-IDE terminal):
-  ```shell
-  docker context create spark --docker "host=ssh://labadmin@192.168.0.163"
-  docker context create fermi --docker "host=ssh://labadmin@192.168.0.148"
-  docker --context spark ps
-  ```
-- **Local LLM endpoints for the agents** — Spark vLLM at `http://192.168.0.163:8000/v1` (OpenAI-compatible), Triton at `http://192.168.0.163:9000`. Point Cline/Roo Code "API Provider" at these for fully local agent runs.
-
-**Operate:**
-```shell
-# (from Shannon) image rebuild after Dockerfile changes:
-cd ~/gateway-stack
-DOCKER_HOST="unix://$HOME/.colima/default/docker.sock" /usr/local/bin/docker-compose build code-server
-# restart/recreate a single dev service:
-DOCKER_HOST="unix://$HOME/.colima/default/docker.sock" /usr/local/bin/docker-compose up -d --force-recreate code-server dockge
-# rotate the IDE password: change vault_code_server_password in provisioning/ansible/vars/vault.yml,
-# re-render .env (ansible) or append CODE_SERVER_PASSWORD to ~/gateway-stack/.env, then recreate dev_code_server.
-```
-
-**iPad PWA:** open `https://code.robotics-lab.org` in Safari → Share → Add to Home Screen. Launches standalone (no browser chrome); hardware keyboard shortcuts work cleanly.
+> **code-server Web IDE: RETIRED (2026-12-18).** The container, `code.robotics-lab.org` NPM proxy
+> host, and the authentik application/provider were all removed — it was superseded by OpenHands
+> ([https://openhands.robotics-lab.org](https://openhands.robotics-lab.org)) behind authentik SSO.
+> `code-server.Dockerfile` remains in the repo for historical reference only. Use OpenHands or
+> SSH + your editor of choice for agent work instead.
 
 ## **Utilities**
 

@@ -1,7 +1,7 @@
 # Security & Authentication
 
-**Last verified against code on 2026-08-30**
-<!-- Sources checked: hosts/shannon/docker-compose.yml, provisioning/ansible/templates/sssd.conf.j2 -->
+**Last verified against code on 2026-12-18**
+<!-- Sources checked: hosts/shannon/docker-compose.yml, hosts/spark-902f/docker-compose.yml, hosts/fermi/docker-compose.yml, provisioning/ansible/templates/sssd.conf.j2, live authentik postgres (authentik_core_application / *_provider tables) -->
 
 Local lab subdomains run behind trusted TLS encryption entirely within the private network perimeter. This keeps dashboards secure and prevents data exposure to the public wide area internet connection.
 
@@ -34,3 +34,30 @@ To prevent file permission errors or account synchronization bugs across matchin
 * **Asustor NAS Client Integration:** Linked to the active directory via ADM **Access Control \> Domain/LDAP** on fermi.local. Shared folder access control lists inherit this user tree directly, assigning explicit storage read/write boundaries to user identities.
 * **Linux Client Interception (spark-902f.local):** Bound to the central LDAP endpoint using the System Security Services Daemon (SSSD) and Pluggable Authentication Modules (PAM). The local kernel passes initial shell authentication requests to shannon.local to match users and handle permissions. SSSD configuration is managed via [`provisioning/ansible/templates/sssd.conf.j2`](../provisioning/ansible/templates/sssd.conf.j2). Fermi consumes identity through its ADM domain binding above instead of SSSD.
 * **Ubuntu Inference Workstation (oppy.local):** Re-imaged from Windows (2026-10-01) — now has full Linux break-glass parity with the other nodes: local `labadmin` (UID 1001) plus the maintenance SSH key, public-key-only sshd (see BREAKGLASS.md model). It sits in the `[compute]` Ansible inventory group, so the same SSSD/Authentik LDAP integration + break-glass key injection as spark applies via the common/compute roles; [`hosts/oppy/setup.sh`](../hosts/oppy/setup.sh) handles the non-privileged bring-up (vLLM on the RTX 5090 + Netdata + Portainer Edge).
+
+## Single Sign-On Application Matrix
+
+Web apps and services are onboarded into authentik with one of **three integration mechanisms**. Pick the lightest one that the application supports; everything shares the same authentik user directory, so a single login covers the whole lab.
+
+| Application | Slug | Mechanism | How the user logs in | Session model |
+|---|---|---|---|---|
+| OpenHands | `openhands` | **Outpost proxy (forward-auth)** | Browser hits the app → outpost calls authentik `/if/...` → redirect to the authentik login flow. | **Shared cookie SSO** — once you authenticate to authentik, every proxy-mode app reuses the `authentik_session` cookie; no re-prompt. |
+| Open WebUI | `open-webui` | **Native OIDC** (`oauth2` provider) | Built-in "Sign in with OIDC" button on the login screen → redirect to authentik. | Own app session, minted from the authentik OIDC token. |
+| MinIO Console | `minio-console` | **Native OIDC** (STS/`mc` API) | `mc` CLI / S3 API clients authenticate via authentik tokens. | API/STS token per client. **See the console caveat below.** |
+| lab-mcp | `lab-mcp` | **Native OAuth2** (MCP/CLI client) | `mcp-user`/`mcp-operator`/`mcp-admin` roles backed by OAuth2 tokens. | Bearer token per client. |
+| lab-mcp-openhands | `lab-mcp-openhands` | **Native OAuth2** (OpenHands agent) | The OpenHands sandbox reaches lab-mcp with its own OAuth2 client. | Bearer token per agent run. |
+| LDAP Service | `ldap-service` | **LDAP provider** (not OAuth2) | Bind auth for LDAP-protocol apps (SSSD/PAM clients, Asustor ADM). | Per-bind session. |
+
+> **OpenHands is the only proxy-mode app today**, so it is the only one that benefits from cross-app cookie SSO in the browser. Native-OIDC apps (Open WebUI, MinIO) each open their *own* session from an authentik token, so you sign into each once per browser session — they do **not** share the outpost cookie. To reduce repeat prompts for native-OIDC apps, raise the global session lifetime under **authentik → System → Brands/Login flows** (the default flow's session duration), rather than proxying them.
+
+### MinIO console caveat (do not "fix" by forcing SSO)
+
+The MinIO **browser console** in the pinned release (`RELEASE.2025-09-07`, image `192.168.0.15:5000/lab/minio:latest`) only exposes a **form login** — there is no OIDC "Sign in" button in the web UI. The `minio-console` authentik app powers **STS / `mc` / S3-API** clients only, not the console login screen. This is a MinIO release limitation, not a misconfiguration. If a single-identity MinIO console login is ever required, the fix is to pin an older/newer MinIO release that renders the OIDC button and add it to the lab registry — not to change authentik.
+
+### Onboarding a new app (pattern)
+
+1. **Proxy-mode app (recommended for web dashboards):** create an authentik **Application + Proxy provider + outpost service**, copy the OpenHands outpost wiring in [`hosts/shannon/docker-compose.yml`](../hosts/shannon/docker-compose.yml) (outpost block), and front the app with NPM. The app sees the `X-authentik-username` header and never asks for its own credentials.
+2. **Native-OIDC app (has an "OIDC" login option):** create an **Application + OAuth2 provider**, set the provider's redirect URI to the app's callback, and feed the client id/secret + issuer URL through the app's env (D3 model: secrets in `/var/lab/gitops/<host>.env`, which lives on the gateway at `~/gateway-stack/gitops/<host>.env` and on the node — Portainer reads the **gateway-side** copy).
+3. **CLI/API tool:** create an **Application + OAuth2 provider** and document the token fetch in [`docs/service-registry.md`](./service-registry.md).
+
+After any provider change, redeploy the owning stack (see the `lab-gitops` skill) — and for shannon, run `python3 ~/gateway-stack/auto_unseal.py` after a forced redeploy (Vault re-seals).
