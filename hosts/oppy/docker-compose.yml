@@ -82,7 +82,7 @@ services:
     container_name: oppy_vllm
     ports:
       - "${VLLM_HOST_PORT:-8000}:8000"   # OpenAI-compatible HTTP API (matches client config verbatim)
-      - "${VLLM_METRICS_PORT:-9005}:8005"  # Prometheus metrics (external scrapers)
+      - "${VLLM_METRICS_PORT:-9005}:8000"  # Prometheus metrics (external scrapers) — vLLM serves /metrics on its API port 8000; the old ":8005" container port never bound, so the host :9005 target was down (found 2026-12-17).
     volumes:
       # HF-format weights from Fermi NAS — same export + dispatcher file-drop as
       # spark. Read-only inside the container. NFS is mounted at
@@ -304,7 +304,12 @@ services:
       - lab_network
 
   # ===========================================================================
-  # LITELLM — OpenAI-compatible ROUTER across spark-902f + oppy (final design)
+  # LITELLM — OpenAI-compatible ROUTER (oppy-local bring-up profile)
+  # ---------------------------------------------------------------------------
+  # ⚠ RETIRED 2026-12-17: the production router runs on shannon with
+  #   hosts/shannon/services/litellm/config.yaml — do NOT start this profile,
+  #   and its config (hosts/oppy/config/litellm-config.yaml) is stale
+  #   (qwen3.8 lanes). Kept off by default (compose profile "router").
   # ---------------------------------------------------------------------------
   # OFF by default (compose profile "router"). This is the stated end-state
   # entry point: clients send OpenAI requests to the router, which fans out to

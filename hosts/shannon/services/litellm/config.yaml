@@ -31,7 +31,11 @@
 #     per-host quantization variants are tagged via `model_info` metadata
 #     (family / variant / node / release) — see docs/model-naming-scheme.md.
 #   * Load-aware routing is active (latency-based-routing, below): both
-#     nodes' :9005 metrics are scraped into shannon's Prometheus.
+#     nodes' :9005 metrics are scraped into shannon's Prometheus. NOTE
+#     (2026-12-17): the :9005 scrape was DOWN since the nodes came up — the
+#     compose files published ":8005" but vLLM serves /metrics on its API
+#     port 8000. Fixed in compose (9005→container :8000); recreate the vllm
+#     services on both nodes for the Prometheus `vllm` job to come back UP.
 #
 # Clients (all pointed at http://192.168.0.15:4000/v1 or llm.robotics-lab.org):
 #   OpenHands (gateway dev plane), OpenWebUI (spark), code-server agents

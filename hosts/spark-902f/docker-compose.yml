@@ -90,7 +90,7 @@ services:
     container_name: spark_vllm
     ports:
       - "${VLLM_HOST_PORT:-8000}:8000"   # OpenAI-compatible HTTP API (matches outline client config verbatim)
-      - "9005:8005"                       # Prometheus metrics endpoint for netdata / external scrapers
+      - "9005:8000"                       # Prometheus metrics endpoint for netdata / external scrapers (vLLM serves /metrics on API port 8000; ":8005" never bound — found 2026-12-17)
     volumes:
       # HF-format weights from Fermi NAS — dispatcher/MLflow writes new versions here.
       # Read-only inside the container so a bad write can't corrupt live serving state;
