@@ -113,6 +113,23 @@ load-bearing notification path.
 | Resume polling (temporarily disable the DAG model) | `scripts/gitops-autoupdate.sh resume` — restores 60 s auto-deploy; do NOT merge while both are live (double-deploy race). |
 | Registry lost its tags | `gh workflow run build-images.yml` (mirrors re-push missing tags). |
 
+## PR gate & branch protection
+
+`.github/workflows/ci-pr-validate.yml` runs the same `validate` job on every
+pull request to main (no paths-ignore, so it fires on docs-only PRs too).
+The deploy DAG never runs on PR branches — deploys happen only on push to
+main after merge.
+
+To make CI mandatory, protect `main` in **Settings → Branches** (GitHub Free
+private repos have no API for branch protection/rulesets — UI only):
+
+- Pattern `main`; **Require a pull request before merging**.
+- **Require status checks to pass before merging** → add `validate`
+  (from *CI PR Validate*).
+- ⚠️ The dev plane (OpenHands) currently commits directly to main — either
+  add its account under *"Allow specified actors to bypass required pull
+  requests"* or switch it to PR flow, or protection will reject its pushes.
+
 ## History
 
 - 2026-12: pipeline built + live-drilled (validate/build/redeploy/test scripts
