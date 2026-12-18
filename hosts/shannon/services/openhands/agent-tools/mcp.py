@@ -15,28 +15,89 @@ Usage (from the sandbox, where the repo/agent-tools dir is mounted at
     python3 /home/user/agent-tools/mcp.py portainer_containers '{"endpointId":4,"state":"running"}'
     python3 /home/user/agent-tools/mcp.py promql_query '{"query":"up"}'
 
-Token: read from /home/user/agent-tools/mcp-token (mounted), or override with
-MCP_TOKEN / env. Server URL: 192.168.0.15:9100 (override with MCP_URL env).
+Token precedence:
+    1. MCP_TOKEN env override (static).
+    2. OAuth2 client_credentials mint (canonical path): client id/secret from
+       MCP_OAUTH_CLIENT_ID / MCP_OAUTH_CLIENT_SECRET env or an adjacent
+       mcp-oauth.env file (KEY=VALUE lines), minted with scope=profile against
+       MCP_TOKEN_URL (default http://192.168.0.15:9002/application/o/token/).
+    3. Static fallback: ./mcp-token file (break-glass while authentik is down).
+
+Server URL: 192.168.0.15:9100 (override with MCP_URL env).
 """
 from __future__ import annotations
 
 import json
 import os
 import sys
+import urllib.parse
 import urllib.request
 import uuid
 
 MCP_URL = os.environ.get("MCP_URL", "http://192.168.0.15:9100/mcp")
-TOKEN_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mcp-token")
+HERE = os.path.dirname(os.path.abspath(__file__))
+TOKEN_FILE = os.path.join(HERE, "mcp-token")
+OAUTH_ENV_FILE = os.path.join(HERE, "mcp-oauth.env")
+TOKEN_URL = os.environ.get(
+    "MCP_TOKEN_URL", "http://192.168.0.15:9002/application/o/token/"
+)
+
+
+def _oauth_creds() -> tuple[str, str] | None:
+    """Client id/secret from env, else from the adjacent mcp-oauth.env file."""
+    cid = os.environ.get("MCP_OAUTH_CLIENT_ID", "").strip()
+    csec = os.environ.get("MCP_OAUTH_CLIENT_SECRET", "").strip()
+    if cid and csec:
+        return cid, csec
+    if os.path.exists(OAUTH_ENV_FILE):
+        vals = {}
+        for line in open(OAUTH_ENV_FILE):
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            vals[k.strip()] = v.strip().strip('"')
+        cid = vals.get("MCP_OAUTH_CLIENT_ID", "")
+        csec = vals.get("MCP_OAUTH_CLIENT_SECRET", "")
+        if cid and csec:
+            return cid, csec
+    return None
+
+
+def _mint_oauth_token() -> str | None:
+    """Mint a fresh client_credentials token (scope=profile for the groups
+    claim). Access tokens are short-lived (1h), so mint per run; failures fall
+    through to the static fallback."""
+    creds = _oauth_creds()
+    if not creds:
+        return None
+    cid, csec = creds
+    body = urllib.parse.urlencode(
+        {"grant_type": "client_credentials", "client_id": cid,
+         "client_secret": csec, "scope": "profile"}
+    ).encode()
+    req = urllib.request.Request(
+        TOKEN_URL, data=body, headers={"Content-Type": "application/x-www-form-urlencoded"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            tok = json.loads(r.read().decode()).get("access_token", "")
+    except Exception as e:  # noqa: BLE001 — fall back, never hard-fail here
+        print("oauth2 mint failed (%s); falling back to static token" % e, file=sys.stderr)
+        return None
+    return tok or None
 
 
 def _token() -> str:
     t = os.environ.get("MCP_TOKEN", "").strip()
     if t:
         return t
+    t = _mint_oauth_token()
+    if t:
+        return t
     if os.path.exists(TOKEN_FILE):
         return open(TOKEN_FILE).read().strip()
-    sys.exit("no MCP token: pass MCP_TOKEN env or fill %s" % TOKEN_FILE)
+    sys.exit("no MCP token: MCP_TOKEN env, mcp-oauth.env client creds, or %s" % TOKEN_FILE)
 
 
 def _post(method: str, params: dict | None, session: str) -> tuple[dict, str]:
