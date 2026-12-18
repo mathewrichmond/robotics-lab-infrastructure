@@ -11,10 +11,9 @@ record `deployments/last-good.sha`, with revert-only rollback + alert issue on
 failure). Portainer CE on shannon remains the deploy engine: a **GitOps source**
 (`lab-infra`) + one **GitOps workflow per host** (artifact =
 `hosts/<hostdir>/docker-compose.yml` @ `main`, target = that host's edge endpoint),
-but the source's 60 s poll is **PAUSED** on the host workflows
-(`scripts/gitops-autoupdate.sh pause` repoints them to the unpolled
-`lab-infra-manual` source) — merges deploy only when the DAG says so. Manual
-escape hatch: `scripts/ci-redeploy.sh <node>` on shannon, then
+but the source's 60 s poll is **PAUSED** (its interval is set to `""`;
+`scripts/gitops-autoupdate.sh pause`) — merges deploy only when the DAG says
+so. Manual escape hatch: `scripts/ci-redeploy.sh <node>` on shannon, then
 `scripts/ci-postdeploy-tests.sh`. Contract:
 [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md);
 design + cutover history: [docs/gitops-central-ops-plan.md](../../docs/gitops-central-ops-plan.md).

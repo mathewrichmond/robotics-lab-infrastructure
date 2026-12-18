@@ -203,8 +203,9 @@ The deploy engine remains Portainer CE's native GitOps (no webhooks, no extra
 controller), but its 60 s polling is **paused** on the host workflows while the
 DAG is live — see [docs/ci-dag-deployment.md](docs/ci-dag-deployment.md):
 
-- **Source** `lab-infra`: the repo connection; host workflows are repointed to
-  the unpolled `lab-infra-manual` source so only CI deploys
+- **Source** `lab-infra`: the repo connection (holds the repo credentials).
+  Its 60 s poll is paused by setting its interval to `""` — only CI deploys
+  while paused, and forced redeploys (the DAG's deploy path) keep working
   (`scripts/gitops-autoupdate.sh status|pause|resume`).
 - **Workflow per host** (name = `<host>-stack`, e.g. `spark-stack`): deploys
   `hosts/<hostdir>/docker-compose.yml` at `main` to that host's edge endpoint.
