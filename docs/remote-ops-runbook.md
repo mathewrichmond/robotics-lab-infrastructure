@@ -27,7 +27,7 @@ Everything routes through Nginx Proxy Manager (`*.robotics-lab.org` → shannon)
 | `CODE_SERVER_PASSWORD` (IDE login) | `~/gateway-stack/.env` |
 | Portainer user/pass | `~/gateway-stack/.env` (`PORTAINER_USERNAME`/`PORTAINER_PASSWORD`) |
 | lab_mcp **OpenHands service** bearer token (admin tier, rotated 2026-12-17) | `~/gateway-stack/services/openhands/agent-tools/mcp-token` |
-| lab_mcp **break-glass** admin token | `~/gateway-stack/.env` (`MCP_AUTH_TOKEN`, first entry) |
+| lab_mcp **break-glass** admin token (monitored: `/metrics` counter + Prometheus alert `LabMCPBreakGlassAuth` on any use within 15m — see [mcp-auth-model.md](mcp-auth-model.md) P2 step 1) | `~/gateway-stack/.env` (`MCP_AUTH_TOKEN`, first entry) |
 | lab_mcp **OAuth2 client** (P1.1 — machine client_credentials + human device_code tokens) | Vault `secret/lab-mcp-oauth`; also `~/gateway-stack/gitops/shannon.env` as `LAB_MCP_OAUTH_CLIENT_ID`/`LAB_MCP_OAUTH_CLIENT_SECRET` |
 | `AUTHENTIK_API_TOKEN` (90-day API-intent token, valid to 2027-03-17) | `~/gateway-stack/.env` |
 | `VAULT_TOKEN` (30-day lab_mcp token; self-renews, but re-mint on 403) | `~/gateway-stack/.env` |
