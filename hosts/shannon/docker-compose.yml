@@ -116,6 +116,7 @@ services:
       - "9090:9090"
     volumes:
       - /Users/labadmin/gateway-stack/prometheus-config/prometheus.yml:/etc/prometheus/prometheus.yml:ro   # host-managed (Ansible-rendered); absolute path required for GitOps
+      - /Users/labadmin/gateway-stack/prometheus-config/rules:/etc/prometheus/rules:ro   # alert rules (Ansible-rendered from hosts/shannon/services/prometheus/); absolute path required for GitOps
       - prometheus_data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
