@@ -227,16 +227,32 @@ while IFS='|' read -r name host kind url container expect t n fos any forbid; do
             fi
             ;;
         container)
+            # container probes RETRY: the just-finished redeploy may still be
+            # recreating containers asynchronously (Portainer pulls then recreates
+            # after the redeploy API returns), and edge tunnels flake — a single
+            # listing/ps check false-fails (observed live in run 50354207182).
             if [[ "$host" == "gateway" ]]; then
-                if probe_container_gateway "$container"; then
+                ok=0
+                for i in $(seq 1 "${n:-3}"); do
+                    probe_container_gateway "$container" && { ok=1; break; }
+                    [[ $i -lt "${n:-3}" ]] && sleep 15
+                done
+                if [[ $ok -eq 1 ]]; then
                     log "PASS $name (container $container)"
                     PASSED=$((PASSED+1))
                 else
                     fail "$name: container $container not running on gateway"
                 fi
             else
-                # single listing per probe: match the pinned container_name
-                if node_container_names "$host" | grep -qx "$container"; then
+                # list the node's containers, retrying through edge-tunnel flakes
+                ok=0
+                for i in $(seq 1 "${n:-3}"); do
+                    if node_container_names "$host" | grep -qx "$container"; then
+                        ok=1; break
+                    fi
+                    [[ $i -lt "${n:-3}" ]] && sleep 10
+                done
+                if [[ $ok -eq 1 ]]; then
                     log "PASS $name (node $host: container $container)"
                     PASSED=$((PASSED+1))
                 else
