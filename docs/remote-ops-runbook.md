@@ -39,7 +39,7 @@ Everything routes through Nginx Proxy Manager (`*.robotics-lab.org` → shannon)
 | GitHub PAT (NOT embedded in the clone's remote URL — pass it explicitly) | `/Users/labadmin/tmp-ops/pt-github-token.txt` |
 | OpenHands pre-seed (LLM fields) | `~/gateway-stack/services/openhands/state/.openhands/settings.json` |
 
-**Shannon repo clone gotcha (2026-12-17):** `git pull` on `/Users/labadmin/robotics-lab-infrastructure` fails — the remote URL is plain HTTPS with no embedded credential. Update with: `git fetch "https://oauth2:$(cat /Users/labadmin/tmp-ops/pt-github-token.txt)@github.com/mathewrichmond/robotics-lab-infrastructure.git" main && git merge --ff-only FETCH_HEAD`.
+**Shannon repo clone (fixed 2026-12-17, GitOps P1):** `git pull` on `/Users/labadmin/robotics-lab-infrastructure` now works — remote is plain HTTPS (`https://github.com/mathewrichmond/robotics-lab-infrastructure.git`) with `credential.helper = store --file /Users/labadmin/robotics-lab-infrastructure/.git/gw-credentials` seeded from `~/tmp-ops/pt-github-token.txt` (format: `https://oauth2:<PAT>@github.com`). If pulls start failing (expired PAT), re-seed: `printf "https://oauth2:%s@github.com\n" "$(cat ~/tmp-ops/pt-github-token.txt)" > /Users/labadmin/robotics-lab-infrastructure/.git/gw-credentials && chmod 600 /Users/labadmin/robotics-lab-infrastructure/.git/gw-credentials`.
 
 ## Driving the lab without SSH (lab_mcp)
 
