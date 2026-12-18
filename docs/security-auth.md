@@ -50,9 +50,19 @@ Web apps and services are onboarded into authentik with one of **three integrati
 
 > **OpenHands is the only proxy-mode app today**, so it is the only one that benefits from cross-app cookie SSO in the browser. Native-OIDC apps (Open WebUI, MinIO) each open their *own* session from an authentik token, so you sign into each once per browser session — they do **not** share the outpost cookie. To reduce repeat prompts for native-OIDC apps, raise the global session lifetime under **authentik → System → Brands/Login flows** (the default flow's session duration), rather than proxying them.
 
+### Browser-facing authority: the domain, never the IP (2026-12-18)
+
+All browser-facing auth redirects use `https://authentik.robotics-lab.org` — the raw-IP form `http://192.168.0.15:9002` triggers a "Not secure" warning and must not appear in flows. Three pieces keep this true; keep them in sync:
+
+1. **Compose default** — `AUTHENTIK_HOST: ${OUTPOST_AUTHENTIK_HOST:-https://authentik.robotics-lab.org}` on `core_openhands_outpost` in [`hosts/shannon/docker-compose.yml`](../hosts/shannon/docker-compose.yml) (D3: the git-safe default IS the production value). `OUTPOST_AUTHENTIK_HOST` is set in both gateway env copies (`~/gateway-stack/.env` and `~/gateway-stack/gitops/shannon.env`).
+2. **Embedded-outpost DB config** — the outpost instance `_config` must carry `authentik_host` + `authentik_host_browser` = the domain (PATCH `/api/v3/outposts/instances/<uuid>/`); the 2026.8.2 outpost validates the OAuth token's `iss` claim against this value and loops on mismatch.
+3. **Split-horizon DNS pin** — `robotics-lab.org` now has a PUBLIC DNS record; the public IP does not hairpin from inside shannon's Colima VM, so any container using the domain as `AUTHENTIK_HOST` also carries `extra_hosts: authentik.robotics-lab.org:192.168.0.15` (same pattern as `nas_minio` on fermi).
+
+The cutover script `scripts/authentik-domain-cutover.sh --apply <url>` on shannon handles 1–2 together and verifies the redirect chain.
+
 ### MinIO console caveat (do not "fix" by forcing SSO)
 
-The MinIO **browser console** in the pinned release (`RELEASE.2025-09-07`, image `192.168.0.15:5000/lab/minio:latest`) only exposes a **form login** — there is no OIDC "Sign in" button in the web UI. The `minio-console` authentik app powers **STS / `mc` / S3-API** clients only, not the console login screen. This is a MinIO release limitation, not a misconfiguration. If a single-identity MinIO console login is ever required, the fix is to pin an older/newer MinIO release that renders the OIDC button and add it to the lab registry — not to change authentik.
+The MinIO **browser console** in the pinned release (`RELEASE.2025-09-07`, image `192.168.0.15:5000/lab/minio:latest`) only exposes a **form login** — there is no OIDC "Sign in" button in the web UI (re-verified from the served console bundle on 2026-12-18: the SPA renders only the credential form). The `minio-console` authentik app powers **STS / `mc` / S3-API** clients only, not the console login screen. This is a MinIO release limitation, not a misconfiguration. If a single-identity MinIO console login is ever required, the fix is to pin an older/newer MinIO release that renders the OIDC button and add it to the lab registry — not to change authentik. The OIDC wiring that WAS landed on 2026-12-18 (PR #5: `extra_hosts` pin for the authentik discovery doc in `hosts/fermi/docker-compose.yml`) stays in place for STS/`mc` clients.
 
 ### Onboarding a new app (pattern)
 
