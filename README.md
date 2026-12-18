@@ -193,15 +193,21 @@ Once these local snapshots are dropped onto your host filesystems, you can confi
 | LDAP Outpost | 389, 6636 | Authentik LDAP service for authentication |
 | Portainer Edge Agent | 9001 | Agent for remote host management |
 
-## Deployment via the CI DAG (merge-to-main)
+## Deployment via the CI DAG (PR → main)
 
-Merges to `main` deploy through `.github/workflows/ci-deploy.yml` —
+All changes go through a **pull request**: `.github/workflows/ci-pr-validate.yml`
+gates every PR (bash syntax, compose parse, probes/manifest sanity), and after
+merge the push to `main` deploys through `.github/workflows/ci-deploy.yml` —
 validate → build images → forced redeploy per host (shannon gateway LAST) →
 full probe suite → record `deployments/last-good.sha`; any deploy/test failure
 runs revert-only rollback (`scripts/ci-rollback.sh`) and files an alert issue.
+Direct pushes to `main` (e.g. the OpenHands dev plane, or repo hotfixes) also
+deploy — they just skip the PR-time gate. Branch protection to *require* the
+PR route is documented in [docs/ci-dag-deployment.md](docs/ci-dag-deployment.md)
+(GitHub UI step; not enforceable via API on this plan).
 The deploy engine remains Portainer CE's native GitOps (no webhooks, no extra
-controller), but its 60 s polling is **paused** on the host workflows while the
-DAG is live — see [docs/ci-dag-deployment.md](docs/ci-dag-deployment.md):
+controller), but its 60 s polling is **paused** while the DAG is live — see
+[docs/ci-dag-deployment.md](docs/ci-dag-deployment.md):
 
 - **Source** `lab-infra`: the repo connection (holds the repo credentials).
   Its 60 s poll is paused by setting its interval to `""` — only CI deploys

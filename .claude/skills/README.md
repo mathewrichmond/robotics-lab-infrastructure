@@ -12,7 +12,7 @@ Agent skills documenting how to use the robotics lab's canonical MCP endpoint (`
 | [lab-authentik-directory](lab-authentik-directory/SKILL.md) | Read-only user/app/outpost directory queries via authentik's internal API. |
 | [lab-upssnap-power](lab-upssnap-power/SKILL.md) | Device/port monitoring status plus the (guarded, best-guess-endpoint) power action tool. |
 | [lab-prometheus-monitoring](lab-prometheus-monitoring/SKILL.md) | Instant/range PromQL queries, scrape target health, alert rule state. |
-| [lab-gitops](lab-gitops/SKILL.md) | The merge-to-main deploy pipeline: Portainer GitOps sources/workflows, layered status model, debugging a deploy that didn't land, cutover/rollback contract. |
+| [lab-gitops](lab-gitops/SKILL.md) | The CI DAG deploy pipeline (PR-gated): GitHub Actions validate/build/deploy DAG, Portainer GitOps sources/workflows it drives, layered status model, debugging a deploy that didn't land, cutover/rollback contract. |
 
 ## How these skills are meant to be used
 
