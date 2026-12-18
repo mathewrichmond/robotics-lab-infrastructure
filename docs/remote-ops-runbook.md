@@ -163,7 +163,7 @@ tail /Users/labadmin/gateway-stack/logs/diskguard.log
 3. Router: `curl :4000/v1/chat/completions` with `LITELLM_MASTER_KEY`, `model:qwen3.8`, `max_tokens:200`, `reasoning_effort:low` → expect `content:"…ROUTER-OK"`.
 4. OpenHands: `curl :3001/api/settings` → `llm_model=openai/qwen3.8`; if empty, re-POST the 3 LLM fields (env vars are the durable fallback).
 5. lab_mcp: if `gitops_*` tools 401, `docker compose up -d --force-recreate lab_mcp`.
-6. SSO gate: `curl -D - http://192.168.0.15:9301/outpost.goauthentik.io/start | grep -i location` → must be a 302 to `http://192.168.0.15:9002/application/o/authorize/`.
+6. SSO gate: `curl -D - http://192.168.0.15:9301/outpost.goauthentik.io/start | grep -i location` → must be a 302 to the configured authentik authority (`https://authentik.robotics-lab.org/` since the 2026-12-17 domain cutover; formerly `http://192.168.0.15:9002/`).
 
 ## NPM 2.15 (cutover 2026-12-17) — operational notes
 

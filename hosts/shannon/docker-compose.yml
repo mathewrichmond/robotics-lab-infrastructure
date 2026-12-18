@@ -547,9 +547,15 @@ services:
       # (the browser lands on a colima-internal IP and the SSO login page
       # never loads). The VM's own published port satisfies both: containers
       # reach 192.168.0.15 through colima NAT, browsers over the LAN.
-      # For public-internet SSO later, set OUTPOST_AUTHENTIK_HOST in .env to
-      # the public authentik URL (https://authentik.robotics-lab.org) once
-      # public routing to the VM exists.
+      # The IP default exists only because the browser-facing URL must be
+      # reachable from user browsers; the domain form
+      # (https://authentik.robotics-lab.org) is fully live on the LAN already
+      # (NPM wildcard *.robotics-lab.org cert, ssl_forced, websocket upgrade
+      # on) and avoids the "Not secure" warning + plaintext OAuth redirect.
+      # To switch: set OUTPOST_AUTHENTIK_HOST=https://authentik.robotics-lab.org
+      # in the .env, recreate this service, then PATCH the outpost instance
+      # config authentik_host to the same URL (see below) and clear cookies
+      # for both hosts before testing.
       # Also (root-caused 2026-12-17): the 2026.8.2 Rust outpost validates the
       # OAuth token's iss claim against the *server-side instance config*
       # `authentik_host` of the "OpenHands Outpost" outpost, which defaults to
