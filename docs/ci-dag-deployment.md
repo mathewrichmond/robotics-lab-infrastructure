@@ -119,3 +119,4 @@ load-bearing notification path.
   all live-tested against shannon/fermi/oppy/spark; Vault unseal automated in
   the shannon leg; `ci-redeploy.sh` UNSEAL_TIMEOUT 300 s because gateway
   Vault can take >3 min to unseal after a forced redeploy under load).
+<!-- pr-validate workflow smoke test -->
