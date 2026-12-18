@@ -145,9 +145,9 @@ if $SMOKE; then
         http://shannon.local:9100/mcp) || true
     [[ "$CODE_NOAUTH" == "401" ]] && log_ok "Unauthenticated request rejected (HTTP 401)." || { echo "expected 401, got ${CODE_NOAUTH:-no-response}"; die "Auth not enforced?"; }
 
-    # MCP_AUTH_TOKEN may hold a comma-separated list of tokens (e.g. admin+operator);
-    # the handshake needs exactly ONE, so take the first entry.
-    TOKEN="$(grep '^MCP_AUTH_TOKEN=' "$ENV_FILE" | cut -d= -f2- | cut -d, -f1 | xargs)"
+    # MCP_AUTH_TOKEN may hold a comma-separated list of "token=role" entries;
+    # the handshake needs exactly ONE bare token, so take the first entry's token.
+    TOKEN="$(grep '^MCP_AUTH_TOKEN=' "$ENV_FILE" | cut -d= -f2- | cut -d, -f1 | cut -d= -f1 | xargs)"
     CODE_AUTH=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
         -H 'Content-Type: application/json' -H "Authorization: Bearer $TOKEN" \
         -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}' \
