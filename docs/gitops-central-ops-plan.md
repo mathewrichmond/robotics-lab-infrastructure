@@ -100,6 +100,13 @@ More moving parts; native sync covers it. Revisit only if sub-minute deploy or
 conditional/rollback automation is needed (the Portainer API still allows programmatic
 workflow control).
 
+> **Amendment (CI DAG, 2026-12):** the 60 s poll is no longer the deploy trigger.
+> `.github/workflows/ci-deploy.yml` (validate → build → forced redeploy → probes →
+> record-good/rollback) owns deploys; Portainer AutoUpdate polling is paused on the
+> host workflows via `scripts/gitops-autoupdate.sh` (repoint to the unpolled
+> `lab-infra-manual` source). Native GitOps remains the checkout/deploy engine.
+> Contract: [docs/ci-dag-deployment.md](ci-dag-deployment.md).
+
 **D2 — Gateway stack is not a GitOps workflow (yet).**
 `hosts/shannon/docker-compose.yml` has Colima/Mac-specific absolute paths
 (build context `/Users/labadmin/mcp`, volumes under `/Users/labadmin/gateway-stack`,
@@ -134,6 +141,11 @@ referenced by GitOps workflows contain only services.
 Stable project naming: each workload compose gets a top-level `name:` equal to the
 workflow name so local/manual deploys and Portainer deploys manage the *same*
 compose project (avoids duplicate containers on re-cutover).
+
+> **Amendment (CI DAG, 2026-12):** deploys of these workflows are now forced by
+> `ci-deploy.yml` (shannon last), not by the 60 s poll — see
+> [docs/ci-dag-deployment.md](ci-dag-deployment.md). `gitops-selftest` stays
+> poll-driven on purpose (canary for the GitOps path itself).
 
 **D6 — Authentik is the only IdP; access = groups.**
 Group model: `lab-admins` (exists) ⊃ `lab-devs` ⊃ `lab-users` (base, granted by
