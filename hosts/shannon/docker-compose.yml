@@ -406,15 +406,14 @@ services:
   # gateway) — docs/scaling-inference-nodes.md tier 2 (the config first lived
   # on oppy under profile "router"). Clients: dev_openhands below, OpenWebUI on
   # spark, and the code-server agents (Cline/Roo/Continue).
-  # Image pinned by digest (litellm 1.105.0 = main-latest as of 2026-10-06; the
-  # public tag list only exposes rolling main-* tags, so the digest IS the pin).
-  # Image pinned via the lab-registry mirror of the digest pin (litellm 1.105.0
-  # = main-latest as of 2026-10-06; the public tag list only exposes rolling
-  # main-* tags, so the source pin IS the digest):
-  #   ghcr.io/berriai/litellm@sha256:67831417c1415ec704b62b1fd75fa5efecd9b3dcec0ad15450e8e5ce4a3333e6
+  # Image pinned via the lab-registry mirror of a ghcr digest (the public tag
+  # list only exposes rolling main-* tags, so the source pin IS the digest):
+  #   litellm 1.114.0 (latest) =
+  #   ghcr.io/berriai/litellm@sha256:083269b7619034e75be8fbbd04aa05abadcdd509cc48b786338bd81bf5754ab4
+  #   (2026-12-17; prior: 1.105.0 @ sha256:67831417...e6, 2026-10-06)
   # To upgrade: pull that digest, re-tag as lab/litellm:<new>, push, update below.
   litellm:
-    image: 192.168.0.15:5000/lab/litellm:1.105.0
+    image: 192.168.0.15:5000/lab/litellm:1.114.0
     container_name: core_litellm
     restart: unless-stopped
     ports:
@@ -434,7 +433,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 1024M   # litellm proxy with router + config cache; single worker (2026-10-06: 512M was OOM-hung)
+          memory: 2048M   # litellm proxy with router + config cache; single worker (2026-10-06: 512M was OOM-hung; 2026-12-17: 1.114 idles ~900MiB — gc.freeze pins ~2.1M startup objects — so 1024M was ~86% and too tight)
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request,sys; r=urllib.request.urlopen('http://localhost:4000/health/liveliness', timeout=5); sys.exit(0 if r.status==200 else 1)"]
       interval: 30s

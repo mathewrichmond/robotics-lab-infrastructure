@@ -45,8 +45,8 @@ model_list:
   #     ~640 tok/s decode vs spark's ~35-45 at cutover, and latency-based
   #     routing sends standard traffic there while spark stays as redundancy /
   #     load-shift partner. oppy's window is 96K (measured 32 GiB fit); spark
-  #     serves 256K — big-context requests may need spark, which drop_params +
-  #     failover will surface.
+  #     serves 256K — big-context requests are routed to spark up front by the
+  #     router's pre-call context-window check (see router_settings below).
   - model_name: qwen4
     litellm_params:
       model: openai/qwen4
@@ -78,12 +78,34 @@ litellm_settings:
   request_timeout: 600
 
 router_settings:
-  # latency-based-routing: send each request to the currently lowest-latency
-  # deployment. With the two independent nodes (shared KV cache disabled) this
-  # naturally PREFERS the faster oppy for standard traffic while keeping spark
-  # in the pool; when oppy is loaded or down, requests shift to / fail over to
-  # spark. Efficient + redundant (2026-10-07: oppy-preferred, per operator).
+  # Smart single-interface routing across the two nodes (reworked 2026-12-17
+  # with the litellm 1.114 upgrade; one canonical `qwen4` front door):
+  #
+  #   1. latency-based-routing  — each request goes to the lowest-latency
+  #      healthy deployment. oppy decodes ~640 tok/s vs spark's ~35-45, so
+  #      standard traffic naturally PREFERS oppy while spark stays hot in the
+  #      pool; when oppy is loaded or down, traffic shifts to spark (and back
+  #      when it recovers).
+  #   2. enable_pre_call_checks — context-window-aware filtering: the router
+  #      tokenizes each prompt and drops deployments whose max_input_tokens
+  #      (96K on oppy / 256K on spark, auto-populated from /v1/models at
+  #      startup) can't fit it. >96K prompts go straight to spark instead of
+  #      dying on oppy and bouncing through failover retries.
+  #   3. session_affinity       — clients that send a session id
+  #      (x-litellm-session-id header or metadata.session_id) stick to the
+  #      deployment that served their first request for the TTL, preserving
+  #      vLLM prefix-cache locality across turns (KV caches are NOT shared
+  #      between nodes — different architectures). Falls back to the normal
+  #      strategy when the preferred deployment is down; no-op for clients
+  #      that send no session id.
+  #
+  # KV note: the 100 GbE oppy<->spark link is useless in the request path;
+  # node choice is per-request and cache-local. See docs/scaling-inference-nodes.md.
   routing_strategy: latency-based-routing
+  enable_pre_call_checks: true
+  optional_pre_call_checks:
+    - session_affinity
+  deployment_affinity_ttl_seconds: 3600
   num_retries: 2
   allowed_fails: 1                   # mark a backend down after 1 failure...
   cooldown_time: 30                  # ...and retry it after 30 s (failover)
