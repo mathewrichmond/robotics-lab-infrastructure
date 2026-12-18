@@ -30,6 +30,7 @@ set -euo pipefail
 DOMAIN="https://authentik.robotics-lab.org"
 AK_HOST="http://192.168.0.15:9002"          # direct container authority (preflight only)
 ENV_FILE="$HOME/gateway-stack/.env"
+GITOPS_ENV="$HOME/gateway-stack/gitops/shannon.env"   # canonical copy the GitOps compose reads
 OUTPOST_SVC="shannon-stack-core_openhands_outpost"
 MARKER="$HOME/gateway-stack/.domain-cutover.bak"
 INSTANCE_ID="e2275401"                      # prefix of the OpenHands Outpost instance uuid
@@ -47,13 +48,22 @@ die()  { printf 'FATAL: %s\n' "$*" >&2; exit 1; }
 
 [ -f "$ENV_FILE" ] || die "$ENV_FILE not found — run this on shannon as labadmin"
 g() { grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- ; }
-put_env() { # put_env KEY VALUE — set or append a key in the .env
-  local key="$1" val="$2"
-  if grep -qE "^${key}=" "$ENV_FILE"; then
-    sed -i '' "s|^${key}=.*|${key}=${val}|" "$ENV_FILE" 2>/dev/null \
-      || sed -i "s|^${key}=.*|${key}=${val}|" "$ENV_FILE"
+put_env() { # put_env FILE KEY VALUE — set or append a key
+  local file="$1" key="$2" val="$3"
+  if grep -qE "^${key}=" "$file"; then
+    sed -i '' "s|^${key}=.*|${key}=${val}|" "$file" 2>/dev/null \
+      || sed -i "s|^${key}=.*|${key}=${val}|" "$file"
   else
-    printf '%s=%s\n' "$key" "$val" >> "$ENV_FILE"
+    printf '%s=%s\n' "$key" "$val" >> "$file"
+  fi
+}
+# The GitOps stack reads ~/gateway-stack/gitops/shannon.env (byte-identical
+# copies on the node + portainer container per the D3 env model), NOT .env —
+# patch BOTH so the recreate and any future GitOps sync agree.
+sync_gitops_env() {
+  if [ -f "$GITOPS_ENV" ]; then
+    put_env "$GITOPS_ENV" OUTPOST_AUTHENTIK_HOST "$1"
+    say "also set OUTPOST_AUTHENTIK_HOST in $GITOPS_ENV (GitOps copy)"
   fi
 }
 
@@ -128,7 +138,8 @@ fi
 if [ "$MODE" = "rollback" ]; then
   [ -f "$MARKER" ] || die "no backup at $MARKER — cannot roll back"
   OUTPOST_AUTHENTIK_HOST="$(grep '^OUTPOST_AUTHENTIK_HOST=' "$MARKER" | cut -d= -f2-)"
-  put_env OUTPOST_AUTHENTIK_HOST "$OUTPOST_AUTHENTIK_HOST"
+  put_env "$ENV_FILE" OUTPOST_AUTHENTIK_HOST "$OUTPOST_AUTHENTIK_HOST"
+  sync_gitops_env "$OUTPOST_AUTHENTIK_HOST"
   api PATCH "/api/v3/outposts/instances/${INSTANCE_UUID}/" \
     "{\"config\":{\"authentik_host\":\"${OUTPOST_AUTHENTIK_HOST}/\"}}" >/dev/null
   docker compose -p shannon-stack --env-file "$ENV_FILE" up -d --force-recreate core_openhands_outpost \
@@ -141,7 +152,7 @@ fi
 if [ "$MODE" = "dry" ]; then
   say ""
   say "DRY RUN — would do:"
-  say "  1. put_env OUTPOST_AUTHENTIK_HOST=$DOMAIN in $ENV_FILE"
+  say "  1. set OUTPOST_AUTHENTIK_HOST=$DOMAIN in $ENV_FILE (and $GITOPS_ENV)"
   say "  2. api PATCH /api/v3/outposts/instances/$INSTANCE_UUID config.authentik_host -> $DOMAIN/"
   say "  3. recreate $OUTPOST_SVC and verify the redirect + issuer"
   say "Rerun with --apply to execute."
@@ -150,7 +161,8 @@ fi
 
 say "applying (backing up .env first)..."
 cp "$ENV_FILE" "$MARKER"
-put_env OUTPOST_AUTHENTIK_HOST "$DOMAIN"
+put_env "$ENV_FILE" OUTPOST_AUTHENTIK_HOST "$DOMAIN"
+sync_gitops_env "$DOMAIN"
 api PATCH "/api/v3/outposts/instances/${INSTANCE_UUID}/" \
   "{\"config\":{\"authentik_host\":\"${DOMAIN}/\"}}" >/dev/null \
   && say "instance config PATCHed" || say "WARN: PATCH failed — set config.authentik_host in the Outposts UI manually"
