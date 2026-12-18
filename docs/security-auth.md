@@ -60,6 +60,14 @@ All browser-facing auth redirects use `https://authentik.robotics-lab.org` — t
 
 The cutover script `scripts/authentik-domain-cutover.sh --apply <url>` on shannon handles 1–2 together and verifies the redirect chain.
 
+### Logout semantics (what "log out" does and doesn't clear)
+
+There is no single global logout across all apps today; each layer has its own session:
+
+* **Authentik session** — the SSO anchor. Ending it at `https://authentik.robotics-lab.org/logout/` (or via the authentik user menu) stops *new* proxy/OIDC authentications. Apps' existing sessions are NOT revoked — neither the outpost proxy nor Open WebUI's OIDC session tracks RP-initiated/back-channel logout end (verified 2026-12-18: WebUI's `/oauth/oidc/logout` returns 200 but has no back-channel wiring).
+* **Open WebUI session** — clearing it happens via WebUI's own sign-out or by restarting `spark_webui`; there is no OIDC-driven forced logout with the pinned WebUI release.
+* **Practical effect** — after an authentik logout, already-authenticated apps stay usable until their own sessions expire (Open WebUI: `OAUTH_TOKEN_*`/session lifetime; outpost proxy: `authentik_session` cookie lifetime). If a hard kill-switch is ever needed, raising session lifetimes DOWN and restarting the affected containers is the current mechanism; a true single-logout requires proxying every app through the outpost (cookie SSO) or waiting for back-channel logout support in the pinned releases.
+
 ### MinIO console caveat (do not "fix" by forcing SSO)
 
 The MinIO **browser console** in the pinned release (`RELEASE.2025-09-07`, image `192.168.0.15:5000/lab/minio:latest`) only exposes a **form login** — there is no OIDC "Sign in" button in the web UI (re-verified from the served console bundle on 2026-12-18: the SPA renders only the credential form). The `minio-console` authentik app powers **STS / `mc` / S3-API** clients only, not the console login screen. This is a MinIO release limitation, not a misconfiguration. If a single-identity MinIO console login is ever required, the fix is to pin an older/newer MinIO release that renders the OIDC button and add it to the lab registry — not to change authentik. The OIDC wiring that WAS landed on 2026-12-18 (PR #5: `extra_hosts` pin for the authentik discovery doc in `hosts/fermi/docker-compose.yml`) stays in place for STS/`mc` clients.
