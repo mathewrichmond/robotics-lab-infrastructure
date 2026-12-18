@@ -370,6 +370,36 @@ _oauth_cache: dict[str, tuple[float, Any]] = {}
 _oauth_cache_lock = threading.Lock()
 
 
+async def _authentik_groups_for(username: str) -> list[str] | None:
+    """Resolve a user's group NAMES via the authentik internal API.
+
+    The JWT `groups` claim is frozen at mint time, so revoking someone from a tier
+    group would not fail closed for up to a full token TTL if we trusted it alone.
+    A live lookup makes group removal effective within the introspect cache TTL.
+    Returns None when the user cannot be found or the API is unavailable.
+    """
+    if not AUTHENTIK_API_TOKEN or not username:
+        return None
+    headers = {"Authorization": f"Bearer {AUTHENTIK_API_TOKEN}"}
+    base = AUTHENTIK_BASE_URL
+    try:
+        resp = await client(base).get("/api/v3/core/users/", params={"username": username})
+        resp.raise_for_status()
+        results = resp.json().get("results") or []
+        if not results or not results[0].get("is_active", False):
+            return None
+        group_uuids = {str(g) for g in (results[0].get("groups") or [])}
+        resp = await client(base).get("/api/v3/core/groups/", params={"page_size": 200})
+        resp.raise_for_status()
+        names = [
+            g["name"] for g in (resp.json().get("results") or []) if str(g.get("pk")) in group_uuids
+        ]
+        return names
+    except Exception as exc:  # noqa: BLE001 - API failure must not grant access
+        print(f"[lab-mcp-server] authentik group lookup failed for {username!r}: {exc}")
+        return None
+
+
 async def oauth_introspect(token: str):
     """Verify an OAuth2 access token against authentik's introspection endpoint.
 
@@ -406,17 +436,22 @@ async def oauth_introspect(token: str):
         if resp.status_code == 200:
             data = resp.json()
             if data.get("active") is True:
-                roles = _oauth_roles_from_groups(data.get("groups"))
+                subject = str(
+                    data.get("preferred_username") or data.get("username") or data.get("sub") or "oauth2"
+                )
+                # Prefer a live group lookup (group removal then fails closed within
+                # the cache TTL); fall back to the JWT claim only when the authentik
+                # API is not reachable/configured.
+                live_groups = await _authentik_groups_for(subject)
+                groups = live_groups if live_groups is not None else data.get("groups")
+                roles = _oauth_roles_from_groups(groups)
                 if roles is not None:
-                    subject = str(
-                        data.get("preferred_username") or data.get("username") or data.get("sub") or "oauth2"
-                    )
                     exp = data.get("exp")
                     result = (subject, roles, int(exp) if isinstance(exp, (int, float)) else None)
                 else:
                     print(
                         f"[lab-mcp-server] OAuth2 token active but subject has no MCP tier group "
-                        f"(sub={data.get('sub')!r}, groups={data.get('groups')!r}) — denying."
+                        f"(sub={data.get('sub')!r}, groups={groups!r}) — denying."
                     )
         else:
             print(f"[lab-mcp-server] OAuth2 introspect returned HTTP {resp.status_code}")
