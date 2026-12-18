@@ -193,12 +193,19 @@ Once these local snapshots are dropped onto your host filesystems, you can confi
 | LDAP Outpost | 389, 6636 | Authentik LDAP service for authentication |
 | Portainer Edge Agent | 9001 | Agent for remote host management |
 
-## Deployment via Portainer GitOps (merge-to-main)
+## Deployment via the CI DAG (merge-to-main)
 
-Workload stacks deploy automatically from `main` using Portainer CE's native
-GitOps feature (no webhooks, no extra controller):
+Merges to `main` deploy through `.github/workflows/ci-deploy.yml` —
+validate → build images → forced redeploy per host (shannon gateway LAST) →
+full probe suite → record `deployments/last-good.sha`; any deploy/test failure
+runs revert-only rollback (`scripts/ci-rollback.sh`) and files an alert issue.
+The deploy engine remains Portainer CE's native GitOps (no webhooks, no extra
+controller), but its 60 s polling is **paused** on the host workflows while the
+DAG is live — see [docs/ci-dag-deployment.md](docs/ci-dag-deployment.md):
 
-- **Source** `lab-infra`: Portainer polls this repo on a 60 s interval.
+- **Source** `lab-infra`: the repo connection; host workflows are repointed to
+  the unpolled `lab-infra-manual` source so only CI deploys
+  (`scripts/gitops-autoupdate.sh status|pause|resume`).
 - **Workflow per host** (name = `<host>-stack`, e.g. `spark-stack`): deploys
   `hosts/<hostdir>/docker-compose.yml` at `main` to that host's edge endpoint.
   A canary workflow `gitops-selftest` runs an alpine container on shannon

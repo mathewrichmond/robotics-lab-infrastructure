@@ -1,0 +1,106 @@
+# =============================================================================
+# ci/probes.yml — endpoint probes for the post-deploy test step
+# -----------------------------------------------------------------------------
+# Consumed by scripts/ci-postdeploy-tests.sh. One doc, top-level key `probes`.
+#
+# Fields per probe:
+#   name        unique label
+#   host        gateway  = probe runs on the runner host (shannon) directly
+#               <id>     = Portainer endpoint id; probe runs ON that node via
+#                          the edge API (docker exec / node-local curl)
+#   kind        http | container
+#   url         (http) URL to probe; 2xx/3xx = pass
+#   container   (container) container that must be Running
+#   expect_body (http) optional substring that must appear in the response body
+#   timeout_s   (http) per-attempt timeout (default 10)
+#   retries     (http) attempts before failing (default 3, 5s apart)
+#   fail_on_status (http) false = status code is advisory, expect_body decides
+#                 (pass when expect_body matches on ANY status)
+#   expect_any  (http) comma-separated status codes that pass on their own
+#                 without a body match (e.g. "200,403" — vault answers 403
+#                 when unsealed but queried without a token)
+#   forbid_body (http) fail if the body contains this substring even when the
+#                 status was ok (e.g. vault '"sealed":true')
+#
+# Keep probes cheap and node-local: fermi's ADM firewall blocks LAN-inbound
+# to published ports, and node daemons vary — probing from the node itself
+# (via the Portainer edge API) is the only probe that works everywhere.
+# =============================================================================
+probes:
+  # --- gateway (shannon) — probed from the runner host directly -------------
+  - name: gateway-portainer
+    host: gateway
+    kind: http
+    url: http://localhost:9000/api/status
+  - name: gateway-prometheus
+    host: gateway
+    kind: http
+    url: http://localhost:9090/-/healthy
+  - name: gateway-npm
+    host: gateway
+    kind: http
+    url: http://localhost:81/
+  - name: gateway-registry
+    host: gateway
+    kind: http
+    url: http://192.168.0.15:5000/v2/
+  - name: gateway-mcp-metrics
+    host: gateway
+    kind: http
+    url: http://localhost:9100/metrics
+  # Vault answers /v1/seal-status with 503 + "sealed":true while SEALED; any
+  # other response means up and unsealed: 200 (with a token, body has
+  # "sealed":false) or 403 permission denied (no token). Both pass; forbid the
+  # sealed marker as the definitive fail signal.
+  - name: gateway-vault-unsealed
+    host: gateway
+    kind: http
+    url: http://localhost:8200/v1/seal-status
+    expect_body: "-"
+    expect_any: "200,403"
+    forbid_body: '"sealed":true'
+  - name: gateway-container-lab-registry
+    host: gateway
+    kind: container
+    container: lab_registry
+  - name: gateway-container-portainer
+    host: gateway
+    kind: container
+    container: portainer
+  - name: gateway-container-vault
+    host: gateway
+    kind: container
+    container: core_vault
+
+  # --- fermi (endpoint 5) -----------------------------------------------------
+  - name: fermi-nas-mlflow
+    host: "5"
+    kind: container
+    container: nas_mlflow
+  - name: fermi-nas-model-dispatcher
+    host: "5"
+    kind: container
+    container: nas_model_dispatcher
+  - name: fermi-nas-minio
+    host: "5"
+    kind: container
+    container: nas_minio
+
+  # --- spark (endpoint 4) ------------------------------------------------------
+  - name: spark-vllm
+    host: "4"
+    kind: container
+    container: spark_vllm
+  # NOTE: spark_triton is intentionally absent — it sits behind the compose
+  # profile "triton" (no arm64 triton image yet) and is not part of any
+  # deploy, so it must not be probed.
+
+  # --- oppy (endpoint 6) --------------------------------------------------------
+  - name: oppy-vllm
+    host: "6"
+    kind: container
+    container: oppy_vllm
+  - name: oppy-netdata
+    host: "6"
+    kind: container
+    container: oppy_netdata
