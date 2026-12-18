@@ -1,4 +1,12 @@
 # =============================================================================
+# ⚠ RETIRED (2026-12-17) — do NOT use. The production LiteLLM router runs on
+#   shannon from hosts/shannon/services/litellm/config.yaml (deployed via
+#   scripts/model-update/router-sync.sh). This oppy-local copy exists only for
+#   the off-by-default compose profile "router" (bring-up convenience); it was
+#   left on qwen3.8 lanes after the qwen4 cutover and MUST NOT be started.
+#   If the profile is ever needed, replace this file's model_list with a
+#   qwen4-only version mirroring shannon's config first.
+#
 # LiteLLM router config — fan-out across spark-902f + oppy (oppy's `router` profile)
 # -----------------------------------------------------------------------------
 # This is the end-state entry point from docs/scaling-inference-nodes.md: clients
