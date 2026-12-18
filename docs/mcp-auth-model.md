@@ -1,6 +1,6 @@
 # MCP Server — Authentication & Role Model
 
-**Last verified against live deployment on 2026-09-18** (FastMCP 4.0.5; LDAP login + role gating + admin-gated Vault reads all exercised end-to-end with real credentials)
+**Last verified against live deployment on 2026-12-17** (P0–P1.2 complete: OAuth2 introspection, device-flow helper, static-token deprecation — all exercised end-to-end; LDAP login + role gating + admin-gated Vault reads verified 2026-09-18)
 <!-- Sources checked: /Users/labadmin/mcp/mcp_server.py (~1040 lines), ~/gateway-stack/docker-compose.yml lab_mcp block, ~/gateway-stack/.env -->
 
 The `lab-mcp-server` (`http://shannon.local:9100/mcp`) exposes the gateway's core services as MCP tools for AI agents and scripts on any LAN host. This document describes **how authentication works**, **what each role can do**, and **the setup steps an operator must complete once per environment**. Read this before wiring a new client or granting access to another person.
@@ -50,7 +50,7 @@ Role names are configurable via env vars (`MCP_ROLE_USER`, `MCP_ROLE_OPERATOR`, 
 
 ## How credentials map to roles
 
-### Option A: Static bearer tokens (simplest, for scripts/agents you trust directly)
+### Option A: Static bearer tokens (break-glass only — deprecated for regular use)
 
 Set in `~/gateway-stack/.env`:
 
@@ -60,10 +60,10 @@ MCP_AUTH_TOKEN=<token1>[,<token2>=<role>,...]
 
 - An entry **without** an explicit role defaults to the highest tier (`mcp-admin`) — this is intentional backward-compatibility so existing clients keep working unchanged after auth was added.
 - An entry with an explicit role gets exactly that tier (and everything below it).
-- **Live layout on shannon (2026-12-17):** `MCP_AUTH_TOKEN` currently carries three entries — a break-glass admin token (explicit `=mcp-admin`), a dedicated **OpenHands service token** (explicit `=mcp-admin`; this is the only token the agent plane holds, so a leak there never exposes break-glass), and a lower-privilege `=mcp-operator` test credential. On 2026-12-17 the previous admin token was **rotated after it leaked publicly** through OpenHands' unauthenticated `GET /api/settings` (which echoes the MCP `api_key`); OpenHands was re-pointed at its own dedicated token in the same step. The OpenHands login gate (authentik OIDC outpost) that closes the leak vector was deployed and verified end-to-end on 2026-12-17 — see [P0.2 — OpenHands SSO gate](#2026-12-17-p02--openhands-sso-gate-authentik-oidc-outpost) below.
+- **Live layout on shannon (updated 2026-12-17, P1.2 complete):** `MCP_AUTH_TOKEN` carries exactly **one** entry — the break-glass admin token (explicit `=mcp-admin`). All migrated per-consumer entries were removed in P1.2 step 4; OpenHands uses its dedicated `lab-mcp-openhands` OAuth2 client and humans use device-flow tokens via `scripts/lab-mcp-device-login.py`. History: on 2026-12-17 the previous admin token was **rotated after it leaked publicly** through OpenHands' unauthenticated `GET /api/settings` (which echoes the MCP `api_key`); the OpenHands login gate (authentik OIDC outpost) that closes the leak vector was deployed and verified end-to-end the same day — see [P0.2 — OpenHands SSO gate](#2026-12-17-p02--openhands-sso-gate-authentik-oidc-outpost) below.
 - Unknown/typo'd role names fail closed to base tier only and log a warning at startup rather than guessing admin.
 
-### Option B: Real user/password login via LDAP/authentik (recommended for humans)
+### Option B: Real user/password login via LDAP/authentik (human fallback; canonical human path is the OAuth2 device flow — see below and the device-flow helper `scripts/lab-mcp-device-login.py`)
 
 The server exposes **two extra HTTP routes** alongside `/mcp`:
 
@@ -306,7 +306,7 @@ All three identity paths now coexist; `verify_token()` tries them in this order:
 2. **Static bearer tokens** (`MCP_AUTH_TOKEN` entries) — exact match, fixed tier per token. Fallback during transition.
 3. **`/login` LDAP sessions** — real user/password via the goauthentik LDAP outpost; same tier-group policy that gates LDAP binds.
 
-**Deprecation plan for static tokens (do not execute yet):**
+**Deprecation plan for static tokens (executed 2026-12-17 — P1.2 steps 1–5; the bullets below are the plan as written):**
 - Migrate each consumer to an OAuth2 credential: scripts/agents → machine client_credentials token (mint with `scope=profile`); humans → device flow.
 - Consumers today: OpenHands service token (admin tier, read-only), any local scripts using `MCP_AUTH_TOKEN` role entries.
 - Once every consumer is OAuth2 (or confirmed idle), remove per-role entries from `MCP_AUTH_TOKEN` but **keep the first (break-glass admin) entry** for disaster recovery if authentik itself is down — the OAuth2 path is unavailable when authentik is.
