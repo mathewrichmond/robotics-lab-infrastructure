@@ -473,6 +473,19 @@ async def oauth_introspect(token: str):
 
 # ----------------------------------------------------------------------- auth provider --
 
+# --- Auth telemetry (P2, break-glass alerting) ---
+# Plain-Python counters rendered as Prometheus text at GET /metrics — no exporter
+# dependency. `static` counts break-glass token uses; Prometheus alert
+# LabMCPBreakGlassAuth (rules/lab-mcp.yml) fires on any increase.
+AUTH_METRICS_LOCK = threading.Lock()
+AUTH_METRICS: dict[str, int] = {"static": 0, "session": 0, "oauth2": 0}
+
+
+def _bump_auth_metric(auth_type: str) -> None:
+    with AUTH_METRICS_LOCK:
+        AUTH_METRICS[auth_type] = AUTH_METRICS.get(auth_type, 0) + 1
+
+
 class LabAuthProvider(TokenVerifier):
     """Custom FastMCP AuthProvider.
 
@@ -497,6 +510,7 @@ class LabAuthProvider(TokenVerifier):
         entry = self.static_tokens.get(token)
         if entry is not None:
             subject, roles = entry
+            _bump_auth_metric("static")
             return AccessToken(
                 token=token, client_id="lab-mcp", scopes=[], expires_at=None, resource=None,
                 subject=subject, claims={"roles": list(roles)},
@@ -509,6 +523,7 @@ class LabAuthProvider(TokenVerifier):
             if expiry and expiry < now:
                 del self.sessions[token]
                 return None
+            _bump_auth_metric("session")
             return AccessToken(
                 token=token, client_id="lab-mcp", scopes=[], expires_at=int(expiry), resource=None,
                 subject=subject, claims={"roles": list(roles), "token_type": "session"},
@@ -520,6 +535,7 @@ class LabAuthProvider(TokenVerifier):
         oauth = await oauth_introspect(token)
         if oauth is not None:
             subject, roles, expiry = oauth
+            _bump_auth_metric("oauth2")
             return AccessToken(
                 token=token, client_id="authentik-oauth", scopes=[],
                 expires_at=int(expiry) if expiry else None, resource=None,
@@ -577,9 +593,27 @@ class LabAuthProvider(TokenVerifier):
                 "expires_at": info.expires_at,
             })
 
+        async def metrics(request) -> Any:
+            from starlette.responses import PlainTextResponse
+
+            with AUTH_METRICS_LOCK:
+                snapshot = dict(AUTH_METRICS)
+            lines = [
+                "# HELP lab_mcp_auth_total Successful authentications by credential type.",
+                "# TYPE lab_mcp_auth_total counter",
+                "# NOTES static = break-glass MCP_AUTH_TOKEN entry; oauth2 = authentik-issued token.",
+            ]
+            for key in sorted(snapshot):
+                lines.append(f'lab_mcp_auth_total{{auth_type="{key}"}} {snapshot[key]}')
+            return PlainTextResponse(
+                "\n".join(lines) + "\n",
+                media_type="text/plain; version=0.0.4; charset=utf-8",
+            )
+
         return [
             Route("/login", endpoint=login, methods=["POST"]),
             Route("/whoami", endpoint=whoami, methods=["GET"]),
+            Route("/metrics", endpoint=metrics, methods=["GET"]),
         ]
 
 
