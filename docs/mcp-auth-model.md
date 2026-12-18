@@ -134,19 +134,20 @@ After this, operator-tier and admin-tier callers get live data; user-tier caller
 
 ## Client configuration examples (updated)
 
-VS Code / Copilot MCP settings JSON (`~/.copilot/mcp.json`) — static token form (what's currently wired up):
+VS Code / Copilot MCP settings JSON (`~/.copilot/mcp.json`). Static bearer form is **deprecated** (static entries removed from `MCP_AUTH_TOKEN` in P1.2 step 4; only break-glass remains). The sanctioned form is headerless — humans mint a per-user OAuth2 token with `scripts/lab-mcp-device-login.py` (device flow, see step-5 section) and paste it into the header when needed:
 
 ```json
 {
   "mcpServers": {
     "lab-gateway": {
       "type": "http",
-      "url": "http://shannon.local:9100/mcp",
-      "headers": { "Authorization": "Bearer <token>" }
+      "url": "http://shannon.local:9100/mcp"
     }
   }
 }
 ```
+
+(To re-attach a token for a given session, add `"headers": { "Authorization": "Bearer <device-flow token>" }`; access tokens are valid ~1h.)
 
 Python fastmcp v4 client using a **logged-in session** instead of a static token:
 
@@ -292,7 +293,7 @@ Humans now get **per-user** OAuth2 tokens via the OAuth 2.0 Device Authorization
 **Verified live (headless, curl only):** `akadmin` → `/whoami` 200 with `roles: [mcp-user, mcp-operator, mcp-admin]`, `token_type: oauth2`; `mcp-tier-test2` → `[mcp-user, mcp-operator]`. MCP `initialize` succeeds with an operator human token.
 
 **Gotchas:**
-1. The device-approval page (`/device?code=…`) is a JS flow-executor shell. Headless completion: after the redirect lands on the consent flow, `GET /api/v3/flows/executor/<flow-slug>/` then `POST` the same URL with `{"component": "<current component from the plan>"}` (finish stage's `get_challenge` is what binds the token to the user). Login itself uses the same executor API (`ak-stage-identification` with `uid_field` + `password`, then `ak-stage-password`). CSRF is double-submit: random value in both the `authentik_csrf` cookie and the `X-Authentik-CSRF` header.
+1. The device-approval page (`/device?code=…`) is a JS flow-executor shell; headless approval is fully scripted (verified 2026-12-17, P1.2 step 5 — see the step-5 section for the exact recipe). Summary: authenticate via the flow-executor API (initial `GET` on the executor URL saves the **server-set** `authentik_csrf` cookie into the jar; `POST` `{"component":"ak-stage-identification","uid_field":"<user>"}`; `POST` `{"component":"ak-stage-password",…,"password":…}`; then **one more `GET`** — the authenticated `authentik_session` cookie only lands after following the post-login redirect). CSRF is double-submit: send `X-Authentik-CSRF` with the value of the server-set `authentik_csrf` cookie. Then approve: `GET /device?code=<code>` with the session jar (302s to the provider authorization flow, `default-provider-authorization-implicit-consent`), `GET` that flow's executor (component `ak-provider-oauth2-device-code-finish`), `POST` the same URL with that component — the finish stage binds the device token to the session user. The client's polling loop then receives the token. Note the login flow includes an `ak-stage-authenticator-validate` (MFA) stage that auto-completes for users without devices — a password POST can return that stage's challenge body without meaning failure.
 2. Establish the login session **before** initiating the device flow — the 60s code TTL is too tight for interactive login.
 3. `PATCH /api/v3/core/users/<pk>/` with `{"password": …}` returns 200 but the password does **not** take effect for flow logins (observed on 2026.8.2). Set passwords via the authentik UI or Django shell `user.set_password(); user.save()` (verified working).
 4. The `authorization_code` grant also works but needs redirect-URI/browser handling; **device_code is the verified human path** for CLI/headless use.
@@ -401,4 +402,22 @@ After step 3 verification, both migrated static tokens were removed. `MCP_AUTH_T
 - Removed entry 3 (orphaned operator token) → **401**.
 - OAuth2 path unaffected: `mcp.py whoami` still returns `ak-lab-mcp-openhands-client_credentials` with admin roles on shannon (and oppy).
 
-**Residual notes:** `agent-tools/mcp-token` on shannon/oppy now contains a rotated-invalid value — harmless dead fallback weight; the `mcp.py` OAuth2 path is canonical. Shannon `~/.copilot/mcp.json` still holds a stale pre-rotation Bearer (rotated-invalid, 401s) — replaced by the human device-flow helper in step 5.
+**Residual notes:** `agent-tools/mcp-token` on shannon/oppy now contains a rotated-invalid value — harmless dead fallback weight; the `mcp.py` OAuth2 path is canonical. Shannon `~/.copilot/mcp.json` still holds a stale pre-rotation Bearer (rotated-invalid, 401s) — replaced by the human device-flow helper in step 5. *(Step 5 completed the same day — see below.)*
+
+### 2026-12-17 (P1.2, step 5) — human device-flow helper + shannon Copilot config de-staticized
+
+The last static-token consumer (Copilot CLI on shannon) is migrated. Humans mint per-user OAuth2 tokens with the new helper.
+
+**Helper: `scripts/lab-mcp-device-login.py`** (stdlib-only, no dependencies)
+- Runs the RFC 8628 device grant against the `lab-mcp` confidential client (`LAB_MCP_OAUTH_CLIENT_ID`/`LAB_MCP_OAUTH_CLIENT_SECRET` env or `--client-id`/`--client-secret`; creds in Vault `secret/lab-mcp-oauth` and `~/gateway-stack/gitops/shannon.env`), default scope `openid profile`.
+- Prints the verification URL to stderr immediately (60s code TTL), polls the token endpoint, and on success calls the `whoami` MCP tool so the operator sees their subject + tier roles before using the token.
+- `--out FILE` writes the raw access token chmod 600 (else stdout); `--timeout` caps the poll window; `--no-verify` skips whoami.
+- Usage: `python3 scripts/lab-mcp-device-login.py --out ~/mcp-token.txt`, then approve the printed URL in a browser (or headlessly via the recipe in the P1.1 gotchas, corrected in step 5).
+
+**Headless approval recipe (curl, verified end-to-end with mcp-tier-test2):** full working sequence in the corrected P1.1 gotcha #1 above. The two things that previously broke it: (a) the authenticated `authentik_session` cookie is only set after a `GET` following the post-password redirect (reading cookies right after the POST shows the anonymous session); (b) the `authentik_csrf` cookie must come from the **server** (first executor `GET` with `-c jar`), not be invented client-side.
+
+**Verified live:** helper on shannon → device code issued → headless login as `mcp-tier-test2` + consent-flow finish POST → token minted → `whoami` returns `subject: mcp-tier-test2`, `roles: [mcp-user, mcp-operator]` (operator tier via live groups — **not** admin). akadmin was verified the same way in P1.1 (admin tier).
+
+**shannon `~/.copilot/mcp.json`:** stale pre-rotation Bearer `ba0dc87c…` removed; config is now headerless (backup: `~/.copilot/mcp.json.bak-20261217-p12s5`). Operators who need an authenticated session run the helper and paste the token into a temporary `Authorization` header (or use the break-glass token from Vault for disaster recovery — the only remaining `MCP_AUTH_TOKEN` entry).
+
+**Static-token deprecation path: complete.** `MCP_AUTH_TOKEN` holds only the break-glass admin entry; every consumer (OpenHands `mcp.py`, humans) now uses OAuth2. `/login` LDAP and static-token fallback remain in `verify_token()` purely as authentik-down safety valves.
