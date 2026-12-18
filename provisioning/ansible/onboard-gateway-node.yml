@@ -311,6 +311,22 @@
         group: "staff"
         mode: '0666'
 
+    - name: Create Prometheus alert-rules directory in gateway stack
+      ansible.builtin.file:
+        path: "{{ gateway_stack_dir }}/prometheus-config/rules"
+        state: directory
+        owner: "{{ labadmin_uid }}"
+        group: "staff"
+        mode: '0777'
+
+    - name: Deploy Prometheus alert rules (lab_mcp break-glass alerting)
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../hosts/shannon/services/prometheus/lab-mcp-rules.yml"
+        dest: "{{ gateway_stack_dir }}/prometheus-config/rules/lab-mcp-rules.yml"
+        owner: "{{ labadmin_uid }}"
+        group: "staff"
+        mode: '0644'
+
     # Phase 4: Initial Stack Deployment
     - name: Ensure Colima daemon is running before deploying stack (restart if needed)
       tags: [deploy]

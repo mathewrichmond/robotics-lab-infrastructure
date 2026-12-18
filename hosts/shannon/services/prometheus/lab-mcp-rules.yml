@@ -1,0 +1,23 @@
+# Prometheus alert rules for lab_mcp auth telemetry (P2 break-glass alerting).
+# Rendered to ~/gateway-stack/prometheus-config/rules/ by
+# provisioning/ansible/onboard-gateway-node.yml; mounted read-only into
+# core_prometheus at /etc/prometheus/rules. No Alertmanager yet — alerts are
+# evaluated and visible at /alerts in the Prometheus UI until routing lands.
+groups:
+  - name: lab-mcp-auth
+    rules:
+      - alert: LabMCPBreakGlassAuth
+        # The break-glass MCP_AUTH_TOKEN entry exists for disaster recovery
+        # while authentik is down. Regular use means the OAuth2 path is broken
+        # or someone is using the deprecated credential — either way, act.
+        expr: increase(lab_mcp_auth_total{auth_type="static"}[15m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+          component: mcp-auth
+        annotations:
+          summary: "Break-glass static token used on lab_mcp"
+          description: >-
+            A request authenticated with the break-glass MCP_AUTH_TOKEN entry in
+            the last 15 minutes. Verify the OAuth2/device-flow path
+            (docs/mcp-auth-model.md) is healthy and that this use was intentional.
