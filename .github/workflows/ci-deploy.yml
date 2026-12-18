@@ -1,0 +1,196 @@
+name: "CI Deploy DAG"
+
+# =============================================================================
+# ci-deploy.yml — the integrated CI DAG deployment pipeline
+# -----------------------------------------------------------------------------
+# validate -> build -> deploy (edge hosts parallel, gateway LAST) -> test
+#            -> record-good | rollback
+#
+# Design contract (docs/ci-dag-deployment.md):
+#   * Portainer AutoUpdate polling is PAUSED on the host workflows while this
+#     DAG is live (scripts/gitops-autoupdate.sh pause) — every deploy is a
+#     FORCED redeploy from this pipeline, never a poll accident.
+#   * Shannon (gateway) deploys LAST: it bounces the stack, reseals Vault, and
+#     briefly interrupts the services the test stage probes. ci-redeploy.sh
+#     shannon waits for Vault unsealed before returning.
+#   * Green runs record deployments/last-good.sha; any deploy/test failure
+#     runs scripts/ci-rollback.sh (revert-only, fail-loud) and files an alert
+#     issue. last-good.sha commits are paths-ignored so recording never
+#     re-triggers the DAG.
+#   * All lab-touching legs run on the shannon-ci self-hosted runner (only
+#     shannon can reach Portainer, the registry, and every endpoint).
+# =============================================================================
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'deployments/last-good.sha'
+      - 'docs/**'
+      - '**.md'
+      - '.claude/**'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  # -------------------------------------------------------------------------
+  validate:
+    name: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bash syntax (ci scripts)
+        run: |
+          for f in scripts/ci-*.sh scripts/gitops-autoupdate.sh; do
+            bash -n "$f" || { echo "::error::syntax error in $f"; exit 1; }
+          done
+
+      - name: Compose files parse
+        run: |
+          # env_file entries point at absolute lab-host paths (/var/lab/gitops/*.env)
+          # that only exist on the hosts; stub them so `config` can resolve refs.
+          for f in $(grep -hoE '/[A-Za-z0-9_./-]+\.env' hosts/*/docker-compose.yml | sort -u); do
+            [ -f "$f" ] || sudo touch "$f"
+          done
+          for f in hosts/*/docker-compose.yml; do
+            docker compose -f "$f" config -q || { echo "::error::$f invalid"; exit 1; }
+          done
+
+      - name: CI config sanity (probes + manifest)
+        run: |
+          python3 - <<'PY'
+          import sys
+          try:
+              import yaml
+          except ImportError:
+              import subprocess; subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "pyyaml"])
+              import yaml
+          probes = yaml.safe_load(open("ci/probes.yml"))
+          assert probes and probes.get("probes"), "ci/probes.yml: no probes"
+          for p in probes["probes"]:
+              assert p.get("name"), f"probe without name: {p}"
+          manifest = [l for l in open("ci/images.manifest") if l.strip() and not l.startswith("#")]
+          for line in manifest:
+              parts = line.strip().split("|")
+              assert len(parts) == 6, f"bad manifest line: {line}"
+              assert parts[0] in ("local", "mirror"), f"bad kind: {line}"
+          print(f"probes={len(probes['probes'])} manifest={len(manifest)} OK")
+          PY
+
+  # -------------------------------------------------------------------------
+  build:
+    name: build images
+    needs: validate
+    runs-on: [self-hosted, ci]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build/push per ci/images.manifest
+        run: bash scripts/ci-build-images.sh
+
+  # -------------------------------------------------------------------------
+  deploy-edge:
+    name: deploy ${{ matrix.node }}
+    needs: build
+    runs-on: [self-hosted, ci]
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        node: [spark, fermi, oppy]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Force redeploy + verify ${{ matrix.node }}
+        run: bash scripts/ci-redeploy.sh "${{ matrix.node }}"
+
+  # Shannon LAST — the gateway bounce reseals Vault and interrupts services
+  # the test stage probes; ci-redeploy.sh waits for Vault unsealed.
+  deploy-gateway:
+    name: deploy shannon (gateway, last)
+    needs: deploy-edge
+    runs-on: [self-hosted, ci]
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Force redeploy shannon + wait for Vault unsealed
+        run: bash scripts/ci-redeploy.sh shannon
+
+      - name: Settle (gateway services still warming)
+        run: sleep 30
+
+  # -------------------------------------------------------------------------
+  test:
+    name: post-deploy probes
+    needs: deploy-gateway
+    runs-on: [self-hosted, ci]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Full probe suite (ci/probes.yml)
+        run: bash scripts/ci-postdeploy-tests.sh
+
+  # -------------------------------------------------------------------------
+  record-good:
+    name: record last-good
+    needs: [test]
+    if: success()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Update deployments/last-good.sha
+        run: |
+          git config user.name  "lab-ci"
+          git config user.email "ci@robotics-lab.local"
+          echo "${GITHUB_SHA}" > deployments/last-good.sha
+          if git diff --quiet deployments/last-good.sha; then
+            echo "last-good already current"
+          else
+            git add deployments/last-good.sha
+            git commit -m "chore(ci): record last-good deploy ${GITHUB_SHA:0:7}"
+            git push origin HEAD:main
+          fi
+
+  # -------------------------------------------------------------------------
+  # Fires only when a deploy/test stage FAILED (validate/build failures roll
+  # nothing back — nothing was deployed). Revert-only semantics; see
+  # scripts/ci-rollback.sh. The revert push re-enters this DAG, which
+  # redeploys + tests the reverted state and records it green.
+  rollback:
+    name: ROLLBACK
+    needs: [deploy-edge, deploy-gateway, test]
+    if: >-
+      always() &&
+      (needs.deploy-edge.result == 'failure' ||
+       needs.deploy-gateway.result == 'failure' ||
+       needs.test.result == 'failure')
+    runs-on: [self-hosted, ci]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Revert main to last-good + redeploy + retest
+        env:
+          ROLLBACK_TRIGGER: "ci-deploy run ${{ github.run_id }} (failed stage: ${{ needs.deploy-edge.result }}/${{ needs.deploy-gateway.result }}/${{ needs.test.result }})"
+        run: bash scripts/ci-rollback.sh

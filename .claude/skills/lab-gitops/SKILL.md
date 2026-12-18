@@ -5,11 +5,19 @@ description: Use when a robotics-lab deployment didn't happen after a merge to m
 
 # Lab GitOps (Portainer) — Deploy Pipeline Onboarding
 
-The lab deploys from `main` automatically: Portainer CE on shannon runs a **GitOps source**
-(`lab-infra`, 60 s poll of the repo) and one **GitOps workflow per host** (artifact =
-`hosts/<hostdir>/docker-compose.yml` @ `main`, target = that host's edge endpoint).
-Merged code deploys within ~1 minute with no SSH and no webhook plumbing.
-Design + cutover contract: [docs/gitops-central-ops-plan.md](../../docs/gitops-central-ops-plan.md).
+The lab deploys from `main` through the **CI DAG** (`.github/workflows/ci-deploy.yml`:
+validate → build images → forced redeploy per host, shannon last → probe suite →
+record `deployments/last-good.sha`, with revert-only rollback + alert issue on
+failure). Portainer CE on shannon remains the deploy engine: a **GitOps source**
+(`lab-infra`) + one **GitOps workflow per host** (artifact =
+`hosts/<hostdir>/docker-compose.yml` @ `main`, target = that host's edge endpoint),
+but the source's 60 s poll is **PAUSED** on the host workflows
+(`scripts/gitops-autoupdate.sh pause` repoints them to the unpolled
+`lab-infra-manual` source) — merges deploy only when the DAG says so. Manual
+escape hatch: `scripts/ci-redeploy.sh <node>` on shannon, then
+`scripts/ci-postdeploy-tests.sh`. Contract:
+[docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md);
+design + cutover history: [docs/gitops-central-ops-plan.md](../../docs/gitops-central-ops-plan.md).
 
 **Live state (2026-12-17):** all five workflows LIVE: `spark-stack`
 (endpoint 4), `fermi-stack` (endpoint 5), `oppy-stack` (endpoint 6),
@@ -44,7 +52,7 @@ loopback/bridge access works; GitOps is unaffected — the agent is outbound).
    - `artifact: error` → the file path/ref is wrong (`pathStatus`/`refStatus` in `files[]` say which). The workflow points at `hosts/<hostdir>/docker-compose.yml` — a renamed path breaks it.
    - `source: error` → repo-level (see step 2).
    - `target: error` → endpoint side. `portainer_endpoints()`: is the host's edge endpoint `connected`? Then `portainer_containers(endpoint_id=...)` + `portainer_container_logs(...)` for the actual deploy error (image pull failure, bind mount missing, env file missing).
-4. **Wait for a sync** — the source polls every 60 s. A deploy can lag a merge by up to ~1 min; check `lastSync`/`lastSyncDate` before declaring failure.
+4. **Check the CI Deploy DAG run** — deploys are driven by `.github/workflows/ci-deploy.yml` (forced redeploy, not the 60 s poll — AutoUpdate is paused on host workflows while the DAG is live). A failed stage names the host; a ROLLBACK stage means `ci-rollback.sh` reverted main and re-deployed the last-good state (alert issue filed). Only while the DAG is paused/disabled does the 60 s source poll matter — check `lastSync`/`lastSyncDate` then.
 5. If the host edge endpoint is missing entirely (not just disconnected): the endpoint was lost (Portainer data volume issue) — operator re-runs `scripts/gitops-setup.sh <node>` on shannon, then refreshes the agent's `EDGE_KEY` (see cutover contract).
 
 ## Deployment facts (why things look the way they do)
@@ -58,7 +66,7 @@ loopback/bridge access works; GitOps is unaffected — the agent is outbound).
 - **The edge agent is never in a workload stack** (D4). It lives in `agent-compose.yml`, managed by Ansible (`roles/mgmt-stack`). If the agent is down, the endpoint shows disconnected and the workflow's `target` layer degrades.
 - **Canary:** workflow `gitops-selftest` → alpine container on shannon's local endpoint. It's the always-on end-to-end probe (git → portainer → deploy). If the real workflows are healthy but the canary is not, suspect Portainer itself.
 - **Gateway (shannon) IS a GitOps workflow since 2026-12-17** — `shannon-stack` (stack 22, local endpoint 3, workflow 13), 16 services from `hosts/shannon/docker-compose.yml`. The cutover ran via `scripts/shannon-gitops-cutover.sh` + `scripts/gitops-setup.sh shannon`; shannon is macOS + Colima (labadmin, no host root). **Control-plane split:** `portainer` + `portainer_edge_agent` do NOT live in the stack — they run as standalone project `shannon-controller` from `hosts/shannon/controller-compose.yml` (pinned `gateway-stack_portainer_*` volumes, host-side env_file at `~/gateway-stack/gitops`, external network `shannon-stack_lab_network`, started by `boot-bringup.sh` at boot). **Why (2026-12-17 incident):** with portainer inside the deployed stack, its in-process compose engine stopped + removed its own container mid-deploy ("Deployment interrupted by server restart"), taking most of the gateway down — reproduced 3x even after labels/image IDs were converged. Never add portainer back to the workload stack.
-- **Shannon deploy semantics:** the 60 s auto-update (ref advanced) is incremental — portainer-created containers stay `Running`. But a FORCED redeploy (`PUT /api/stacks/22/git/redeploy`) force-recreates the whole stack: ~30–60 s full gateway bounce and **Vault comes back sealed** — run `python3 ~/gateway-stack/auto_unseal.py` after any forced redeploy (boot-bringup unseals at boot).
+- **Shannon deploy semantics:** a FORCED redeploy (`PUT /api/stacks/22/git/redeploy`, or `scripts/ci-redeploy.sh shannon` — what the DAG runs) force-recreates the whole stack: ~30–60 s full gateway bounce and **Vault comes back sealed** — `ci-redeploy.sh` runs `python3 ~/gateway-stack/auto_unseal.py` and waits for unsealed (budget up to 300 s); run it by hand after any forced redeploy outside CI (boot-bringup unseals at boot).
 
 ## Creating / operating workflows (operator, on shannon)
 
@@ -67,4 +75,4 @@ loopback/bridge access works; GitOps is unaffected — the agent is outbound).
 
 ## Cutover / rollback contract (operator actions — agents should NOT run these)
 
-Cutover order matters (a workflow, once created, is live): refresh agent key → seed env file → stop the old project → let GitOps deploy. Rollback of a bad merge: `git revert` on `main` (next sync redeploys the revert), or pause the workflow in the Portainer UI and redeploy the pre-merge compose from the host's clone. Full runbook: plan doc §6. Write-path tools for all of this are deliberately absent from the MCP server — deploys happen by merging to `main`, humans do cutover/rollback.
+Cutover order matters (a workflow, once created, is live): refresh agent key → seed env file → stop the old project → let GitOps deploy. Rollback of a bad merge: the CI DAG does it automatically (ROLLBACK stage runs `scripts/ci-rollback.sh` — revert-only since `deployments/last-good.sha`, redeploys affected hosts, files an alert issue); by hand, run `scripts/ci-rollback.sh` on shannon or `git revert` on `main` + `scripts/ci-redeploy.sh <node>`. Full runbook: plan doc §6 + [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md). Write-path tools for cutover are deliberately absent from the MCP server — humans do cutover; rollback is scripted + CI-driven.

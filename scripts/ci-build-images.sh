@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# =============================================================================
+# ci-build-images.sh — CI image build step (runs on the shannon self-hosted
+# runner; invoked by .github/workflows/ci-deploy.yml and standalone).
+# -----------------------------------------------------------------------------
+# Builds every image a CI-managed compose references and pushes it to the lab
+# registry (192.168.0.15:5000/lab/*). Two build classes:
+#
+#   1. LOCALLY BUILT — Dockerfile lives in the repo (mcp/, fermi services).
+#      Built with docker build and pushed under lab/*.
+#   2. MIRRORED — no Dockerfile; the image is pulled from its documented
+#      upstream and re-tagged into the lab registry (D11: every GitOps image
+#      ref must be LAN-served). Push only when the target tag is missing from
+#      the registry, so normal runs are near-free.
+#
+# A change detector (ci/images.manifest) decides what to (re)build:
+#   - local builds: rebuild when the manifest hash changed OR the registry tag
+#     is missing (first run / registry reset)
+#   - mirrors: push only when the registry tag is missing
+# Manifest: ci/images.manifest — one record per line, "kind|name|context|
+# dockerfile|tag|upstream" (see file header for column docs).
+#
+# Env overrides: LAB_REGISTRY (default 192.168.0.15:5000), DOCKER_CONTEXT
+# (default: current docker context — the runner uses Colima).
+# Exit: 0 = all images present in the registry, 1 = at least one build/push failed.
+# =============================================================================
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+MANIFEST="${MANIFEST:-$REPO_ROOT/ci/images.manifest}"
+REGISTRY="${LAB_REGISTRY:-192.168.0.15:5000}"
+
+log()  { echo "[ci-build] $*"; }
+fail() { echo "::error::ci-build: $*" >&2; FAILED=1; }
+
+[[ -f "$MANIFEST" ]] || { echo "missing manifest $MANIFEST" >&2; exit 1; }
+
+# --- registry probe helpers (plain HTTP; registry:2 needs no auth) ----------
+registry_has_tag() { # <repo> <tag>
+    local repo="$1" tag="$2" code
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
+        "http://$REGISTRY/v2/$repo/manifests/$tag" \
+        -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json')
+    [[ "$code" == "200" ]]
+}
+
+FAILED=0
+BUILT=0
+SKIPPED=0
+
+# Hash of everything that feeds a local build (context tree + manifest line).
+context_hash() { # <context-dir> -> sha256 of sorted file list + contents
+    local ctx="$1"
+    if [[ -d "$REPO_ROOT/$ctx" ]]; then
+        (cd "$REPO_ROOT" && find "$ctx" -type f \
+            -not -path '*/__pycache__/*' -not -path '*/.git/*' -not -name '*.pyc' \
+            -print0 | sort -z | xargs -0 shasum -a 256 | shasum -a 256 | cut -d' ' -f1)
+    else
+        echo "MISSING-CONTEXT"
+    fi
+}
+
+STATE_FILE="${CI_STATE_FILE:-$REPO_ROOT/ci/.build-state}"
+load_state() {
+    if [[ -f "$STATE_FILE" ]]; then cat "$STATE_FILE"; else :; fi
+}
+state_get() { # <key> -> stored hash or empty
+    load_state | grep "^$1 " | cut -d' ' -f2- || true
+}
+save_state() { # <pairs...>: key hash lines
+    mkdir -p "$(dirname "$STATE_FILE")"
+    : > "$STATE_FILE.tmp"
+    for kv in "$@"; do echo "$kv" >> "$STATE_FILE.tmp"; done
+    mv "$STATE_FILE.tmp" "$STATE_FILE"
+}
+
+NEW_STATE=()
+while IFS='|' read -r kind name context dockerfile tag upstream; do
+    # skip blanks/comments
+    case "$kind" in ''|'#'*) continue ;; esac
+
+    repo="lab/$name"
+    ref="$REGISTRY/$repo:$tag"
+
+    if [[ "$kind" == "local" ]]; then
+        h=$(context_hash "$context")
+        prev=$(state_get "$name")
+        if [[ "$prev" != "$h" ]] || ! registry_has_tag "$repo" "$tag"; then
+            reason="build changed or tag missing"
+            if [[ "$prev" != "$h" ]]; then reason="source changed"; fi
+            log "BUILD $repo:$tag ($reason)"
+            if docker build -t "$ref" -f "$REPO_ROOT/$dockerfile" "$REPO_ROOT/$context" && \
+               docker push "$ref"; then
+                BUILT=$((BUILT+1))
+                NEW_STATE+=("$name $h")
+            else
+                fail "build/push failed for $repo:$tag"
+            fi
+        else
+            log "SKIP  $repo:$tag (unchanged, tag present)"
+            SKIPPED=$((SKIPPED+1))
+        fi
+    elif [[ "$kind" == "mirror" ]]; then
+        if registry_has_tag "$repo" "$tag"; then
+            log "SKIP  $repo:$tag (mirrored tag present)"
+            SKIPPED=$((SKIPPED+1))
+        else
+            log "MIRROR $upstream -> $repo:$tag"
+            if docker pull "$upstream" && docker tag "$upstream" "$ref" && docker push "$ref"; then
+                BUILT=$((BUILT+1))
+            else
+                fail "mirror/push failed for $repo:$tag"
+            fi
+        fi
+    else
+        fail "unknown manifest kind '$kind' for $name"
+    fi
+done < "$MANIFEST"
+
+if [[ ${#NEW_STATE[@]} -gt 0 ]]; then
+    # merge new hashes into existing state (replace matching keys)
+    ALL=( $(load_state) )
+    for kv in "${NEW_STATE[@]}"; do
+        k="${kv%% *}"; v="${kv#* }"
+        replaced=0
+        for i in "${!ALL[@]}"; do
+            if [[ "${ALL[$i]%% *}" == "$k" ]]; then ALL[$i]="$kv"; replaced=1; break; fi
+        done
+        [[ $replaced -eq 0 ]] && ALL+=("$kv")
+    done
+    save_state "${ALL[@]}"
+fi
+
+log "done: built/pushed=$BUILT skipped=$SKIPPED failed=$FAILED"
+exit "$FAILED"
