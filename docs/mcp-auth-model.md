@@ -275,3 +275,24 @@ Goal: replace/augment the static per-role bearer tokens with **per-user/per-mach
 - **Caching:** introspection results (positive and negative) cached by SHA-256 of the token for `LAB_MCP_OAUTH_CACHE_TTL` seconds.
 - **Precedence during transition:** OAuth2 is tried only when the token is not a static token; static tokens and `/login` (LDAP) behave exactly as before.
 - Env required: `LAB_MCP_OAUTH_CLIENT_ID`, `LAB_MCP_OAUTH_CLIENT_SECRET`, optionally `LAB_MCP_OAUTH_INTROSPECT_URL` (default `<AUTHENTIK_BASE_URL>/application/o/introspect/`) and `LAB_MCP_OAUTH_CACHE_TTL`. If client id/secret are unset the OAuth branch is disabled entirely.
+
+### 2026-12-18 (P1.1, step 3) — human device_code flow live (verified)
+
+Humans now get **per-user** OAuth2 tokens via the OAuth 2.0 Device Authorization Grant (RFC 8628). No lab_mcp changes were needed — a human token introspects like any other OAuth2 token; `sub` is the authentik username and tiers come from the step-2 live group lookup.
+
+**One-time authentik setup (done, recorded here so it isn't re-derived):**
+- The brand must have a `flow_device_code` flow or `GET /device` 404s. The default brand ships without one. Created flow **`default-device-code-verification`** (designation `authorization`, no stages — the code validation and consent happen elsewhere) and set it as `flow_device_code` on the default brand (UI: Tenants → Brands → Default, or Django shell).
+- The OAuth2 provider's grant types must include the full URN `urn:ietf:params:oauth:grant-type:device_code` (the literal `device_code` value is rejected as `unsupported_grant_type`). The `lab-mcp` provider already had it.
+
+**Flow:**
+1. `POST /application/o/device/` with `client_id` (and `scope=openid profile` if you want the groups claim) → `device_code`, `user_code`, `verification_uri_complete`, `expires_in` (**60s** — approval must be fast), `interval`.
+2. User opens `verification_uri_complete` in a browser (or HTTP client) with an authenticated authentik session → the code is validated → the provider's authorization flow (`default-provider-authorization-implicit-consent`) runs → the device token is bound to the session user.
+3. Client polls `POST /application/o/token/` with `grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code=…&client_id=…&client_secret=…` — gets `authorization_pending` until approval, then the token.
+
+**Verified live (headless, curl only):** `akadmin` → `/whoami` 200 with `roles: [mcp-user, mcp-operator, mcp-admin]`, `token_type: oauth2`; `mcp-tier-test2` → `[mcp-user, mcp-operator]`. MCP `initialize` succeeds with an operator human token.
+
+**Gotchas:**
+1. The device-approval page (`/device?code=…`) is a JS flow-executor shell. Headless completion: after the redirect lands on the consent flow, `GET /api/v3/flows/executor/<flow-slug>/` then `POST` the same URL with `{"component": "<current component from the plan>"}` (finish stage's `get_challenge` is what binds the token to the user). Login itself uses the same executor API (`ak-stage-identification` with `uid_field` + `password`, then `ak-stage-password`). CSRF is double-submit: random value in both the `authentik_csrf` cookie and the `X-Authentik-CSRF` header.
+2. Establish the login session **before** initiating the device flow — the 60s code TTL is too tight for interactive login.
+3. `PATCH /api/v3/core/users/<pk>/` with `{"password": …}` returns 200 but the password does **not** take effect for flow logins (observed on 2026.8.2). Set passwords via the authentik UI or Django shell `user.set_password(); user.save()` (verified working).
+4. The `authorization_code` grant also works but needs redirect-URI/browser handling; **device_code is the verified human path** for CLI/headless use.
