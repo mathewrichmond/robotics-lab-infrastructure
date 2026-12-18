@@ -76,6 +76,14 @@ litellm_settings:
   drop_params: true
   num_retries: 2
   request_timeout: 600
+  # Qwen4 reasoning_effort remap (added 2026-12-17): OpenAI-style clients send
+  # reasoning_effort "medium", which both vLLM engines reject with a 400 that
+  # failover can't fix. This callback (mounted next to this config as
+  # /app/config/qwen_reasoning_effort_map.py — the loader resolves dotted
+  # names relative to the config file's dir) maps minimal/low/medium/high/none
+  # onto Qwen4's off|low|high|xhigh scale and drops unknown values.
+  callbacks:
+    - qwen_reasoning_effort_map.reasoning_effort_remapper
 
 router_settings:
   # Smart single-interface routing across the two nodes (reworked 2026-12-17

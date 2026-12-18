@@ -36,6 +36,8 @@ STACK="${GATEWAY_STACK_DIR:-/Users/labadmin/gateway-stack}"
 SYNC="$REPO/scripts/model-update/litellm-model-sync.py"
 CFG_REPO="$REPO/hosts/shannon/services/litellm/config.yaml"
 CFG_TARGET="$STACK/services/litellm/config.yaml"
+PLG_REPO="$REPO/hosts/shannon/services/litellm/plugins"
+PLG_TARGET="$STACK/services/litellm/plugins"
 KEY_SRC="$STACK/.env"
 
 echo "== router-sync: repo=$REPO stack=$STACK"
@@ -82,6 +84,15 @@ PY
 then
   cp "$CFG_REPO" "$CFG_TARGET"
   echo "deployed hand-managed config: $CFG_REPO -> $CFG_TARGET"
+  CHANGED=1
+fi
+
+# 1b) deploy the proxy callback plugins (bind-mounted into core_litellm by the
+#     compose file; the config's litellm_settings.callbacks reference them)
+if [ -d "$PLG_REPO" ] && ! diff -rq "$PLG_REPO" "$PLG_TARGET" >/dev/null 2>&1; then
+  mkdir -p "$PLG_TARGET"
+  cp -R "$PLG_REPO"/. "$PLG_TARGET"/
+  echo "deployed proxy plugins: $PLG_REPO -> $PLG_TARGET"
   CHANGED=1
 fi
 
