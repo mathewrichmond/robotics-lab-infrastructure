@@ -10,6 +10,12 @@ Why: polling deploys unvalidated code on a timer, gives no test gate, no image
 build step, and no rollback. The DAG adds validate → build → deploy → test →
 record-good, with revert-only rollback on failure.
 
+**Change flow (2026-12-18):** every change goes through a **pull request** —
+`ci-pr-validate.yml` gates the PR, and the merge's push to `main` triggers the
+deploy DAG. Direct pushes to `main` (dev plane, hotfixes) also trigger the DAG
+but skip the PR-time gate; enforcing the PR route via branch protection is a
+pending operator action (see below).
+
 ## The DAG
 
 ```
@@ -116,12 +122,17 @@ load-bearing notification path.
 ## PR gate & branch protection
 
 `.github/workflows/ci-pr-validate.yml` runs the same `validate` job on every
-pull request to main (no paths-ignore, so it fires on docs-only PRs too).
-The deploy DAG never runs on PR branches — deploys happen only on push to
-main after merge.
+pull request to main (no paths-ignore, so it fires on docs-only PRs too —
+a required check that silently skips would wedge PRs). Verified live: PR #7
+(docs-only) ran the check green, PR #4 passed both this gate and
+`lifecycle-validate.yml` before merge. The deploy DAG never runs on PR
+branches — deploys happen only on push to main after merge.
 
-To make CI mandatory, protect `main` in **Settings → Branches** (GitHub Free
-private repos have no API for branch protection/rulesets — UI only):
+Current state: direct pushes to `main` still deploy (the DAG cannot tell a
+merge from a raw push), so the PR route is **convention**, not enforcement,
+until branch protection is enabled. To enforce it, protect `main` in
+**Settings → Branches** (GitHub Free private repos have no API for branch
+protection/rulesets — UI only):
 
 - Pattern `main`; **Require a pull request before merging**.
 - **Require status checks to pass before merging** → add `validate`
@@ -136,3 +147,10 @@ private repos have no API for branch protection/rulesets — UI only):
   all live-tested against shannon/fermi/oppy/spark; Vault unseal automated in
   the shannon leg; `ci-redeploy.sh` UNSEAL_TIMEOUT 300 s because gateway
   Vault can take >3 min to unseal after a forced redeploy under load).
+  Runs 1–3 surfaced and fixed env-stub/runner-PATH/build-state and
+  source-auth bugs; run 4 exercised the full rollback path live (revert +
+  push, no hosts affected); runs 5–6 fully green incl. 15/15 probes after
+  probe-robustness fixes (runner PATH in the probes step, container-probe
+  retries). PR gate (`ci-pr-validate.yml`) live and smoke-tested; first
+  change merged through the PR flow: PR #4 (lifecycle-validate fix +
+  re-audit docs), post-merge DAG run green.

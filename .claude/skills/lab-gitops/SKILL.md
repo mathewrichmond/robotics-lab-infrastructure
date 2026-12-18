@@ -1,6 +1,6 @@
 ---
 name: lab-gitops
-description: Use when a robotics-lab deployment didn't happen after a merge to main, a host's stack looks out of sync, or you need to verify/rollback what Portainer GitOps deployed. Covers the merge-to-main pipeline (Portainer native GitOps sources + per-host workflows), the status model (source/artifact/target), debugging failed deploys without SSH, and the cutover/rollback contract from docs/gitops-central-ops-plan.md.
+description: Use when a robotics-lab deployment didn't happen after a merge to main, a host's stack looks out of sync, or you need to verify/rollback what was deployed. Covers the CI DAG deploy pipeline (GitHub Actions PR gate → merge-to-main DAG: validate → build → forced redeploy → probes → record-good/rollback), the Portainer GitOps sources/workflows it drives, the status model (source/artifact/target), debugging failed deploys without SSH, and the cutover/rollback contract from docs/gitops-central-ops-plan.md.
 ---
 
 # Lab GitOps (Portainer) — Deploy Pipeline Onboarding
@@ -8,7 +8,10 @@ description: Use when a robotics-lab deployment didn't happen after a merge to m
 The lab deploys from `main` through the **CI DAG** (`.github/workflows/ci-deploy.yml`:
 validate → build images → forced redeploy per host, shannon last → probe suite →
 record `deployments/last-good.sha`, with revert-only rollback + alert issue on
-failure). Portainer CE on shannon remains the deploy engine: a **GitOps source**
+failure). **Changes go through a PR**: `ci-pr-validate.yml` gates every PR to
+main (the DAG never runs on PR branches); after merge the push-to-main DAG
+deploys. Direct pushes to main (dev plane, hotfixes) also deploy but skip the
+PR-time gate. Portainer CE on shannon remains the deploy engine: a **GitOps source**
 (`lab-infra`) + one **GitOps workflow per host** (artifact =
 `hosts/<hostdir>/docker-compose.yml` @ `main`, target = that host's edge endpoint),
 but the source's 60 s poll is **PAUSED** (its interval is set to `""`;
@@ -45,14 +48,14 @@ loopback/bridge access works; GitOps is unaffected — the agent is outbound).
 
 ## Debugging a "my merge didn't deploy" — in order
 
+0. **Check the `CI Deploy DAG` run first** (`gh run list --workflow ci-deploy.yml`) — deploys are driven by the DAG (forced redeploy), not the 60 s poll. A failed stage names the host; a ROLLBACK stage means `ci-rollback.sh` reverted main and re-deployed the last-good state (alert issue filed). A PR that never merged simply has nothing to deploy — check the PR state and its `CI PR Validate` check.
 1. **Did the commit actually land on `main`?** (Check the PR/branch; the workflow only tracks `main`.)
 2. **`gitops_sources()`** — status `healthy`? If not: source auth (token) or repo reachability from shannon.
 3. **`gitops_workflows(name="<host>-stack")`** — read the three layers:
    - `artifact: error` → the file path/ref is wrong (`pathStatus`/`refStatus` in `files[]` say which). The workflow points at `hosts/<hostdir>/docker-compose.yml` — a renamed path breaks it.
    - `source: error` → repo-level (see step 2).
    - `target: error` → endpoint side. `portainer_endpoints()`: is the host's edge endpoint `connected`? Then `portainer_containers(endpoint_id=...)` + `portainer_container_logs(...)` for the actual deploy error (image pull failure, bind mount missing, env file missing).
-4. **Check the CI Deploy DAG run** — deploys are driven by `.github/workflows/ci-deploy.yml` (forced redeploy, not the 60 s poll — AutoUpdate is paused on host workflows while the DAG is live). A failed stage names the host; a ROLLBACK stage means `ci-rollback.sh` reverted main and re-deployed the last-good state (alert issue filed). Only while the DAG is paused/disabled does the 60 s source poll matter — check `lastSync`/`lastSyncDate` then.
-5. If the host edge endpoint is missing entirely (not just disconnected): the endpoint was lost (Portainer data volume issue) — operator re-runs `scripts/gitops-setup.sh <node>` on shannon, then refreshes the agent's `EDGE_KEY` (see cutover contract).
+4. If the host edge endpoint is missing entirely (not just disconnected): the endpoint was lost (Portainer data volume issue) — operator re-runs `scripts/gitops-setup.sh <node>` on shannon, then refreshes the agent's `EDGE_KEY` (see cutover contract).
 
 ## Deployment facts (why things look the way they do)
 

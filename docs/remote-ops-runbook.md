@@ -65,7 +65,7 @@ If a *valid* username/password still yields `{"error":"invalid_credentials","det
 
 ## Pushing code to the nodes
 
-GitOps: merge to `main` in `robotics-lab-infrastructure` → Portainer source id=2 (60s poll) → per-host workflows (spark=10, oppy=11, fermi=12, selftest=8). **Secrets must travel via `env_file:`** — GitOps edge-deploy compose interpolation does *not* see `${LITELLM_MASTER_KEY}` from Portainer's env (verified). Per-host env files live at `/var/lab/gitops/<host>.env` on the node **and** byte-identical `~/gateway-stack/gitops/<host>.env` on the Mac.
+Changes go through a **pull request**: open a PR against `robotics-lab-infrastructure` → the `CI PR Validate` check gates it → merge → the **CI Deploy DAG** (`.github/workflows/ci-deploy.yml`, triggered by the push to `main`) force-redeploys each host stack via Portainer workflows (spark=10, oppy=11, fermi=12, shannon=13, selftest=8), runs the probe suite, and records `deployments/last-good.sha`. Portainer's 60 s auto-poll is paused while the DAG is live — nothing deploys unless the DAG says so. Direct pushes to `main` (dev plane, hotfixes) also trigger the DAG but skip the PR-time gate. Contract: [docs/ci-dag-deployment.md](ci-dag-deployment.md). **Secrets must travel via `env_file:`** — GitOps edge-deploy compose interpolation does *not* see `${LITELLM_MASTER_KEY}` from Portainer's env (verified). Per-host env files live at `/var/lab/gitops/<host>.env` on the node **and** byte-identical `~/gateway-stack/gitops/<host>.env` on the Mac.
 
 ## GitOps deploys via OpenHands (agent loop)
 
@@ -74,8 +74,10 @@ The OpenHands agent *is* a GitOps deploy vehicle: it edits the repo, pushes to `
 **The loop:**
 1. **Edit** — the infra repo is mounted read-write in the sandbox at `/home/user/lab-repo` (live virtiofs bind of the Mac clone). Target files: `hosts/spark-902f/docker-compose.yml`, `hosts/oppy/docker-compose.yml`, `hosts/fermi/docker-compose.yml` (+ `agent-compose.yml`, per-service `env_file:` targets).
 2. **Commit + push** — `git -C /home/user/lab-repo commit -am "…" && git push origin main`. Credentials: repo-local helper (`/home/user/lab-repo/.git/gw-credentials`, PAT) + identity from OpenHands settings (`git_user_name` / `git_user_email`).
-3. **Deploy** — nothing to trigger: Portainer source id=2 (`lab-infra`, 60 s poll of `main`) → per-host workflow (spark=10, oppy=11, fermi=12) applies the compose on the edge agent.
-4. **Verify** — `mcp.py gitops_workflows` (the touched workflow shows `source/artifact/target: healthy` and an advanced `lastSyncDate`) + `mcp.py portainer_containers '{"endpoint_id":4}'` (4=spark, 5=fermi, 6=oppy) to confirm the container set on the host.
+3. **Deploy** — the push to `main` triggers the **CI Deploy DAG** (`.github/workflows/ci-deploy.yml`: validate → build → forced redeploy per host → probes → record-good; failure → automatic rollback + alert issue). The old 60 s Portainer auto-poll is **paused** while the DAG is live. (The DAG's own trigger requires no separate action from the agent.)
+4. **Verify** — watch the run: `gh run list --workflow ci-deploy.yml` (all stages green = deployed + probes passed; ROLLBACK stage = automatic revert fired, read the alert issue). Then spot-check `mcp.py portainer_containers '{"endpoint_id":4}'` (4=spark, 5=fermi, 6=oppy) to confirm the container set on the host.
+
+**Direction of travel (2026-12-18):** the target process is PR-first for *everyone* — the dev plane should push a branch + open a PR (getting the `CI PR Validate` gate) instead of pushing `main` directly. Direct-main pushes still deploy but bypass the PR gate; branch protection to enforce the PR route is a pending operator action (see [docs/ci-dag-deployment.md](ci-dag-deployment.md) § PR gate & branch protection).
 
 **Gotchas:**
 - Removing a service from a host compose → the workflow's `up` stops+removes its container. Dynamically-spawned containers (OpenHands runtime sandboxes, ad-hoc `docker run`s) are NOT compose services — remove those over the mounted ssh key instead (`ssh -o BatchMode=yes spark-labadmin 'docker rm …'`).
