@@ -26,11 +26,21 @@ oppy/p620 (5090)   /mnt/nas/model_weights -> /models (NFS, read-only)
                    /opt/oppy-models/weights/<model>/<version>  <- LOCAL NVMe (preferred)
 ```
 
-Client default model lives in two places (both flipped at cutover):
+Client default model lives in three places (all flipped at cutover):
 - **LiteLLM router** (gateway): `hosts/shannon/services/litellm/config.yaml`
   model list + `models` aliases — `llm.robotics-lab.org`.
 - **Open WebUI default** on spark (`ui.robotics-lab.org`): its configured
   default model ID (spans to the local vLLM via the router alias).
+- **VS Code Copilot chat** via the `litellm-vscode-chat` extension: the
+  `litellm-vscode-chat.servers` "LiteLLM" group (`http://192.168.0.15:4000/v1`)
+  is the project default; the picker model must be the LiteLLM-provided
+  `qwen4` (chatLanguageModels.json). A direct-vLLM server group (e.g.
+  "oppy vLLM" → `http://192.168.0.17:8000/v1`) may remain configured as
+  BREAK-GLASS ONLY (router down, or reasoning_effort remapper regression):
+  it bypasses the router's model aliases, routing policy, and remapper, so
+  it must not be the picker default. Stale entries here also bypass auth +
+  latency routing — remove any vllm-copilot / retired-model registrations
+  (e.g. the old `qwen3.8 on p620` vLLM-Copilot entry).
 
 ## Phase 0 — Baseline & pre-checks
 
