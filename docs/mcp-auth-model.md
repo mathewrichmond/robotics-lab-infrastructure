@@ -264,3 +264,14 @@ Goal: replace/augment the static per-role bearer tokens with **per-user/per-mach
 2. **The `groups` claim requires `scope=profile` at mint time** — the built-in "OAuth Mapping: OpenID 'profile'" already emits `groups` from `request.user.groups.all()`. There is **no** separate groups property mapping; do not create one (a custom scope mapping appends duplicates — verified and removed).
 3. REST API cannot create property mappings (`/propertymappings/all/` is GET/DELETE-only); scope mappings live at `/api/v3/propertymappings/provider/scope/`. Not needed here, but noted.
 4. Group membership changes for the pseudo-user: use `POST /api/v3/core/groups/<uuid>/add_user/` with body `{"pk": <user_pk>}` (there is no `groups/<uuid>/users/` collection endpoint).
+
+### 2026-12-17 (P1.1, step 2) — lab_mcp introspection branch live (verified)
+
+`mcp/mcp_server.py` now accepts authentik OAuth2 access tokens alongside the static bearer tokens:
+
+- **Verification flow:** bearer token that is not a static token → `POST /application/o/introspect/` with `lab_mcp`'s own client credentials (`client_secret_post`). `active: true` + a resolvable MCP tier group → token accepted (`/whoami` reports `token_type: "oauth2"`). Inactive, unresolvable, or group-less subjects are denied (fail closed); introspection errors are cached as failures for the TTL.
+- **Tier mapping:** authentik groups → cumulative roles via the same `LDAP_GROUP_*` specs used by the LDAP path (`mcp-users` → mcp-user, `mcp-operators` → +mcp-operator, `lab-admins`/`mcp-admins` → full admin).
+- **Revocation semantics (important):** the JWT `groups` claim is frozen at mint time, so tiers are resolved from a **live authentik group lookup** (`/api/v3/core/users/?username=…` + `/api/v3/core/groups/`, using `AUTHENTIK_API_TOKEN`) on each cache miss. Group removal therefore fails closed within the introspect cache TTL (default `LAB_MCP_OAUTH_CACHE_TTL=60`s), **not** after the 8h token TTL. The JWT `groups` claim is only a fallback if the authentik API is unreachable. Verified live: remove the machine user from `lab-admins` → 401 after ~TTL; re-add → 200.
+- **Caching:** introspection results (positive and negative) cached by SHA-256 of the token for `LAB_MCP_OAUTH_CACHE_TTL` seconds.
+- **Precedence during transition:** OAuth2 is tried only when the token is not a static token; static tokens and `/login` (LDAP) behave exactly as before.
+- Env required: `LAB_MCP_OAUTH_CLIENT_ID`, `LAB_MCP_OAUTH_CLIENT_SECRET`, optionally `LAB_MCP_OAUTH_INTROSPECT_URL` (default `<AUTHENTIK_BASE_URL>/application/o/introspect/`) and `LAB_MCP_OAUTH_CACHE_TTL`. If client id/secret are unset the OAuth branch is disabled entirely.
