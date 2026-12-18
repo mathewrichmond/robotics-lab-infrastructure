@@ -338,3 +338,29 @@ Full enumeration of every consumer of a `MCP_AUTH_TOKEN` static token (hash-matc
 2. Upgrade `agent-tools/mcp.py` to mint its own token via client_credentials (`scope=profile`) using `MCP_OAUTH_CLIENT_ID`/`MCP_OAUTH_CLIENT_SECRET`/`MCP_TOKEN_URL` env or an adjacent `mcp-oauth.env` file, with the `mcp-token` file kept only as a break-glass fallback. Deploy to both shannon and oppy `agent-tools` dirs; repair the oppy `config.toml` api_key.
 3. Remove static entries 2 and 3 from `MCP_AUTH_TOKEN` once verified; entry 1 stays.
 4. Humans (Copilot CLI etc.) get device-flow tokens via a helper script — see the step-3/P1.1 section for the flow details.
+
+### 2026-12-17 (P1.2, step 2) — `lab-mcp-openhands` machine client provisioned and verified
+
+Dedicated machine client for the OpenHands `mcp.py` helper, replacing the shannon OpenHands service token (static entry 2).
+
+**What exists in authentik (2026.8.2):**
+- OAuth2 provider **`lab-mcp-openhands`** (pk **41**): `client_type=confidential`, grants `[client_credentials, urn:ietf:params:oauth:grant-type:device_code, refresh_token]`, access-token validity **1h**, refresh 30d, same property mappings as the `lab-mcp` provider (pk 8), `sub_mode=user_username`, same authorization/invalidation flows as provider 8, `issuer_mode=global`.
+- Application **`lab-mcp-openhands`** (pk `2e160cee-5607-439e-ae84-09370230cffb`), `policy_engine_mode=any`, both MCP policies bound: "MCP OAuth2 Access - Tier Groups or Machine Client" and "MCP LDAP Access - Allow MCP Tier Groups".
+- Pseudo-user **`ak-lab-mcp-openhands-client_credentials`** (auto-created on first mint, pk 16) added to **`lab-admins`** → admin tier via the live group lookup.
+
+**JWT federation (required for cross-client introspection):** authentik's `/application/o/introspect/` only returns `active: true` for tokens issued by the introspecting client's *own* provider (or providers federated to it) — `provider__jwt_federation_providers__in=[provider]` in `providers/oauth2/views/introspection.py`. So provider 41's `jwt_federation_providers` was set to **`lab-mcp` (provider 8)**, which lets the lab_mcp server (authenticated as the lab-mcp client) introspect tokens minted by the openhands client. Without this, introspection of openhands tokens returns `{"active": false}` even for valid tokens.
+
+**Credentials storage:**
+- Vault KV v2: `secret/lab-mcp-openhands-oauth` → `client_id`, `client_secret` (on shannon).
+- `~/gateway-stack/gitops/shannon.env` → `LAB_MCP_OPENHANDS_OAUTH_CLIENT_ID`, `LAB_MCP_OPENHANDS_OAUTH_CLIENT_SECRET` (backup taken before edit).
+
+**Verified live:** client_credentials mint with `scope=profile` (groups claim requires it) → introspection by the lab-mcp client returns `active: true`, `sub`/`preferred_username: ak-lab-mcp-openhands-client_credentials`, `groups: ["lab-admins"]`, `scope: profile`.
+
+**authentik REST API gotchas (2026.8.2, learned building this):**
+- `authorization_grant_type` is silently ignored on POST/PUT (not a serializer field). Set `grant_types` (a list) via a PUT with the full payload (`name`, `authorization_flow`, `invalidation_flow`, `redirect_uris`). POST creates the provider but with empty `grant_types`.
+- The provider serializer does not expose `sub_mode` (or `subject_mode`); POST a cloned provider and it defaults to `hashed_user_id`. Fix via direct DB update (`authentik_providers_oauth2_oauth2provider.sub_mode`) or Django shell.
+- `client_secret` is readable via `GET /api/v3/providers/oauth2/<pk>/` when `hash_client_secret` is unset.
+- There is **no REST endpoint for policy bindings** — bind via Django shell in the `authentik_server` container: `from authentik.policies.models import PolicyBinding` (not `authentik.core.models`), `PolicyBinding.objects.get_or_create(target=app, policy=pol, ...)`.
+- Django shell scripts in the container need `PYTHONPATH=/` (the `authentik` package lives at `/authentik`, and the default exec cwd doesn't put it on `sys.path`).
+- App detail `GET /api/v3/core/applications/<pk>/` 404s ("No Application matches") even though the listing works; group detail `users` returns pk UUIDs (or a count), not usernames — verify membership with `GET /api/v3/core/users/?search=<name>` and inspect `groups`.
+- `POST /api/v3/core/groups/<uuid>/add_user/` with `{"pk": <user_pk>}` → 204.
