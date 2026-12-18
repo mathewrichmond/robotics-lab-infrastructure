@@ -29,6 +29,12 @@ internet exposure of anything beyond NPM TLS-fronted services.
 
 ## 1.5 Re-audit + P1 cutover (verified 2026-12-17)
 
+This is a dated audit snapshot, not the current health report. On 2026-12-18,
+CI Deploy DAG run [50365580172](https://github.com/mathewrichmond/robotics-lab-infrastructure/actions/runs/50365580172)
+completed successfully: all four host deploys and all 15 post-deploy probes
+passed. This supersedes the fermi-frozen and missing-env conditions recorded
+below; those remain as incident history.
+
 The table below is the 2026-10-02 audit; much has changed. Verified-live status as of 2026-12-17 (GitOps P1):
 
 | Area | State (2026-12-17) |
