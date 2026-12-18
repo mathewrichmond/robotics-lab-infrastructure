@@ -383,13 +383,17 @@ async def _authentik_groups_for(username: str) -> list[str] | None:
     headers = {"Authorization": f"Bearer {AUTHENTIK_API_TOKEN}"}
     base = AUTHENTIK_BASE_URL
     try:
-        resp = await client(base).get("/api/v3/core/users/", params={"username": username})
+        resp = await client(base).get(
+            "/api/v3/core/users/", params={"username": username}, headers=headers
+        )
         resp.raise_for_status()
         results = resp.json().get("results") or []
         if not results or not results[0].get("is_active", False):
             return None
         group_uuids = {str(g) for g in (results[0].get("groups") or [])}
-        resp = await client(base).get("/api/v3/core/groups/", params={"page_size": 200})
+        resp = await client(base).get(
+            "/api/v3/core/groups/", params={"page_size": 200}, headers=headers
+        )
         resp.raise_for_status()
         names = [
             g["name"] for g in (resp.json().get("results") or []) if str(g.get("pk")) in group_uuids
