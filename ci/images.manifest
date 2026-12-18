@@ -1,0 +1,51 @@
+# =============================================================================
+# ci/images.manifest — the CI build/push inventory for the lab registry
+# -----------------------------------------------------------------------------
+# Consumed by scripts/ci-build-images.sh (runs on the shannon self-hosted
+# runner). One record per line, pipe-delimited:
+#
+#   kind|name|context|dockerfile|tag|upstream
+#
+#   kind      local  = Dockerfile in this repo; rebuild when the context tree
+#                     hash changes (or the registry tag is missing)
+#             mirror = no Dockerfile; pull `upstream` and re-tag into the lab
+#                     registry, pushing ONLY when the tag is missing (D11:
+#                     every GitOps image ref must be LAN-served)
+#   name      repo name under <registry>/lab/
+#   context   build context dir (repo-relative; local only, else -)
+#   dockerfile Dockerfile path (repo-relative; local only, else -)
+#   tag       image tag pushed
+#   upstream  source image for mirrors (local only: -)
+#
+# NOTE on spark/oppy: their composes resolve images from env defaults
+# (Docker Hub / ghcr / nvcr) and those hosts run their stacks from local clones
+# with local image builds — they are NOT GitOps-pulled-from-lab-registry like
+# fermi/shannon. Mirrors here cover only the refs GitOps actually pulls.
+# fermi's lab/mariadb|minio|netdata|pgadmin4|postgres are shared with shannon.
+# =============================================================================
+
+# --- local builds (Dockerfile in repo) ---
+local|lab-mcp-server|mcp|mcp/Dockerfile|v1|-
+local|fermi-mlflow|hosts/fermi/services/mlflow|hosts/fermi/services/mlflow/Dockerfile|latest|-
+local|fermi-model-dispatcher|hosts/fermi/services/dispatcher|hosts/fermi/services/dispatcher/Dockerfile|latest|-
+
+# --- mirrors (upstream -> lab registry; pushed only when tag missing) ---
+mirror|litellm|-|-|1.114.0|ghcr.io/berriai/litellm@sha256:083269b7619034e75be8fbbd04aa05abadcdd509cc48b786338bd81bf5754ab4
+mirror|authentik-server|-|-|2026.8.2|ghcr.io/goauthentik/server:2026.8.2
+mirror|authentik-ldap|-|-|2026.8.2|ghcr.io/goauthentik/ldap:2026.8.2
+mirror|authentik-proxy|-|-|2026.8.2|ghcr.io/goauthentik/proxy:2026.8.2
+mirror|openhands|-|-|0.59.0|ghcr.io/all-hands-ai/openhands:0.59.0
+mirror|homebridge|-|-|latest|ghcr.io/homebridge/homebridge:latest
+mirror|nginx-proxy-manager|-|-|2.15.1|jc21/nginx-proxy-manager:2.15.1
+mirror|dockge|-|-|1|louislam/dockge:1
+mirror|upsnap|-|-|5|ghcr.io/seriousm4x/upsnap:5
+mirror|vault|-|-|2.0.3|hashicorp/vault:2.0.3
+mirror|prometheus|-|-|v3.12.0|prom/prometheus:v3.12.0
+mirror|minio|-|-|latest|quay.io/minio/minio:latest
+mirror|postgres|-|-|16-alpine|postgres:16-alpine
+mirror|redis|-|-|7-alpine|redis:7-alpine
+mirror|mariadb|-|-|10.11|mariadb:10.11
+mirror|pgadmin4|-|-|latest|dpage/pgadmin4:latest
+mirror|netdata|-|-|v2.0.3|netdata/netdata:v2.0.3
+mirror|portainer-ce|-|-|2.45.1|portainer/portainer-ce:2.45.1
+mirror|portainer-agent|-|-|2.21.5|portainer/agent:2.21.5

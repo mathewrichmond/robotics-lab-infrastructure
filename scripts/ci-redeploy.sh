@@ -1,0 +1,309 @@
+#!/usr/bin/env bash
+# =============================================================================
+# ci-redeploy.sh — CI deploy step: force-redeploy GitOps workflows on Portainer
+# and verify each target host's stack actually came up. Runs on shannon (the
+# gateway) — invoked by .github/workflows/ci-deploy.yml or by hand.
+# -----------------------------------------------------------------------------
+# WHY a forced redeploy instead of waiting for Portainer's 60 s auto-update:
+# the auto-update only redeploys when the tracked ref hash ADVANCES, and in
+# DAG mode auto-update is paused on the host workflows (scripts/
+# gitops-autoupdate.sh). A forced redeploy also force-pulls every image ref
+# (D11) — which is what the CI build step just pushed.
+#
+# SHANNON SEMANTICS: the gateway stack bounces (~30-60 s) and Vault comes back
+# SEALED after any forced redeploy; this script runs
+# python3 ~/gateway-stack/auto_unseal.py after the redeploy and waits for
+# Vault to report unsealed. (boot-bringup.sh does the same at boot.)
+#
+# Usage:
+#   ./scripts/ci-redeploy.sh <node> [<node> ...]      # nodes: spark fermi oppy shannon
+#   ./scripts/ci-redeploy.sh --all                    # spark fermi oppy shannon
+#   ./scripts/ci-redeploy.sh --status                 # list workflows + endpoint health
+#
+# Env overrides: PORTAINER_URL, PORTAINER_ADMIN_USER, PORTAINER_ADMIN_PASSWORD
+# (same credential resolution as gitops-setup.sh: ~/gateway-stack/.env).
+# Exit: 0 = every redeployed stack is running, 1 = any failed/timed out.
+# =============================================================================
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+GATEWAY_ENV="${GATEWAY_ENV:-$HOME/gateway-stack/.env}"
+
+REDEPLOY_TIMEOUT="${REDEPLOY_TIMEOUT:-300}"   # seconds to wait for a stack to finish deploying
+UNSEAL_TIMEOUT="${UNSEAL_TIMEOUT:-300}"       # seconds to wait for Vault unsealed on shannon
+# (300s: the gateway bounce leaves Vault unreachable for ~60-90s before
+# auto_unseal.py can post shares — 180s timed out mid-unseal on 2026-12-18)
+
+log() { echo "[ci-redeploy] $*" >&2; }
+die() { log "ERROR: $*"; exit 1; }
+
+command -v curl >/dev/null || die "curl required"
+command -v python3 >/dev/null || die "python3 required"
+
+# --- Load Portainer credentials (same file/format as gitops-setup.sh) --------
+if [[ -f "$GATEWAY_ENV" ]]; then
+    while IFS='=' read -r k v; do
+        case "$k" in
+            PORTAINER_URL|PORTAINER_ADMIN_USER|PORTAINER_ADMIN_PASSWORD)
+                export "$k=${v%\"}" ;;
+        esac
+    done < <(grep -E '^(PORTAINER_URL|PORTAINER_ADMIN_USER|PORTAINER_ADMIN_PASSWORD)=' "$GATEWAY_ENV" 2>/dev/null || true)
+fi
+if [[ -z "${PORTAINER_ADMIN_USER:-}" ]] && grep -q '^PORTAINER_USERNAME=' "$GATEWAY_ENV" 2>/dev/null; then
+    export PORTAINER_ADMIN_USER="$(grep -E '^PORTAINER_USERNAME=' "$GATEWAY_ENV" | cut -d= -f2- | tr -d '"')"
+    export PORTAINER_ADMIN_PASSWORD="${PORTAINER_ADMIN_PASSWORD:-$(grep -E '^PORTAINER_PASSWORD=' "$GATEWAY_ENV" | cut -d= -f2- | tr -d '"')}"
+fi
+BASE_URL="${PORTAINER_URL:-http://localhost:9000}"; BASE_URL="${BASE_URL%/}"
+export BASE_URL
+
+# --- Node tables (bash 3.2-safe: functions, no associative arrays) -----------
+node_endpoint_id() { # node -> Portainer endpoint id
+    case "$1" in
+        spark) echo 4 ;;
+        fermi) echo 5 ;;
+        oppy)  echo 6 ;;
+        shannon) echo 3 ;;   # local endpoint
+        *) return 1 ;;
+    esac
+}
+node_stack_name() { # node -> git-backed stack name
+    case "$1" in
+        spark) echo "spark-stack" ;;
+        fermi) echo "fermi-stack" ;;
+        oppy)  echo "oppy-stack" ;;
+        shannon) echo "shannon-stack" ;;
+        *) return 1 ;;
+    esac
+}
+
+# Stack ids are NOT stable across Portainer rebuilds — resolve by name on the
+# node's own endpoint each run (the endpointId filter is accepted on every
+# endpoint; the stack is the same object). Cached in STACK_ID_<node>.
+declare_stack_id() { # <node>
+    local name; name=$(node_stack_name "$1")
+    api GET "/api/stacks?endpointId=$(node_endpoint_id "$1")" | STACK="$name" python3 -c '
+import json, os, sys
+for s in json.load(sys.stdin):
+    if s.get("Name") == os.environ["STACK"]:
+        print(s["Id"]); break
+else:
+    sys.exit(1)
+'
+}
+node_stack_id() { # <node> -> git-backed stack id (resolved live by name)
+    node_stack_name "$1" >/dev/null || return 1
+    declare_stack_id "$1" || return 1
+}
+node_is_local() { [[ "$1" == "shannon" ]]; }
+
+# --- Tiny API helper (same shape as gitops-setup.sh) --------------------------
+api() { # api <method> <path> [json-body]
+    python3 - "$1" "$2" "${3:-}" <<'PY'
+import json, os, sys, urllib.request, urllib.error
+method, path, body = sys.argv[1], sys.argv[2], sys.argv[3]
+base = os.environ["BASE_URL"]
+tok = os.environ.get("PORTAINER_TOKEN", "")
+# Always send a JSON body — bodyless requests fail with "Invalid request payload: EOF"
+req = urllib.request.Request(base + path, method=method,
+                             data=(body if body else "{}").encode())
+req.add_header("Content-Type", "application/json")
+if tok: req.add_header("Authorization", "Bearer " + tok)
+try:
+    with urllib.request.urlopen(req, timeout=20) as r:
+        print(r.read().decode())
+except urllib.error.HTTPError as e:
+    sys.stderr.write("HTTP %s: %s\n" % (e.code, e.read().decode()[:500]))
+    sys.exit(1)
+except Exception as e:
+    sys.stderr.write("ERR %s\n" % e)
+    sys.exit(1)
+PY
+}
+
+login() {
+    local resp tok
+    # NOTE: every curl call must carry an explicit body (-d) — Portainer
+    # rejects bodyless requests as "Invalid request payload: EOF".
+    resp=$(curl -s -m 10 -X POST "$BASE_URL/api/auth" -H 'Content-Type: application/json' \
+        -d "{\"username\":\"${PORTAINER_ADMIN_USER:-admin}\",\"password\":\"${PORTAINER_ADMIN_PASSWORD:-}\"}") \
+        || die "Portainer API at $BASE_URL unreachable"
+    tok=$(python3 -c 'import sys,json;print(json.load(sys.stdin).get("jwt",""))' <<<"$resp" 2>/dev/null || true)
+    [[ -n "$tok" ]] || die "Portainer login failed as ${PORTAINER_ADMIN_USER:-admin}."
+    export PORTAINER_TOKEN="$tok"
+}
+
+# --- helpers -------------------------------------------------------------------
+# Success signal = every container the compose declares (container_name pins)
+# is Running on the node. The stack's own Error/Status fields proved unreliable
+# in testing (Error absent after a clean deploy, Status stale), and a blanket
+# "all running" check races the redeploy — before Portainer recreates a
+# service the OLD container is still up. Expected names come from the repo's
+# compose file at the stack's EntryPoint path (the script runs inside the repo
+# checkout, so hosts/<node>/docker-compose.yml is right here).
+stack_error() { # <node> <stack-id> -> error message ("" when clean/absent)
+    api GET "/api/stacks/$2?endpointId=$(node_endpoint_id "$1")" \
+        | python3 -c 'import sys,json;print(json.load(sys.stdin).get("Error","") or "")' 2>/dev/null || true
+}
+
+stack_entrypoint() { # <node> -> repo-relative compose path from the stack record
+    api GET "/api/stacks?endpointId=$(node_endpoint_id "$1")" \
+        | STACK_NAME="$(node_stack_name "$1")" python3 -c '
+import json, os, sys
+for s in json.load(sys.stdin):
+    if s.get("Name") == os.environ["STACK_NAME"]:
+        print(s.get("EntryPoint", "")); break
+' 2>/dev/null
+}
+
+expected_containers() { # <node> -> expected container names (one per line)
+    local entry out rc; entry=$(stack_entrypoint "$1")
+    [[ -n "$entry" && -f "$REPO_ROOT/$entry" ]] || return 0
+    # Skip services behind compose profiles — they are opt-in (e.g.
+    # spark_triton, oppy_vllm_a2000, oppy_litellm) and never run in a plain
+    # GitOps deploy. Shannon's system python3 has no PyYAML, so this is a
+    # dependency-free awk: emit container_name for services with no profiles:
+    # key, drop those with one.
+    awk -v IGNORECASE=0 '
+        /^[[:space:]]{2}[A-Za-z0-9_-]+:[[:space:]]*$/ { svc=$0; hasprofile=0; next }
+        /^[[:space:]]+profiles:/ { if (svc != "") hasprofile=1 }
+        /^[[:space:]]+container_name:/ {
+            if (svc != "" && !hasprofile) {
+                gsub(/.*container_name:[[:space:]]*/, ""); gsub(/["'"'"']/, ""); gsub(/[[:space:]]*#.*/, "");
+                gsub(/[[:space:]]+$/, "");
+                print
+            }
+        }
+    ' "$REPO_ROOT/$entry"
+}
+
+wait_stack_settled() { # <node> <stack-id>
+    local node="$1" stack="$2" waited=0 detail names n
+    names=$(expected_containers "$node")
+    while (( waited < REDEPLOY_TIMEOUT )); do
+        # surface any stack-level error first
+        local err; err=$(stack_error "$node" "$stack")
+        if [[ -n "$err" ]]; then STACK_ERROR="$err"; return 1; fi
+        if [[ -z "$names" ]]; then
+            # no local compose to derive names — fall back to all-running check
+            if detail=$(endpoint_containers_ok "$(node_endpoint_id "$node")"); then
+                CONTAINERS_DETAIL="$detail"; return 0
+            fi
+        else
+            n=$(printf '%s\n' "$names" | wc -l | tr -d ' ')
+            if detail=$(EXPECTED_NAMES="$names" endpoint_running_names "$(node_endpoint_id "$node")"); then
+                CONTAINERS_DETAIL="all $n expected containers running"; return 0
+            fi
+        fi
+        CONTAINERS_DETAIL="$detail"
+        sleep 5; waited=$((waited + 5))
+    done
+    STACK_ERROR="timed out after ${REDEPLOY_TIMEOUT}s"
+    return 1
+}
+STACK_ERROR=""
+CONTAINERS_DETAIL=""
+
+# Running container names on an endpoint, one per line (for the diff above).
+endpoint_running_names() { # <endpoint-id>
+    api GET "/api/endpoints/$1/docker/containers/json" | EXPECTED_NAMES="${EXPECTED_NAMES:-}" python3 -c '
+import json, os, sys
+data = json.load(sys.stdin)
+expected = [n for n in os.environ.get("EXPECTED_NAMES", "").split() if n]
+running = {nm.lstrip("/") for c in data if c.get("State") == "running" for nm in c.get("Names", [])}
+missing = [n for n in expected if n not in running]
+if missing:
+    print("missing: " + ", ".join(missing)); sys.exit(1)
+print("ok")
+'
+}
+
+# Every container on a target endpoint running? (fallback when compose unknown)
+endpoint_containers_ok() { # <endpoint-id>
+    api GET "/api/endpoints/$1/docker/containers/json" \
+        | python3 -c '
+import sys, json
+data = json.load(sys.stdin)
+bad = [c for c in data if not (c.get("State") == "running")]
+if bad:
+    print("not-running: " + ", ".join(
+        "%s(%s)" % (c.get("Names", ["?"])[0].lstrip("/"), c.get("State")) for c in bad))
+    sys.exit(1)
+print("%d running" % len(data))
+'
+}
+
+# --- shannon: vault unseal ----------------------------------------------------
+unseal_vault() {
+    local waited=0 state
+    if [[ -x /usr/bin/python3 || -x "$(command -v python3)" ]] && [[ -f "$HOME/gateway-stack/auto_unseal.py" ]]; then
+        log "shannon: running auto_unseal.py"
+        python3 "$HOME/gateway-stack/auto_unseal.py" >>"$HOME/gateway-stack/auto_unseal.log" 2>&1 || true
+    else
+        log "shannon: auto_unseal.py not found — skipping unseal (operator needed)"
+        return 0
+    fi
+    while (( waited < UNSEAL_TIMEOUT )); do
+        state=$(curl -s -m 5 http://localhost:8200/v1/seal-status 2>/dev/null \
+            | python3 -c 'import sys,json;print(json.load(sys.stdin).get("sealed"))' 2>/dev/null || echo "?")
+        [[ "$state" == "False" ]] && { log "shannon: vault unsealed"; return 0; }
+        sleep 5; waited=$((waited + 5))
+    done
+    log "WARNING: vault still sealed after ${UNSEAL_TIMEOUT}s — deploy check will catch it"
+    return 0
+}
+
+# --- redeploy one node ---------------------------------------------------------
+redeploy_node() { # <node>
+    local node="$1" ep stack
+    ep=$(node_endpoint_id "$node") || die "unknown node $node"
+    stack=$(node_stack_id "$node") || die "unknown node $node"
+    log "redeploying $node (stack $stack, endpoint $ep)"
+    api PUT "/api/stacks/$stack/git/redeploy?endpointId=$ep" >/dev/null \
+        || die "redeploy trigger failed for $node"
+    # Give the deploy a moment to start before settling checks (an old-but-
+    # still-running container would otherwise read as success immediately).
+    sleep 15
+    if node_is_local "$node"; then
+        sleep 20   # gateway bounces; give portainer's own containers time to cycle
+        unseal_vault
+    fi
+    local err
+    err=$(stack_error "$node" "$stack")
+    if [[ -n "$err" ]]; then
+        log "ERROR: $node: stack reports an error: $err"
+        return 1
+    fi
+    if wait_stack_settled "$node" "$stack"; then
+        log "$node: OK — $CONTAINERS_DETAIL"
+    else
+        log "ERROR: $node: containers not healthy after ${REDEPLOY_TIMEOUT}s: $CONTAINERS_DETAIL"
+        return 1
+    fi
+}
+
+# --- --status -------------------------------------------------------------------
+if [[ "${1:-}" == "--status" ]]; then
+    login
+    api GET "/api/endpoints" | python3 -c '
+import sys, json
+for e in json.load(sys.stdin):
+    print("endpoint %-2d %-24s %s" % (e["Id"], e["Name"], e.get("Status", "?")))
+'
+    exit 0
+fi
+
+NODES=()
+case "${1:-}" in
+    --all) NODES=(spark fermi oppy shannon) ;;
+    "") NODES=(spark fermi oppy shannon) ;;   # default: every managed host
+    *) NODES=("$@") ;;
+esac
+
+login
+FAILED=0
+for node in "${NODES[@]}"; do
+    redeploy_node "$node" || FAILED=1
+done
+exit "$FAILED"
