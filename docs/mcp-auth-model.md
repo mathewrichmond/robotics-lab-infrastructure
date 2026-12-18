@@ -310,3 +310,31 @@ All three identity paths now coexist; `verify_token()` tries them in this order:
 - Consumers today: OpenHands service token (admin tier, read-only), any local scripts using `MCP_AUTH_TOKEN` role entries.
 - Once every consumer is OAuth2 (or confirmed idle), remove per-role entries from `MCP_AUTH_TOKEN` but **keep the first (break-glass admin) entry** for disaster recovery if authentik itself is down — the OAuth2 path is unavailable when authentik is.
 - `/login` LDAP stays indefinitely as the authentik-independent human fallback... note: it actually depends on the authentik LDAP outpost, so its true fallback role is limited to "credentials without static token storage"; document accordingly when deprecating.
+
+### 2026-12-17 (P1.2, step 1) — static-token consumer audit
+
+Full enumeration of every consumer of a `MCP_AUTH_TOKEN` static token (hash-matched against the entries in shannon `~/gateway-stack/.env`; token values never printed).
+
+**Static entries in `MCP_AUTH_TOKEN` (comma-separated `token=role` list):**
+
+| # | Tier | Identity / consumer | Status |
+| :--- | :--- | :--- | :--- |
+| 1 | mcp-admin | **Break-glass** — no client holds it; also the token `hosts/shannon/deploy-mcp.sh` uses for its post-deploy smoke test (it reads the *first* entry) | Keep permanently (disaster recovery while authentik is down) |
+| 2 | mcp-admin | **OpenHands on shannon** — `~/gateway-stack/services/openhands/agent-tools/mcp-token` (mounted read-only into the sandbox as `/home/user/agent-tools/mcp-token`, used by the `mcp.py` helper) | Valid; migrating to OAuth2 in step 2/3 |
+| 3 | mcp-operator | **Unknown** — not present in any client config on shannon/fermi/spark/oppy or the operator Mac, and not recorded in Vault (`secret/` holds only `authentik-admin`, `lab-mcp-oauth`, `lab-test`) | Treat as orphaned; remove after confirming no consumer surfaces |
+
+**Consumers found broken (holding a stale, pre-rotation token `ba0dc87c…`):**
+
+| Consumer | Location | How it's wired |
+| :--- | :--- | :--- |
+| OpenHands **built-in MCP client** on oppy | `~/gateway-stack/services/openhands/home/config.toml` — `shttp_servers` entry with `api_key = "ba0dc87c…"` | Static header; token rotated away in P0 → every call 401s today |
+| `mcp.py` helper on **oppy** OpenHands | `~/gateway-stack/services/openhands/agent-tools/mcp-token` (same stale value) | Mounted into sandbox |
+| Copilot CLI on **shannon** | `~/.copilot/mcp.json` — `Authorization: Bearer ba0dc87c…` | Static header |
+
+**Clean:** spark/fermi have no MCP client configs; the operator Mac has none either (only session logs mention the endpoint). `mcp/healthcheck.py` is unauthenticated by design (liveness probe).
+
+**Migration plan (this phase):**
+1. Provision a per-consumer machine client `lab-mcp-openhands` (OAuth2 provider + app, `client_credentials`; pseudo-user `ak-lab-mcp-openhands-client_credentials` in `lab-admins` → admin tier). The existing policy **"MCP OAuth2 Access - Tier Groups or Machine Client"** (`ad86b067…`) already matches *any* `ak-*-client_credentials` pseudo-user, so no new policy is needed.
+2. Upgrade `agent-tools/mcp.py` to mint its own token via client_credentials (`scope=profile`) using `MCP_OAUTH_CLIENT_ID`/`MCP_OAUTH_CLIENT_SECRET`/`MCP_TOKEN_URL` env or an adjacent `mcp-oauth.env` file, with the `mcp-token` file kept only as a break-glass fallback. Deploy to both shannon and oppy `agent-tools` dirs; repair the oppy `config.toml` api_key.
+3. Remove static entries 2 and 3 from `MCP_AUTH_TOKEN` once verified; entry 1 stays.
+4. Humans (Copilot CLI etc.) get device-flow tokens via a helper script — see the step-3/P1.1 section for the flow details.
