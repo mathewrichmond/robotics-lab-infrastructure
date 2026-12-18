@@ -112,6 +112,12 @@ services:
     image: 192.168.0.15:5000/lab/prometheus:v3.12.0
     container_name: core_prometheus
     restart: unless-stopped
+    # Required: the prometheus_data volume's blocks are owned by uid 65534
+    # inside the colima VM (virtiofs root-uid remap), so the image's default
+    # nobody user cannot rewrite them ("rename ... permission denied" on TSDB
+    # block reload, 2026-12-18). Running as root matches how the volume was
+    # populated and is the same rationale as npm_db's user: "0" below.
+    user: "0"
     ports:
       - "9090:9090"
     volumes:
@@ -562,6 +568,12 @@ services:
       # in the .env, recreate this service, then PATCH the outpost instance
       # config authentik_host to the same URL (see below) and clear cookies
       # for both hosts before testing.
+      # DONE 2026-12-18: switched to the domain form (OUTPOST_AUTHENTIK_HOST in
+      # shannon.env) + the extra_hosts pin below + embedded-outpost DB _config.
+      # The extra_hosts pin is REQUIRED: robotics-lab.org now has public DNS
+      # (split-horizon), and inside the Colima VM the public record does NOT
+      # hairpin to the LAN — without the pin the outpost times out reaching
+      # its own AUTHENTIK_HOST domain.
       # Also (root-caused 2026-12-17): the 2026.8.2 Rust outpost validates the
       # OAuth token's iss claim against the *server-side instance config*
       # `authentik_host` of the "OpenHands Outpost" outpost, which defaults to
@@ -569,8 +581,18 @@ services:
       # outpost tags its token-exchange POST with Host: localhost:9002, the
       # server mints the token with iss=http://localhost:9002/ and the outpost
       # rejects it (InvalidIssuer -> SSO redirect loop). Keep the two in sync:
-      # PATCH /api/v3/outposts/instances/<uuid>/ {"config":{"authentik_host":"http://192.168.0.15:9002/"}}
-      AUTHENTIK_HOST: ${OUTPOST_AUTHENTIK_HOST:-http://192.168.0.15:${AUTHENTIK_PORT_HTTP:-9002}}
+      # PATCH /api/v3/outposts/instances/<uuid>/ {"config":{"authentik_host":"https://authentik.robotics-lab.org/"}}
+      # Default is the DOMAIN form (D3: the git-safe default IS the production
+      # value): the browser-facing handoff must not contain the raw IP (no
+      # "Not secure" warning). The IP form http://192.168.0.15:9002 is
+      # break-glass only — container-direct access with no NPM in front.
+      AUTHENTIK_HOST: ${OUTPOST_AUTHENTIK_HOST:-https://authentik.robotics-lab.org}
+    extra_hosts:
+      # Split-horizon DNS pin: when AUTHENTIK_HOST is the public domain, force
+      # container-side resolution to the LAN gateway (the VM's upstream DNS
+      # returns the public IP, which does not hairpin). Harmless for the IP
+      # default form. Keep in sync with AUTHENTIK_HOST above.
+      - "authentik.robotics-lab.org:192.168.0.15"
       # D3: AUTHENTIK_TOKEN (the outpost's own API token, minted from the
       # outpost's service account) comes from a DEDICATED env file — the LDAP
       # outpost needs a DIFFERENT AUTHENTIK_TOKEN value from the shared file,
