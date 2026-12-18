@@ -369,7 +369,8 @@ services:
       # D3: every CREDENTIAL (MCP_AUTH_TOKEN, MCP_ALLOW_WRITES, VAULT_TOKEN,
       # PORTAINER_API_KEY, PORTAINER_USERNAME, PORTAINER_PASSWORD,
       # AUTHENTIK_API_TOKEN, UPSNAP_SUPERUSER_EMAIL, UPSNAP_SUPERUSER_PASSWORD,
-      # NPM_API_TOKEN) comes from the shared env file — native .env keys. They
+      # NPM_API_TOKEN, LAB_MCP_OAUTH_CLIENT_ID, LAB_MCP_OAUTH_CLIENT_SECRET)
+      # comes from the shared env file — native .env keys. They
       # are deliberately NOT listed above as ${VAR:-} environment entries:
       # environment: overrides env_file, and under GitOps an unset interpolation
       # would silently clobber the real value with the default (empty).
