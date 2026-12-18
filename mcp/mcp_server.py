@@ -17,11 +17,15 @@ Backends exposed (all env-configurable):
 Auth model (two layers):
   Layer 1 — WHO you are. A custom FastMCP AuthProvider accepts:
       a) static bearer tokens from MCP_AUTH_TOKEN (comma-separated), each mapped to an
-         explicit role via the optional MCP_ROLE_<TOKEN> env var; and
+         explicit role via the optional MCP_ROLE_<TOKEN> env var;
       b) user/password logins against the goauthentik LDAP outpost (localhost:389).
          Users call POST /login with {"username","password"} exactly like logging into
          the authentik app, receive an opaque session token plus their roles, and use it
-         as `Authorization: Bearer <token>` on /mcp for the rest of the session.
+         as `Authorization: Bearer <token>` on /mcp for the rest of the session; and
+      c) authentik OAuth2 access tokens (P1.1), verified per request via RFC 7662
+         /introspect against the authentik "lab-mcp" OAuth2 provider (LAB_MCP_OAUTH_*
+         env vars). Tier comes from the token's `groups` claim (same MCP_GROUP_* specs
+         as LDAP logins); the branch is disabled unless client id/secret are configured.
   Layer 2 — WHAT you may do. Roles are carried in AccessToken.claims["roles"] and enforced
      per tool with FastMCP's require_roles(): mcp-user (read-only status + own info),
      mcp-operator (+ NPM reads, container restarts, UPSNap power ops), mcp-admin (+ secret
@@ -115,6 +119,20 @@ LDAP_GROUP_OPERATOR = _env("MCP_GROUP_OPERATOR", "mcp-operators")
 LDAP_GROUP_ADMIN = _env("MCP_GROUP_ADMIN", "mcp-admins")
 
 SESSION_TTL_SECONDS = int(_env("LAB_MCP_SESSION_TTL", str(8 * 3600)))
+
+# --- OAuth2 introspection (authentik "lab-mcp" provider) --------------------------------
+# Access tokens minted by authentik (authorization_code / device_code for humans,
+# client_credentials for machines) are verified per-request via RFC 7662 /introspect.
+# The branch is DISABLED unless both client env vars are set. Introspection requires
+# client authentication (verified live: unauthenticated introspect returns active=false),
+# so lab_mcp presents its own OAuth2 client credentials here.
+OAUTH_CLIENT_ID = _env("LAB_MCP_OAUTH_CLIENT_ID")
+OAUTH_CLIENT_SECRET = _env("LAB_MCP_OAUTH_CLIENT_SECRET")
+OAUTH_INTROSPECT_URL = _env(
+    "LAB_MCP_OAUTH_INTROSPECT_URL", AUTHENTIK_BASE_URL + "/application/o/introspect/"
+)
+# Short-lived positive/negative cache keyed by token hash (never stores the token itself).
+OAUTH_CACHE_TTL = int(_env("LAB_MCP_OAUTH_CACHE_TTL", "60"))
 
 
 def require_writes(action: str) -> None | str:
@@ -323,6 +341,97 @@ def ldap_verify(username: str, password: str) -> list[str] | None:
     return sorted(set(roles))
 
 
+# ---------------------------------------------------------------------- oauth2 --
+
+def _oauth_roles_from_groups(groups: Any) -> list[str] | None:
+    """Map an introspection `groups` claim onto cumulative lab roles.
+
+    Group specs are the same comma-separated MCP_GROUP_* envs used for LDAP logins.
+    Returns None when the subject belongs to none of the configured groups — fail closed,
+    because an active OAuth token for this provider implies app access was already
+    granted via the tier-group policies, and no tier group means membership was revoked.
+    """
+    if not isinstance(groups, (list, tuple)):
+        return None
+    names = {str(g).strip().lower() for g in groups if isinstance(g, str)}
+    def _hit(spec: str) -> bool:
+        return any(s.strip().lower() in names for s in spec.split(",") if s.strip())
+    if _hit(LDAP_GROUP_ADMIN):
+        return [ROLE_USER, ROLE_OPERATOR, ROLE_ADMIN]
+    if _hit(LDAP_GROUP_OPERATOR):
+        return [ROLE_USER, ROLE_OPERATOR]
+    if _hit(LDAP_GROUP_USER):
+        return [ROLE_USER]
+    return None
+
+
+# token sha256 -> (monotonic_expiry, (subject, roles, exp_epoch) | None)
+_oauth_cache: dict[str, tuple[float, Any]] = {}
+_oauth_cache_lock = threading.Lock()
+
+
+async def oauth_introspect(token: str):
+    """Verify an OAuth2 access token against authentik's introspection endpoint.
+
+    Returns (subject, roles, expires_at) on success, None when the token is invalid,
+    inactive, or the subject has no MCP tier group. Disabled (always None) unless
+    LAB_MCP_OAUTH_CLIENT_ID/SECRET are configured. Results are cached for
+    LAB_MCP_OAUTH_CACHE_TTL seconds keyed by token hash (failures cached too).
+    """
+    if not OAUTH_CLIENT_ID or not OAUTH_CLIENT_SECRET:
+        return None
+
+    import hashlib
+    key = hashlib.sha256(token.encode()).hexdigest()
+    now = time.monotonic()
+    with _oauth_cache_lock:
+        hit = _oauth_cache.get(key)
+        if hit is not None and hit[0] > now:
+            return hit[1]
+
+    result = None
+    try:
+        from urllib.parse import urlsplit
+        parts = urlsplit(OAUTH_INTROSPECT_URL)
+        base = f"{parts.scheme}://{parts.netloc}"
+        resp = await client(base).post(
+            parts.path,
+            data={
+                "token": token,
+                "client_id": OAUTH_CLIENT_ID,
+                "client_secret": OAUTH_CLIENT_SECRET,
+                "token_type_hint": "access_token",
+            },
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            if data.get("active") is True:
+                roles = _oauth_roles_from_groups(data.get("groups"))
+                if roles is not None:
+                    subject = str(
+                        data.get("preferred_username") or data.get("username") or data.get("sub") or "oauth2"
+                    )
+                    exp = data.get("exp")
+                    result = (subject, roles, int(exp) if isinstance(exp, (int, float)) else None)
+                else:
+                    print(
+                        f"[lab-mcp-server] OAuth2 token active but subject has no MCP tier group "
+                        f"(sub={data.get('sub')!r}, groups={data.get('groups')!r}) — denying."
+                    )
+        else:
+            print(f"[lab-mcp-server] OAuth2 introspect returned HTTP {resp.status_code}")
+    except Exception as exc:  # noqa: BLE001 - introspection failure must fail closed
+        print(f"[lab-mcp-server] OAuth2 introspect failed: {exc}")
+
+    with _oauth_cache_lock:
+        # opportunistic eviction to keep the cache bounded
+        if len(_oauth_cache) > 1024:
+            for k in [k for k, (exp, _) in _oauth_cache.items() if exp <= now]:
+                del _oauth_cache[k]
+        _oauth_cache[key] = (now + OAUTH_CACHE_TTL, result)
+    return result
+
+
 # ----------------------------------------------------------------------- auth provider --
 
 class LabAuthProvider(TokenVerifier):
@@ -363,7 +472,19 @@ class LabAuthProvider(TokenVerifier):
                 return None
             return AccessToken(
                 token=token, client_id="lab-mcp", scopes=[], expires_at=int(expiry), resource=None,
-                subject=subject, claims={"roles": list(roles)},
+                subject=subject, claims={"roles": list(roles), "token_type": "session"},
+            )
+
+        # authentik OAuth2 access token (RFC 7662 introspection; disabled unless
+        # LAB_MCP_OAUTH_CLIENT_ID/SECRET are set). Static tokens and /login sessions
+        # keep precedence, so this only runs for otherwise-unknown bearer values.
+        oauth = await oauth_introspect(token)
+        if oauth is not None:
+            subject, roles, expiry = oauth
+            return AccessToken(
+                token=token, client_id="authentik-oauth", scopes=[],
+                expires_at=int(expiry) if expiry else None, resource=None,
+                subject=subject, claims={"roles": list(roles), "token_type": "oauth2"},
             )
         return None  # unknown → RequireAuthMiddleware answers 401 on /mcp
 
@@ -413,6 +534,7 @@ class LabAuthProvider(TokenVerifier):
             return JSONResponse({
                 "subject": info.subject, "client_id": info.client_id,
                 "roles": list(claims.get("roles") or []),
+                "token_type": claims.get("token_type") or "static",
                 "expires_at": info.expires_at,
             })
 
@@ -428,9 +550,15 @@ def _build_auth():
         print("[lab-mcp-server] WARNING: no MCP_AUTH_TOKEN set — running WITHOUT authentication (insecure!).")
         return None
     provider = LabAuthProvider()
+    oauth_state = (
+        f"OAuth2 introspection at {OAUTH_INTROSPECT_URL}"
+        if (OAUTH_CLIENT_ID and OAUTH_CLIENT_SECRET)
+        else "OAuth2 introspection DISABLED (set LAB_MCP_OAUTH_CLIENT_ID/SECRET to enable)"
+    )
     print(
         f"[lab-mcp-server] auth active: {len(provider.static_tokens)} static token(s), "
-        f"LDAP login at POST /login ({LDAP_BASE_URL}), roles=[{ROLE_USER},{ROLE_OPERATOR},{ROLE_ADMIN}]"
+        f"LDAP login at POST /login ({LDAP_BASE_URL}), {oauth_state}, "
+        f"roles=[{ROLE_USER},{ROLE_OPERATOR},{ROLE_ADMIN}]"
     )
     return provider
 
