@@ -439,10 +439,6 @@ services:
       # config resolves it relative to this file's dir — keep it in /app/config).
       # Delivered by router-sync.sh alongside config.yaml.
       - /Users/labadmin/gateway-stack/services/litellm/plugins/qwen_reasoning_effort_map.py:/app/config/qwen_reasoning_effort_map.py:ro
-      # completion-window guard callback (same wiring: resolves relative to
-      # this file's dir; added 2026-12-18 to clamp oversized
-      # max_completion_tokens before mixed-window routing).
-      - /Users/labadmin/gateway-stack/services/litellm/plugins/completion_window_guard.py:/app/config/completion_window_guard.py:ro
     environment:
       - LITELLM_CONFIG_FILE=/app/config/litellm-config.yaml
       - DETAILED_DEBUG=${LITELLM_DETAILED_DEBUG:-false}
