@@ -121,6 +121,12 @@ services:
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
+      # Retention caps: the gateway data volume is small and Prometheus grew
+      # to ~9 GB unbounded (2026-12-18 near-full-disk incident). 15d keeps
+      # every alert/health-check window we use; the volume shrinks on the next
+      # compaction after this lands.
+      - '--storage.tsdb.retention.time=15d'
+      - '--storage.tsdb.retention.size=4GB'
       - '--web.console.libraries=/usr/share/prometheus/consoles'
       - '--web.console.templates=/usr/share/prometheus/consoles'
     deploy:
