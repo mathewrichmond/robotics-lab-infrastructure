@@ -27,6 +27,35 @@ skills — with the maintenance SSH key retained as break-glass only.
 Non-goals (for now): Windows hosts, multi-gateway HA, Kubernetes, public
 internet exposure of anything beyond NPM TLS-fronted services.
 
+## 1.5 Re-audit + P1 cutover (verified 2026-12-17)
+
+This is a dated audit snapshot, not the current health report. On 2026-12-18,
+CI Deploy DAG run [50365580172](https://github.com/mathewrichmond/robotics-lab-infrastructure/actions/runs/50365580172)
+completed successfully: all four host deploys and all 15 post-deploy probes
+passed. This supersedes the fermi-frozen and missing-env conditions recorded
+below; those remain as incident history.
+
+The table below is the 2026-10-02 audit; much has changed. Verified-live status as of 2026-12-17 (GitOps P1):
+
+| Area | State (2026-12-17) |
+|---|---|
+| Workflows | **All five LIVE** at `main` = `03532d4`: `spark-stack` (wf 10), `oppy-stack` (wf 11), `shannon-stack` (wf 13, stack 22) healthy; `gitops-selftest` (wf 8) healthy. **`fermi-stack` (wf 12) was frozen** — edge agent lost `portainer` hostname resolution (see below); **un-sticked 2026-12-17, now healthy**. |
+| fermi edge agent fragility | The host-net agent resolves `portainer` (EdgeKeys serveraddr `http://portainer:9000`) via an `/etc/hosts` line `192.168.0.15 portainer` on the Asustor. **ADM regenerated `/etc/hosts` and dropped it** → tunnel fails → workflow frozen. **RESOLVED 2026-12-17:** line re-added + agent restarted; workflow 12 back to healthy at `03532d4`. A second ADM-reset casualty surfaced during the un-stick: `/etc/docker/daemon.json` (insecure-registries for `192.168.0.15:5000`) was also gone → image pulls failed with "HTTP response to HTTPS client"; fixed with `scripts/fermi-registry-insecure.sh`. The agent-compose header says to persist the hosts line via a boot unit — **that unit is still not built** (P2 roadmap; now should also guard `daemon.json`). Host-side `192.168.0.15:9000` reachability is fine; only the hostname was lost. |
+| fermi D3 env | Node copy `/var/lab/gitops/fermi.env` was **missing**; **seeded 2026-12-17** (gateway copy `~/gateway-stack/gitops/fermi.env` was intact). **`gitops-env-seed.sh` cannot run on fermi — ADM has no bash** (busybox `sh` chokes on `[[`/herestrings); use the docker-CLI seed instead: `sudo docker run --rm -v /home/LabAdmin/robotics-lab-infrastructure:/src:ro -v /var/lab/gitops:/dst alpine:3.19 sh -c 'cp /src/hosts/fermi/.env /dst/fermi.env && chmod 600 /dst/fermi.env && chown 1000:1000 /dst/fermi.env'` |
+| CI | **Was 100% broken** (pinned nonexistent `moby/moby:20.10-cli` buildx driver — every run failed, no compose validation happened). Fixed in P1: `scripts/validate-composes.sh` + rewritten `lifecycle-validate.yml` (real `docker compose config` validation of every host compose, shellcheck on changed scripts, ansible syntax check). |
+| Node GitHub auth | spark/oppy/fermi clones cannot pull from GitHub (no creds by design — deploys come from the gateway). fermi clone is at `03532d4` (manual push 2026-12-17). shannon's clone `/Users/labadmin/robotics-lab-infrastructure` is now HTTPS + `credential.helper store` (repo-local credential file seeded from the PAT) and tracks `origin/main` — see [remote-ops-runbook.md](remote-ops-runbook.md). |
+| oppy | **Exited containers** on the node: `oppy_gateway_proxy`, `oppy_openhands`, `oppy_litellm`, `oppy_gateway_npm_db`, `oppy_dockge`, `oppy_code_server` (all exited ~32 h before 2026-12-17 audit). Only `oppy_vllm` + netdata + agent run. Uninvestigated — confirm whether intentional retirement or deploy casualty before the next oppy redeploy. Also: oppy has **two clones** (`/home/labadmin/robotics-lab-infrastructure` and one more) and an **empty** `/var/lab/gitops/` — its boot unit path and D3 file need verifying in P2. |
+| Drift detection | **None.** Nothing compares node `git rev-parse HEAD` vs `origin/main`, and nothing detects running-container vs compose-file divergence. P2 roadmap: node textfile-collector metric + Prometheus alert (existing `lab-mcp` rules pattern), plus a container-labels-vs-git probe. |
+
+### P2/P3 roadmap (decided 2026-12-17, not yet built)
+
+1. **fermi-relay auth** — nodes can't reach GitHub; a relay (fetch-on-fermi → mirror, or shannon-side push) gives every node an authentic `origin` to poll/compare against. Decide per-host pull vs shannon-initiated push before building drift detection.
+2. **`converge-node.sh <host>`** — one-command convergence: clone sync (via relay), env-file check (node + gateway copies), boot-unit compose check, endpoint/workflow health.
+3. **Drift alerting** — Prometheus alerts for workflow `target: error` and node HEAD ≠ `origin/main`.
+4. **fermi `/etc/hosts` boot unit** — systemd-less Asustor equivalent (AppCentral init script or cron `@reboot`) re-adding the portainer line idempotently — and checking `/etc/docker/daemon.json` insecure-registries survived too (both were ADM-reset casualties on 2026-12-17).
+5. **Cleanup** — oppy exited-container investigation, oppy dual-clone consolidation, spark `.env.template` refresh (clone `.env` files carry stale qwen3.8-era values; D3 means the canonical env is `/var/lab/gitops/*.env` + compose defaults, but the stale templates invite downgrades).
+6. **`gitops-env-seed.sh` POSIX port** — it's bash-only (`[[`, herestring) and fermi has no bash; port to POSIX sh or keep using the docker-CLI seed (see §1.5) on any bash-less node.
+
 ## 2. Current-state audit (verified 2026-10-02)
 
 | Area | State | Evidence / notes |
@@ -564,6 +593,8 @@ Post-cutover retirements:
 
 | Risk | Mitigation |
 |---|---|
+| CI silently failing = no gate before a bad merge (2026-12-17: every run on main failed for the bogus buildx pin, nobody noticed) | RESOLVED in P1: `lifecycle-validate.yml` runs real compose validation (`scripts/validate-composes.sh`) on every PR touching a compose/script/playbook + on pushes to main. Also: an always-on workflow that fails = a red X on main — treat as deploy-blocking |
+| fermi `/etc/hosts` line (`192.168.0.15 portainer`) is not boot-persistent — ADM updates regenerate the file and the edge agent silently loses Portainer connectivity (2026-12-17 freeze) | Interim: re-add the line + restart the agent container (`scripts/fermi-edge-hostnet-fix.sh` has the idempotent add). Permanent: P2 boot-unit item in §1.5 |
 | Portainer deploys with a different compose project → duplicate/orphan containers | D5 stable `name:`; cutover stops old project first; canary workflow validates behavior first |
 | Compose version < 2.24 on a host (top-level `env_file` unsupported) | Runbook step 4; fallback = per-service `env_file` |
 | Edge endpoint keys lost again (data volume issues) | `gitops-setup.sh` is idempotent; keys regenerable in seconds; endpoint state in Portainer UI |
