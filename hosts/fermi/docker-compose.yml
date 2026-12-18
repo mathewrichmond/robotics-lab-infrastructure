@@ -164,6 +164,12 @@ services:
     networks:
       lab_network:
         ipv4_address: 172.21.0.5  # Asustor DNS mitigation — see header
+    # Asustor embedded DNS is dead for EXTERNAL names too (connection refused
+    # from 127.0.0.11:53 — observed 2026-12-18 when OIDC init tried to fetch
+    # the authentik discovery doc; the host's own resolv.conf works, but that
+    # does not help bridge containers), so pin the auth host MinIO must reach.
+    extra_hosts:
+      - "authentik.robotics-lab.org:192.168.0.15"
     user: "${PUID:-1000}:${PGID:-1000}"
     command: server /data --console-address ":9001"
     # D3: MINIO_ROOT_PASSWORD comes from /var/lab/gitops/fermi.env (MinIO reads it at startup).
