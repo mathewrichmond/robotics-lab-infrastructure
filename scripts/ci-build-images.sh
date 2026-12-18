@@ -32,7 +32,7 @@ MANIFEST="${MANIFEST:-$REPO_ROOT/ci/images.manifest}"
 REGISTRY="${LAB_REGISTRY:-192.168.0.15:5000}"
 
 log()  { echo "[ci-build] $*"; }
-fail() { echo "::error::ci-build: $*" >&2; FAILED=1; }
+fail() { echo "::error::ci-build: $*" >&2; FAILED=1; FAILED_COUNT=$((FAILED_COUNT+1)); }
 
 [[ -f "$MANIFEST" ]] || { echo "missing manifest $MANIFEST" >&2; exit 1; }
 
@@ -46,6 +46,7 @@ registry_has_tag() { # <repo> <tag>
 }
 
 FAILED=0
+FAILED_COUNT=0
 BUILT=0
 SKIPPED=0
 
@@ -61,7 +62,9 @@ context_hash() { # <context-dir> -> sha256 of sorted file list + contents
     fi
 }
 
-STATE_FILE="${CI_STATE_FILE:-$REPO_ROOT/ci/.build-state}"
+# State lives OUTSIDE the checkout: Actions creates a fresh workspace per job,
+# so an in-repo state file would vanish every run and force full rebuilds.
+STATE_FILE="${CI_STATE_FILE:-$HOME/.cache/lab-ci/images.build-state}"
 load_state() {
     if [[ -f "$STATE_FILE" ]]; then cat "$STATE_FILE"; else :; fi
 }
@@ -132,5 +135,5 @@ if [[ ${#NEW_STATE[@]} -gt 0 ]]; then
     save_state "${ALL[@]}"
 fi
 
-log "done: built/pushed=$BUILT skipped=$SKIPPED failed=$FAILED"
+log "done: built/pushed=$BUILT skipped=$SKIPPED failed=$FAILED_COUNT"
 exit "$FAILED"

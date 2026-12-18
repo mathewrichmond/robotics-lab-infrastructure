@@ -37,4 +37,5 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Build/push images per ci/images.manifest
-        run: bash scripts/ci-build-images.sh
+        # the runner service PATH lacks /usr/local/bin, where shannon's docker CLI lives
+        run: PATH="/usr/local/bin:$PATH" bash scripts/ci-build-images.sh
