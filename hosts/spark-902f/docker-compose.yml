@@ -186,7 +186,7 @@ services:
   # ──────────────────────────────────────────────────────────────────────────
 
   open-webui:
-    image: ${OPEN_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:v0.11.4}  # Pinned tag (verified in registry 2026-09-22) — override via .env
+    image: ${OPEN_WEBUI_IMAGE:-192.168.0.15:5000/lab/open-webui:v0.14.3}  # Pinned tag (lab registry copy of ghcr.io/open-webui/open-webui:v0.14.3, pushed 2026-12-18; spark daemon has insecure-registries for the gateway registry) — override via .env
     container_name: spark_webui
     ports:
       - "3000:8080"

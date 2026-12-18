@@ -133,7 +133,7 @@ If either node *is* down when you provision:
 | `spark_vllm` | **vllm/vllm-openai:v0.29.0-aarch64-cu129-ubuntu2404** ⚠ GB10/aarch64 requirement — see "VLLM image pin" section above | 8000 (OpenAI API) / 9005 (metrics) | Standalone LLM inference server for Qwen3.8 + future HF models; primary concurrency engine replacing Ollama for VS Code/Cline/OpenHands once weights are in place | NFS bind mount to `/models` from Fermi (`/mnt/nas/model_weights`) |
 | `spark_ollama` | **Retired** | — | Historical rollback/archive only; no compose service is deployed | Old GGUF store remains on disk but is not mounted |
 | `spark_triton` *(opt-in)* | nvcr.io/nvidia/tritonserver:<TAG> | 9000–9002 (re-homed off :8000s so vLLM owns that range) | Triton model server for robotics TensorRT models (profile `"triton"`; NOT started by default on this arm64 host until parity-verified) | NFS bind mount to `/models` from Fermi |
-| `spark_webui` | ghcr.io/open-webui/open-webui:v0.11.3 | 3000→8080 | Web UI backed by the vLLM OpenAI API | `/var/infra-data/open-webui` + NFS bind mount to `/datasets` |
+| `spark_webui` | 192.168.0.15:5000/lab/open-webui:v0.14.3 | 3000→8080 | Web UI backed by the vLLM OpenAI API | `/var/infra-data/open-webui` + NFS bind mount to `/datasets` |
 | `spark_openhands` | ghcr.io/all-hands-ai/openhands:0.59.0 | 3001 | AI agent runtime routed through vLLM | `/var/infra-data/openhands` + NFS bind mount to `/datasets` |
 | `spark_netdata` | netdata/netdata:v2.0.3 | 19999 | Real-time system metrics & monitoring | Docker-managed |
 | `spark_vector` | timberio/vector:0.36.0 | n/a | Telemetry shipper (filters high-loss/anomaly events and ships to MinIO) | system package / /etc/vector/vector.toml |
@@ -158,7 +158,7 @@ Spark uses two secret sources:
 | `VLLM_MAX_MODEL_LEN` | Max context length — 2026-10-01: raised to the checkpoint's native ceiling (`max_position_embeddings` = 262144, no rope scaling; = Modelfile.qwen3.8:max tier). KV is charged per token actually used; lower to 131072/65536 to trade max span for more concurrent full-length requests | 262144 |
 | `VLLM_GPU_MEMORY_UTILIZATION` | Fraction of GB10's ~121GiB unified pool vLLM may claim for weights+KV cache. **Ceiling ≈ 0.72** while Ollama holds models resident (`KEEP_ALIVE=-1`) — anything higher fails the startup free-memory check and crash-loops ("Free memory ... less than desired GPU memory utilization"). Raise only after freeing that headroom (e.g., dropping Ollama or its keep-alive). | 0.70 |
 | `VLLM_HOST_PORT` | Host port for the OpenAI-compatible API (Triton re-homed off this range to avoid collision) | 8000 |
-| `OPEN_WEBUI_IMAGE` | Open Web UI image tag override | ghcr.io/open-webui/open-webui:v0.11.3 |
+| `OPEN_WEBUI_IMAGE` | Open Web UI image tag override | 192.168.0.15:5000/lab/open-webui:v0.14.3 |
 | `NETDATA_IMAGE` | Netdata image tag override | netdata/netdata:v2.0.3 |
 | `OPENHANDS_IMAGE` | OpenHands image tag override | ghcr.io/all-hands-ai/openhands:0.59.0 |
 | `WEBUI_AUTH` | Enable/disable web UI authentication | true |
