@@ -364,3 +364,24 @@ Dedicated machine client for the OpenHands `mcp.py` helper, replacing the shanno
 - Django shell scripts in the container need `PYTHONPATH=/` (the `authentik` package lives at `/authentik`, and the default exec cwd doesn't put it on `sys.path`).
 - App detail `GET /api/v3/core/applications/<pk>/` 404s ("No Application matches") even though the listing works; group detail `users` returns pk UUIDs (or a count), not usernames — verify membership with `GET /api/v3/core/users/?search=<name>` and inspect `groups`.
 - `POST /api/v3/core/groups/<uuid>/add_user/` with `{"pk": <user_pk>}` → 204.
+
+### 2026-12-17 (P1.2, step 3) — `mcp.py` helper migrated to OAuth2 (shannon + oppy, verified)
+
+The OpenHands `agent-tools/mcp.py` helper now authenticates via OAuth2 client_credentials instead of the static shannon OpenHands service token (static entry 2).
+
+**Token precedence in `mcp.py`** (stdlib-only preserved):
+1. `MCP_TOKEN` env override (static) — testing only.
+2. **OAuth2 mint (canonical):** `MCP_OAUTH_CLIENT_ID` / `MCP_OAUTH_CLIENT_SECRET` from env or an adjacent `mcp-oauth.env` file (`KEY=VALUE` lines, `#` comments allowed), minted with `scope=profile` against `MCP_TOKEN_URL` (default `http://192.168.0.15:9002/application/o/token/`). Minted per run — access tokens are only valid 1h and minting is cheap, so no caching.
+3. Static fallback `./mcp-token` — break-glass while authentik is down. Mint failures print `oauth2 mint failed (...); falling back to static token` to stderr and never hard-fail.
+
+**Deployed:**
+- Repo: `hosts/shannon/services/openhands/agent-tools/mcp.py` (updated) + `mcp-oauth.env.example` (template; real `*.env` files are gitignored).
+- shannon: `~/gateway-stack/services/openhands/agent-tools/` — `mcp.py` + `mcp-oauth.env` (600, creds from `~/gateway-stack/gitops/shannon.env` `LAB_MCP_OPENHANDS_OAUTH_*`). The whole dir is mounted read-only into sandboxes as `/home/user/agent-tools`, so `mcp-oauth.env` is visible in sandboxes with no compose change.
+- oppy: same dir — `mcp.py` + `mcp-oauth.env` (same creds, copied shannon→oppy without printing).
+
+**Built-in MCP client (`config.toml`) repaired on both hosts:** the stale static `shttp_servers` `api_key` was removed (`shttp_servers = []`, backups `config.toml.bak-20261217` alongside). Rationale: a static header cannot carry 1h OAuth2 access tokens, and the oppy key was already rotated-invalid (401s). The `mcp.py` helper is the sanctioned OpenHands auth path.
+
+**Verified live:**
+- shannon + oppy host-run `mcp.py whoami` → `subject: ak-lab-mcp-openhands-client_credentials`, roles `[mcp-user, mcp-operator, mcp-admin]` (OAuth2 path, no fallback message).
+- Fallback paths on shannon: `mcp-oauth.env` removed → static `mcp-token` used; bogus creds → stderr message + static fallback. Both return `subject: static:e793993f…` as expected.
+- oppy reaches authentik + the gateway across hosts (mint succeeds from oppy).
