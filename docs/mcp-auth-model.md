@@ -13,7 +13,7 @@ There are two independent layers; both must be satisfied in sequence for a tool 
 
 | Layer | What it checks | Where enforced |
 |---|---|---|
-| 1. Identity (who are you?) | A valid credential — either a static bearer token, or a session minted via `POST /login` from real LDAP/authentik credentials | FastMCP's built-in auth middleware on the `/mcp` route + our custom `LabAuthProvider.verify_token()` |
+| 1. Identity (who are you?) | A valid credential — either an authentik OAuth2 access token (machine client_credentials or human device_code; P1.1), a static bearer token, or a session minted via `POST /login` from real LDAP/authentik credentials | FastMCP's built-in auth middleware on the `/mcp` route + our custom `LabAuthProvider.verify_token()` |
 | 2. Authorization (what may you do?) | The caller's role tier (`mcp-user` ⊂ `mcp-operator` ⊂ `mcp-admin`) is sufficient for each specific tool being called | Per-tool gate: `@mcp.tool(auth=_gate(ROLE_X))`, backed by FastMCP's `require_roles(...)` helper |
 
 A request that fails Layer 1 gets HTTP **401** before any tool logic runs. A request that passes Layer 1 but whose token lacks a required role never even *sees* the tool — FastMCP hides tools gated above your tier from `tools/list` and returns **"Unknown tool"** if you try to call one directly (verified live). This means an operator-tier client cannot probe which admin-only tools exist, unlike a naive "forbidden" response.
@@ -296,3 +296,17 @@ Humans now get **per-user** OAuth2 tokens via the OAuth 2.0 Device Authorization
 2. Establish the login session **before** initiating the device flow — the 60s code TTL is too tight for interactive login.
 3. `PATCH /api/v3/core/users/<pk>/` with `{"password": …}` returns 200 but the password does **not** take effect for flow logins (observed on 2026.8.2). Set passwords via the authentik UI or Django shell `user.set_password(); user.save()` (verified working).
 4. The `authorization_code` grant also works but needs redirect-URI/browser handling; **device_code is the verified human path** for CLI/headless use.
+
+## Credential precedence & static-token deprecation path (P1.1 wrap-up, 2026-12-18)
+
+All three identity paths now coexist; `verify_token()` tries them in this order:
+
+1. **authentik OAuth2 access token** — introspected (`/application/o/introspect/`), tier from live group lookup. The canonical path going forward: machines use client_credentials, humans use the device grant.
+2. **Static bearer tokens** (`MCP_AUTH_TOKEN` entries) — exact match, fixed tier per token. Fallback during transition.
+3. **`/login` LDAP sessions** — real user/password via the goauthentik LDAP outpost; same tier-group policy that gates LDAP binds.
+
+**Deprecation plan for static tokens (do not execute yet):**
+- Migrate each consumer to an OAuth2 credential: scripts/agents → machine client_credentials token (mint with `scope=profile`); humans → device flow.
+- Consumers today: OpenHands service token (admin tier, read-only), any local scripts using `MCP_AUTH_TOKEN` role entries.
+- Once every consumer is OAuth2 (or confirmed idle), remove per-role entries from `MCP_AUTH_TOKEN` but **keep the first (break-glass admin) entry** for disaster recovery if authentik itself is down — the OAuth2 path is unavailable when authentik is.
+- `/login` LDAP stays indefinitely as the authentik-independent human fallback... note: it actually depends on the authentik LDAP outpost, so its true fallback role is limited to "credentials without static token storage"; document accordingly when deprecating.
