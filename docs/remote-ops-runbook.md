@@ -33,6 +33,7 @@ Everything routes through Nginx Proxy Manager (`*.robotics-lab.org` → shannon)
 | `VAULT_TOKEN` (30-day lab_mcp token; self-renews, but re-mint on 403) | `~/gateway-stack/.env` |
 | Vault root token (re-minting source; unseal-key file, chmod 600) | `/Users/labadmin/gateway-data/vault-unseal-keys.json` |
 | `akadmin` password (reset 2026-12-17, stored out-of-band) | Vault `secret/authentik-admin` (via `vault_read_secret`) |
+| `mcp-tier-test2` password (reset 2026-12-17 during P1.1 device-flow testing; REST password PATCH no-ops — set via Django shell) | Vault `secret/lab-test` (`mcp_tier_test2_password`) |
 | NPM admin password (reset 2026-12-17; login email is `labadmin@robotics-lab.org`, **not** `admin`) | `~/gateway-data/npm-admin-pw.txt` (chmod 600, not in the repo) |
 | `AK_OUTPOST_TOKEN` (authentik OIDC outpost token for the OpenHands SSO gate) | `~/gateway-stack/.env` (raw copy: `~/gateway-data/ak-outpost-token.txt`) |
 | GitHub PAT (NOT embedded in the clone's remote URL — pass it explicitly) | `/Users/labadmin/tmp-ops/pt-github-token.txt` |

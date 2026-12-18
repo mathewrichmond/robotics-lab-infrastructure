@@ -240,9 +240,9 @@ The policy group set deliberately mirrors the `.env` tier mapping (`MCP_GROUP_US
 - *Revoking / tightening* = remove the user from their tier group, or edit the "MCP LDAP Access" expression to drop a group name. To revert to admin-only, delete that binding (keep "Allow Lab Admins").
 - The `mcp-users` group is the **base-tier** group: put any user who should get read-only MCP visibility (no elevated tools) in it. Users in no tier group at all cannot use `lab_mcp /login` — that is intentional fail-closed behaviour.
 
-### 2026-12-17 (P1.1, step 1) — authentik OAuth2 provider for lab_mcp (provisioned; server verification pending)
+### 2026-12-17 (P1.1, step 1) — authentik OAuth2 provider for lab_mcp (provisioned)
 
-Goal: replace/augment the static per-role bearer tokens with **per-user/per-machine OAuth2 tokens issued by authentik**, verified by `lab_mcp` via RFC 7662 introspection. Human flows: `authorization_code` + `device_code`. Machine flows: `client_credentials` with per-consumer clients. Static tokens remain as a transition fallback. **This section covers the authentik-side provisioning (verified live); the `mcp_server.py` introspection branch lands in the next step.**
+Goal: replace/augment the static per-role bearer tokens with **per-user/per-machine OAuth2 tokens issued by authentik**, verified by `lab_mcp` via RFC 7662 introspection. Human flows: `authorization_code` + `device_code`. Machine flows: `client_credentials` with per-consumer clients. Static tokens remain as a transition fallback. **This section covers the authentik-side provisioning (verified live); the `mcp_server.py` introspection branch landed in step 2, human flows in step 3 — P1.1 is complete.**
 
 **Provisioned objects (all verified live 2026-12-17):**
 
@@ -276,7 +276,7 @@ Goal: replace/augment the static per-role bearer tokens with **per-user/per-mach
 - **Precedence during transition:** OAuth2 is tried only when the token is not a static token; static tokens and `/login` (LDAP) behave exactly as before.
 - Env required: `LAB_MCP_OAUTH_CLIENT_ID`, `LAB_MCP_OAUTH_CLIENT_SECRET`, optionally `LAB_MCP_OAUTH_INTROSPECT_URL` (default `<AUTHENTIK_BASE_URL>/application/o/introspect/`) and `LAB_MCP_OAUTH_CACHE_TTL`. If client id/secret are unset the OAuth branch is disabled entirely.
 
-### 2026-12-18 (P1.1, step 3) — human device_code flow live (verified)
+### 2026-12-17 (P1.1, step 3) — human device_code flow live (verified)
 
 Humans now get **per-user** OAuth2 tokens via the OAuth 2.0 Device Authorization Grant (RFC 8628). No lab_mcp changes were needed — a human token introspects like any other OAuth2 token; `sub` is the authentik username and tiers come from the step-2 live group lookup.
 
@@ -297,7 +297,7 @@ Humans now get **per-user** OAuth2 tokens via the OAuth 2.0 Device Authorization
 3. `PATCH /api/v3/core/users/<pk>/` with `{"password": …}` returns 200 but the password does **not** take effect for flow logins (observed on 2026.8.2). Set passwords via the authentik UI or Django shell `user.set_password(); user.save()` (verified working).
 4. The `authorization_code` grant also works but needs redirect-URI/browser handling; **device_code is the verified human path** for CLI/headless use.
 
-## Credential precedence & static-token deprecation path (P1.1 wrap-up, 2026-12-18)
+## Credential precedence & static-token deprecation path (P1.1 wrap-up, 2026-12-17)
 
 All three identity paths now coexist; `verify_token()` tries them in this order:
 
