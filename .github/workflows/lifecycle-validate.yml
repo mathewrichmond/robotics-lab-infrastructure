@@ -5,37 +5,71 @@ on:
     branches: [main]
     paths:
       - 'scripts/labctl.sh'
+      - 'scripts/validate-composes.sh'
       - 'provisioning/ansible/playbook.yml'
       - 'hosts/**/docker-compose.yml'
+      - 'hosts/**/agent-compose.yml'
+  pull_request:
+    paths:
+      - 'scripts/labctl.sh'
+      - 'scripts/validate-composes.sh'
+      - 'provisioning/ansible/playbook.yml'
+      - 'hosts/**/docker-compose.yml'
+      - 'hosts/**/agent-compose.yml'
   workflow_dispatch:
 
 jobs:
+  validate-composes:
+    # The deploy safety net: every compose file in the repo must parse and
+    # validate under `docker compose config` before a merge can land. This
+    # catches bad interpolation, unknown keys, volume/port shape errors — the
+    # same checks the deploy hits at parse time.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate all docker-compose files
+        run: ./scripts/validate-composes.sh
+
+  validate-scripts:
+    # Shell hygiene on CHANGED scripts is fatal (a bad edit to a deploy script
+    # must fail the gate); repo-wide lint stays advisory so pre-existing debt
+    # doesn't block unrelated merges.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+
+      - name: Shellcheck changed scripts (fatal)
+        if: github.event_name == 'pull_request'
+        run: |
+          changed=$(git diff --name-only --diff-filter=ACMRT "${{ github.event.pull_request.base.sha }}" "$GITHUB_SHA" -- '*.sh' || true)
+          if [ -z "$changed" ]; then
+            echo "No shell scripts changed."
+            exit 0
+          fi
+          echo "Changed scripts:"; echo "$changed"
+          # shellcheck disable=SC2086
+          shellcheck -S error $changed
+
+      - name: Shellcheck all scripts (advisory)
+        if: github.event_name != 'pull_request'
+        run: |
+          find . -name "*.sh" -not -path "./node_modules/*" -exec shellcheck -S error {} \; || echo "::warning::shellcheck found issues in repo-wide scripts — review"
+
   validate-labctl:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      # Verify labctl.sh has valid bash syntax  
-      - name: Check bash syntax (shellcheck)  
-        run: |
-          sudo apt-get update && sudo apt-get install -y shellcheck
-          shellcheck scripts/labctl.sh || echo "WARNING: shellcheck found issues — review before production use"
+      - name: Check labctl.sh bash syntax
+        run: bash -n scripts/labctl.sh
 
-      # Verify Ansible playbook structure is valid  
-      - name: Check ansible-playbook syntax  
+      - name: Check ansible-playbook syntax
         run: |
           pip install ansible
-          cd provisioning/ansible && ansible-playbook playbook.yml --syntax-check 2>&1 || true
-
-      # Validate all docker-compose files parse correctly (catches mount path / port conflicts)  
-      - name: Validate docker-compose configs  
-        uses: docker/setup-buildx-action@v3
-        with:
-          driver-opts: |
-            image=moby/moby:20.10-cli
-
-      # Run shellcheck on all scripts in the repo for consistent quality  
-      - name: Lint all bash scripts  
-        run: |
-          sudo apt-get install -y shellcheck || true
-          find . -name "*.sh" -not -path "./node_modules/*" -exec shellcheck {} \; 2>&1 || echo "Review recommended"
+          cd provisioning/ansible && ansible-playbook playbook.yml --syntax-check
