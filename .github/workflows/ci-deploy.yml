@@ -57,9 +57,10 @@ jobs:
       - name: Compose files parse
         run: |
           # env_file entries point at absolute lab-host paths (/var/lab/gitops/*.env)
-          # that only exist on the hosts; stub them so `config` can resolve refs.
+          # that only exist on the hosts; stub them (parents included) so `config`
+          # can resolve refs.
           for f in $(grep -hoE '/[A-Za-z0-9_./-]+\.env' hosts/*/docker-compose.yml | sort -u); do
-            [ -f "$f" ] || sudo touch "$f"
+            [ -f "$f" ] || { sudo mkdir -p "$(dirname "$f")" && sudo touch "$f"; }
           done
           for f in hosts/*/docker-compose.yml; do
             docker compose -f "$f" config -q || { echo "::error::$f invalid"; exit 1; }
