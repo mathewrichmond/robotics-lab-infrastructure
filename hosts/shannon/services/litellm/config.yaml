@@ -21,8 +21,11 @@
 #                   canonical `qwen4` name; the old entries 404'd at the
 #                   upstream and only added failover noise.
 #   * `qwen4`    -> BOTH nodes as of the 2026-12-17 oppy cutover: oppy (NVFP4,
-#                   PREFERRED — ~13-18x spark's decode tok/s measured at
-#                   cutover) + spark (FP8) for redundancy / load-shift.
+#                   weight 0.7 — ~13-18x spark's decode tok/s measured at
+#                   cutover) + spark (FP8, weight 0.3). Since 2026-12-18 the
+#                   split is WEIGHTED (simple-shuffle), not latency-based:
+#                   both nodes take steady-state traffic (~70/30) and either
+#                   can absorb the other's load when one goes down.
 #   * `qwen3.8-long` REMOVED 2026-12-17 — no separate long model is hosted:
 #     both engines serve 262K context, so the alias added no capability,
 #     only selector clutter. Big/long-context requests use the canonical
@@ -30,8 +33,9 @@
 #   * Naming: clients use canonical family names (`qwen3.8`, `qwen4`);
 #     per-host quantization variants are tagged via `model_info` metadata
 #     (family / variant / node / release) — see docs/model-naming-scheme.md.
-#   * Load-aware routing is active (latency-based-routing, below): both
-#     nodes' :9005 metrics are scraped into shannon's Prometheus. NOTE
+#   * Routing is weighted (simple-shuffle + per-deployment `weight`, below) —
+#     it does NOT depend on node metrics. Both nodes' :9005 metrics are still
+#     scraped into shannon's Prometheus for observability/verification. NOTE
 #     (2026-12-17): the :9005 scrape was DOWN since the nodes came up — the
 #     compose files published ":8005" but vLLM serves /metrics on its API
 #     port 8000. Fixed in compose (9005→container :8000); recreate the vllm
@@ -46,17 +50,19 @@
 model_list:
   # --- "qwen4": standard lane (opened 2026-12-16 on spark; oppy NVFP4 added
   #     at the 2026-12-17 Phase-3 cutover). oppy is the fast node — measured
-  #     ~640 tok/s decode vs spark's ~35-45 at cutover, and latency-based
-  #     routing sends standard traffic there while spark stays as redundancy /
-  #     load-shift partner. oppy's window is 96K (measured 32 GiB fit); spark
-  #     serves 256K — big-context requests are routed to spark up front by the
-  #     router's pre-call context-window check (see router_settings below).
+  #     ~640 tok/s decode vs spark's ~35-45 at cutover — so it carries the
+  #     larger share (weight 0.7), but simple-shuffle gives spark a real
+  #     steady-state slice (weight 0.3) instead of idle redundancy. oppy's
+  #     window is 96K (measured 32 GiB fit); spark serves 256K — big-context
+  #     requests are routed to spark up front by the router's pre-call
+  #     context-window check (see router_settings below).
   - model_name: qwen4
     litellm_params:
       model: openai/qwen4
-      api_base: http://192.168.0.17:8000/v1     # oppy (RTX 5090, qwen4 NVFP4, 96K) — PREFERRED: fastest node
+      api_base: http://192.168.0.17:8000/v1     # oppy (RTX 5090, qwen4 NVFP4, 96K) — majority share: fastest node
       api_key: vllm-local                        # vLLM does no key auth; non-empty satisfies the client
       timeout: 600
+      weight: 0.7                                # weighted split with spark (see router_settings)
     model_info:
       family: qwen4
       variant: nvfp4
@@ -68,6 +74,7 @@ model_list:
       api_base: http://192.168.0.163:8000/v1    # spark-902f (GB10, qwen4 FP8, 256K)
       api_key: vllm-local
       timeout: 600
+      weight: 0.3                                # takes real steady-state load, not just failover
     model_info:
       family: qwen4
       variant: fp8
@@ -90,30 +97,36 @@ litellm_settings:
     - qwen_reasoning_effort_map.reasoning_effort_remapper
 
 router_settings:
-  # Smart single-interface routing across the two nodes (reworked 2026-12-17
-  # with the litellm 1.114 upgrade; one canonical `qwen4` front door):
+  # Smart single-interface routing across the two nodes (reworked 2026-12-18
+  # for real load balancing; one canonical `qwen4` front door):
   #
-  #   1. latency-based-routing  — each request goes to the lowest-latency
-  #      healthy deployment. oppy decodes ~640 tok/s vs spark's ~35-45, so
-  #      standard traffic naturally PREFERS oppy while spark stays hot in the
-  #      pool; when oppy is loaded or down, traffic shifts to spark (and back
-  #      when it recovers).
+  #   1. simple-shuffle + weights — requests are split between BOTH healthy
+  #      nodes by their `weight` (oppy 0.7 / spark 0.3, set per deployment
+  #      above), so neither node idles while the other serves everything.
+  #      Replaces latency-based-routing (2026-12-17..18), which pinned ~100%
+  #      of standard traffic to oppy because it decodes ~640 tok/s vs
+  #      spark's ~35-45. Weighted shuffle is deterministic in expectation
+  #      and has NO dependency on node metrics polling. Failover is
+  #      unchanged: a node marked down (allowed_fails/cooldown below) is
+  #      excluded and the survivor takes 100%.
   #   2. enable_pre_call_checks — context-window-aware filtering: the router
   #      tokenizes each prompt and drops deployments whose max_input_tokens
   #      (96K on oppy / 256K on spark, auto-populated from /v1/models at
   #      startup) can't fit it. >96K prompts go straight to spark instead of
-  #      dying on oppy and bouncing through failover retries.
+  #      dying on oppy and bouncing through failover retries. (This can push
+  #      spark slightly above its 0.7/0.3 share — intentional.)
   #   3. session_affinity       — clients that send a session id
   #      (x-litellm-session-id header or metadata.session_id) stick to the
   #      deployment that served their first request for the TTL, preserving
   #      vLLM prefix-cache locality across turns (KV caches are NOT shared
-  #      between nodes — different architectures). Falls back to the normal
-  #      strategy when the preferred deployment is down; no-op for clients
-  #      that send no session id.
+  #      between nodes — different architectures). The weighted split applies
+  #      per FIRST request of each session. Falls back to the normal strategy
+  #      when the preferred deployment is down; no-op for clients that send
+  #      no session id.
   #
   # KV note: the 100 GbE oppy<->spark link is useless in the request path;
   # node choice is per-request and cache-local. See docs/scaling-inference-nodes.md.
-  routing_strategy: latency-based-routing
+  routing_strategy: simple-shuffle
   enable_pre_call_checks: true
   optional_pre_call_checks:
     - session_affinity
