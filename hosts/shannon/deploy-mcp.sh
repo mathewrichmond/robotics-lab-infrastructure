@@ -132,6 +132,12 @@ else
 fi
 
 sleep 3
+# Wait for the port to actually accept connections (recreates can take a few
+# seconds longer than the fixed sleep, which made the smoke test race to 000).
+for _ in $(seq 1 15); do
+    curl -s -o /dev/null --max-time 2 http://shannon.local:9100/mcp && break
+    sleep 1
+done
 LOG="$(docker logs lab_mcp --tail 5 2>&1)"
 echo "$LOG" | grep -q 'Uvicorn running' || { echo "$LOG"; die "Container did not report a listening server."; }
 log_ok "lab_mcp is up and listening on :9100 (host network)."
