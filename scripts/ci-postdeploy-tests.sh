@@ -10,7 +10,10 @@
 #               fail_on_status: false the status code is advisory and
 #               expect_body alone decides (used by the vault probe, which
 #               answers 403 without a token).
-#   container — the named container is Running on its host
+#   container — the named container is Running on its host, and HEALTHY when
+#               the container defines a docker healthcheck (a bare running
+#               check waves crash loops through: oppy_vllm read as running
+#               between restart attempts while down for two days, 2026-12)
 # `host: gateway` probes run on this machine; `host: <endpoint-id>` container
 # probes list the node's containers through the Portainer edge API (proven
 # path: GET /api/endpoints/<id>/docker/containers/json). Node HTTP probes run
@@ -91,13 +94,28 @@ login() {
 }
 
 # --- node helpers via Portainer edge API --------------------------------------
-# Container listing (proven path). $1 endpoint-id -> newline-separated names.
-node_container_names() {
+# Container health gate: $1 endpoint-id, $2 container name. Passes when the
+# container is Running AND (no healthcheck OR Health.Status == "healthy").
+# Prints the failing reason on stdout for the probe log.
+node_container_health() {
     portainer_api GET "/api/endpoints/$1/docker/containers/json" \
-        | python3 -c 'import sys,json
-for c in json.load(sys.stdin):
-    for n in c.get("Names") or []:
-        print(n.lstrip("/"))' 2>/dev/null
+        | NAME="$2" python3 -c 'import json, os, sys
+name = os.environ["NAME"]
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    print("listing failed"); sys.exit(1)
+for c in data:
+    if name in [n.lstrip("/") for n in (c.get("Names") or [])]:
+        st = c.get("State")
+        if st != "running":
+            print("state=%s" % st); sys.exit(1)
+        h = ((c.get("Health") or {}).get("Status") or "")
+        if h not in ("", "none", "healthy"):
+            print("health=%s" % h); sys.exit(1)
+        sys.exit(0)
+print("missing"); sys.exit(1)
+' 2>/dev/null
 }
 
 # Run a command inside an EXISTING container on a node; command output lands
@@ -117,8 +135,8 @@ node_exec() { # <endpoint-id> <container> <command>
 }
 
 # --- probe implementations -----------------------------------------------------
-probe_http_gateway() { # <url> <expect_body> <timeout> <retries> <fail_on_status> <expect_any> <forbid_body>
-    local url="$1" expect="$2" t="${3:-10}" n="${4:-3}" fos="${5:-true}" any="${6:--}" forbid="${7:--}" i code body
+probe_http_gateway() { # <url> <expect_body> <timeout> <retries> <fail_on_status> <expect_any> <forbid_body> [interval_s]
+    local url="$1" expect="$2" t="${3:-10}" n="${4:-3}" fos="${5:-true}" any="${6:--}" forbid="${7:--}" iv="${8:-5}" i code body
     for i in $(seq 1 "$n"); do
         body=$(curl -s -w '\n%{http_code}' --max-time "$t" "$url" 2>/dev/null) || body=$'\n000'
         code="${body##*$'\n'}"
@@ -139,13 +157,21 @@ probe_http_gateway() { # <url> <expect_body> <timeout> <retries> <fail_on_status
         else
             [[ "$code" =~ ^(2|3) ]] && return 0
         fi
-        sleep 5
+        sleep "${iv}"
     done
     return 1
 }
 
-probe_container_gateway() { # <container>
-    docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$1"
+probe_container_gateway() { # <container> — Running + healthy when healthchecked
+    local st hc
+    st=$(docker inspect -f '{{.State.Status}}' "$1" 2>/dev/null) || return 1
+    [[ "$st" == "running" ]] || { echo "state=$st"; return 1; }
+    hc=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$1" 2>/dev/null) || hc=none
+    case "$hc" in
+        none|"") return 0 ;;
+        healthy) return 0 ;;
+        *) echo "health=$hc"; return 1 ;;
+    esac
 }
 
 FAILED=0
@@ -194,18 +220,20 @@ for p in probes:
         ("name", "?"), ("host", "gateway"), ("kind", "http"), ("url", "-"),
         ("container", "-"), ("expect_body", "-"), ("timeout_s", "10"),
         ("retries", "3"), ("fail_on_status", "true"), ("expect_any", "-"),
-        ("forbid_body", "-")]))
+        ("forbid_body", "-"), ("interval_s", "-")]))
 PY
 }
 
 login || { log "ERROR: Portainer login failed — node probes need the API"; }
 
-while IFS='|' read -r name host kind url container expect t n fos any forbid; do
+while IFS='|' read -r name host kind url container expect t n fos any forbid iverval; do
     [[ -z "$name" ]] && continue
+    # normalize: unset interval ("-" sentinel or empty) -> let per-kind defaults apply
+    [[ "$iverval" =~ ^[0-9]+$ ]] || iverval=""
     case "$kind" in
         http)
             if [[ "$host" == "gateway" ]]; then
-                probe_http_gateway "$url" "$expect" "$t" "$n" "${fos:-true}" "${any:--}" "${forbid:--}"
+                probe_http_gateway "$url" "$expect" "$t" "$n" "${fos:-true}" "${any:--}" "${forbid:--}" "${iverval:-5}"
                 rc=$?
                 if [[ $rc -eq 0 ]]; then
                     log "PASS $name ($url)"
@@ -232,31 +260,29 @@ while IFS='|' read -r name host kind url container expect t n fos any forbid; do
             # after the redeploy API returns), and edge tunnels flake — a single
             # listing/ps check false-fails (observed live in run 50354207182).
             if [[ "$host" == "gateway" ]]; then
-                ok=0
+                ok=0; reason=""
                 for i in $(seq 1 "${n:-3}"); do
-                    probe_container_gateway "$container" && { ok=1; break; }
-                    [[ $i -lt "${n:-3}" ]] && sleep 15
+                    reason=$(probe_container_gateway "$container") && { ok=1; break; }
+                    [[ $i -lt "${n:-3}" ]] && sleep "${iverval:-15}"
                 done
                 if [[ $ok -eq 1 ]]; then
                     log "PASS $name (container $container)"
                     PASSED=$((PASSED+1))
                 else
-                    fail "$name: container $container not running on gateway"
+                    fail "$name: container $container not healthy on gateway (${reason:-unknown})"
                 fi
             else
-                # list the node's containers, retrying through edge-tunnel flakes
-                ok=0
+                # health-gated listing, retrying through edge-tunnel flakes
+                ok=0; reason=""
                 for i in $(seq 1 "${n:-3}"); do
-                    if node_container_names "$host" | grep -qx "$container"; then
-                        ok=1; break
-                    fi
-                    [[ $i -lt "${n:-3}" ]] && sleep 10
+                    reason=$(node_container_health "$host" "$container") && { ok=1; break; }
+                    [[ $i -lt "${n:-3}" ]] && sleep "${iverval:-10}"
                 done
                 if [[ $ok -eq 1 ]]; then
                     log "PASS $name (node $host: container $container)"
                     PASSED=$((PASSED+1))
                 else
-                    fail "$name: container $container not running on node $host"
+                    fail "$name: container $container not healthy on node $host (${reason:-unknown})"
                 fi
             fi
             ;;

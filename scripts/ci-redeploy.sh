@@ -32,6 +32,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 GATEWAY_ENV="${GATEWAY_ENV:-$HOME/gateway-stack/.env}"
 
 REDEPLOY_TIMEOUT="${REDEPLOY_TIMEOUT:-300}"   # seconds to wait for a stack to finish deploying
+# Per-node overrides for slow starters (vLLM engine load is 3-4 min):
+REDEPLOY_TIMEOUT_OPPY="${REDEPLOY_TIMEOUT_OPPY:-900}"
+REDEPLOY_TIMEOUT_SPARK="${REDEPLOY_TIMEOUT_SPARK:-600}"
 UNSEAL_TIMEOUT="${UNSEAL_TIMEOUT:-300}"       # seconds to wait for Vault unsealed on shannon
 # (300s: the gateway bounce leaves Vault unreachable for ~60-90s before
 # auto_unseal.py can post shares — 180s timed out mid-unseal on 2026-12-18)
@@ -98,6 +101,18 @@ node_stack_id() { # <node> -> git-backed stack id (resolved live by name)
 }
 node_is_local() { [[ "$1" == "shannon" ]]; }
 
+# Per-node settle budget. vLLM hosts need far longer than the default: the
+# engine takes 3-4 min to load weights + capture graphs before the healthcheck
+# flips healthy, on top of Portainer's pull/recreate time (the 2026-12-20
+# oppy re-fit measured ~4 min container-start to healthy).
+node_settle_timeout() { # <node> -> seconds
+    case "$1" in
+        oppy)  echo "${REDEPLOY_TIMEOUT_OPPY:-900}" ;;
+        spark) echo "${REDEPLOY_TIMEOUT_SPARK:-600}" ;;
+        *)     echo "${REDEPLOY_TIMEOUT:-300}" ;;
+    esac
+}
+
 # --- Tiny API helper (same shape as gitops-setup.sh) --------------------------
 api() { # api <method> <path> [json-body]
     python3 - "$1" "$2" "${3:-}" <<'PY'
@@ -136,7 +151,9 @@ login() {
 
 # --- helpers -------------------------------------------------------------------
 # Success signal = every container the compose declares (container_name pins)
-# is Running on the node. The stack's own Error/Status fields proved unreliable
+# is Running on the node — and HEALTHY when it declares a docker healthcheck
+# (a running-only check passes mid-crash-loop; see the 2026-12 oppy vLLM
+# incident). The stack's own Error/Status fields proved unreliable
 # in testing (Error absent after a clean deploy, Status stale), and a blanket
 # "all running" check races the redeploy — before Portainer recreates a
 # service the OLD container is still up. Expected names come from the repo's
@@ -179,9 +196,10 @@ expected_containers() { # <node> -> expected container names (one per line)
 }
 
 wait_stack_settled() { # <node> <stack-id>
-    local node="$1" stack="$2" waited=0 detail names n
+    local node="$1" stack="$2" timeout waited=0 detail names n
+    timeout=$(node_settle_timeout "$node")
     names=$(expected_containers "$node")
-    while (( waited < REDEPLOY_TIMEOUT )); do
+    while (( waited < timeout )); do
         # surface any stack-level error first
         local err; err=$(stack_error "$node" "$stack")
         if [[ -n "$err" ]]; then STACK_ERROR="$err"; return 1; fi
@@ -193,28 +211,44 @@ wait_stack_settled() { # <node> <stack-id>
         else
             n=$(printf '%s\n' "$names" | wc -l | tr -d ' ')
             if detail=$(EXPECTED_NAMES="$names" endpoint_running_names "$(node_endpoint_id "$node")"); then
-                CONTAINERS_DETAIL="all $n expected containers running"; return 0
+                CONTAINERS_DETAIL="all $n expected containers running (+healthy where healthchecked)"; return 0
             fi
         fi
         CONTAINERS_DETAIL="$detail"
         sleep 5; waited=$((waited + 5))
     done
-    STACK_ERROR="timed out after ${REDEPLOY_TIMEOUT}s"
+    STACK_ERROR="timed out after ${timeout}s"
     return 1
 }
 STACK_ERROR=""
 CONTAINERS_DETAIL=""
 
 # Running container names on an endpoint, one per line (for the diff above).
+# Health-gated: a container that declares a docker healthcheck must report
+# Health.Status == "healthy", not merely State == "running" — vLLM stacks read
+# as running while crash-looping between engine-load attempts (oppy 2026-12
+# incident), which let a broken deploy pass the settle check.
 endpoint_running_names() { # <endpoint-id>
     api GET "/api/endpoints/$1/docker/containers/json" | EXPECTED_NAMES="${EXPECTED_NAMES:-}" python3 -c '
 import json, os, sys
 data = json.load(sys.stdin)
 expected = [n for n in os.environ.get("EXPECTED_NAMES", "").split() if n]
-running = {nm.lstrip("/") for c in data if c.get("State") == "running" for nm in c.get("Names", [])}
-missing = [n for n in expected if n not in running]
-if missing:
-    print("missing: " + ", ".join(missing)); sys.exit(1)
+by_name = {}
+for c in data:
+    for nm in c.get("Names") or []:
+        by_name[nm.lstrip("/")] = c
+problems = []
+for n in expected:
+    c = by_name.get(n)
+    if c is None:
+        problems.append("%s(missing)" % n); continue
+    if c.get("State") != "running":
+        problems.append("%s(state=%s)" % (n, c.get("State"))); continue
+    h = ((c.get("Health") or {}).get("Status") or "")
+    if h not in ("", "none", "healthy"):
+        problems.append("%s(health=%s)" % (n, h))
+if problems:
+    print("not-ready: " + ", ".join(problems)); sys.exit(1)
 print("ok")
 '
 }
@@ -278,7 +312,7 @@ redeploy_node() { # <node>
     if wait_stack_settled "$node" "$stack"; then
         log "$node: OK — $CONTAINERS_DETAIL"
     else
-        log "ERROR: $node: containers not healthy after ${REDEPLOY_TIMEOUT}s: $CONTAINERS_DETAIL"
+        log "ERROR: $node: containers not healthy after $(node_settle_timeout "$node")s: $CONTAINERS_DETAIL"
         return 1
     fi
 }
