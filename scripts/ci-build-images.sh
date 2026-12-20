@@ -57,7 +57,8 @@ SKIPPED=0
 version_tag_for() { # <context-dir> -> version or empty
     local p="$REPO_ROOT/$1/pyproject.toml"
     [[ -f "$p" ]] || return 0
-    grep -m1 '^version' "$p" | sed -n 's/.*=\s*"\([^"]*\)".*/\1/p'
+    # POSIX character class instead of \s: works on both GNU and BSD sed.
+    grep -m1 '^version' "$p" | sed -n 's/.*= *"\([0-9][0-9.]*\)".*/\1/p'
 }
 
 # Hash of everything that feeds a local build (context tree + manifest line).
