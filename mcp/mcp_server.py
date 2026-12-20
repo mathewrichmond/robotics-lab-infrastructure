@@ -162,9 +162,17 @@ def client(base_url: str) -> httpx.AsyncClient:
 
 async def request(method: str, base_url: str, path: str, *, headers=None, json_body=None, params=None):
     """Return (status_code, payload). Payload is parsed JSON when possible, else text."""
-    resp = await client(base_url).request(
+    c = client(base_url)
+    resp = await c.request(
         method, "/" + path.lstrip("/"), headers=headers, json=json_body, params=params
     )
+    # Drop any cookies the response set: Portainer CE stores the /api/auth JWT as a
+    # `portainer_api_key` cookie, and httpx would replay it on the next login. Portainer's
+    # CSRF middleware then rejects that cookie-authenticated POST (403 "unsafe
+    # cookie-authenticated request without Origin or Sec-Fetch-Site headers") until the
+    # process restarts. Clearing the jar keeps the shared client cookie-free.
+    if c.cookies:
+        c.cookies.clear()
     try:
         payload: Any = resp.json()
     except Exception:  # noqa: BLE001 - non-JSON bodies are expected from some services
