@@ -10,10 +10,17 @@
 #                          the edge API (docker exec / node-local curl)
 #   kind        http | container
 #   url         (http) URL to probe; 2xx/3xx = pass
-#   container   (container) container that must be Running
+#   container   (container) container that must be Running — and HEALTHY when
+#                 the container defines a docker healthcheck (Health.Status
+#                 "none"/absent = no healthcheck, Running alone decides).
+#                 A bare "exists/running" check is NOT enough for slow
+#                 starters: oppy_vllm crash-looped for two days in 2026-12
+#                 while reading as running between restart attempts.
 #   expect_body (http) optional substring that must appear in the response body
 #   timeout_s   (http) per-attempt timeout (default 10)
-#   retries     (http) attempts before failing (default 3, 5s apart)
+#   retries     attempts before failing (default 3)
+#   interval_s  seconds between attempts (default 5 for http, 15 for gateway
+#               container, 10 for node container)
 #   fail_on_status (http) false = status code is advisory, expect_body decides
 #                 (pass when expect_body matches on ANY status)
 #   expect_any  (http) comma-separated status codes that pass on their own
@@ -97,6 +104,15 @@ probes:
     host: "4"
     kind: container
     container: spark_vllm
+  # vLLM serving check: the API must answer /v1/models from the gateway host
+  # (spark publishes :8000 on its mgmt IP; reachable from shannon — verified
+  # 2026-12-20). Catches crash loops a container-state probe waves through.
+  - name: spark-vllm-api
+    host: gateway
+    kind: http
+    url: http://192.168.0.163:8000/v1/models
+    retries: 5
+    interval_s: 15
   # NOTE: spark_triton is intentionally absent — it sits behind the compose
   # profile "triton" (no arm64 triton image yet) and is not part of any
   # deploy, so it must not be probed.
@@ -106,6 +122,19 @@ probes:
     host: "6"
     kind: container
     container: oppy_vllm
+  # vLLM serving check: the API must answer /v1/models with the qwen4 model
+  # id (oppy publishes :8000 on its LAN IP; reachable from shannon — verified
+  # 2026-12-20). expect_body pins the model so a wrong-model/empty-backend
+  # deploy also fails here. Engine start takes 3-4 min; the redeploy stage
+  # already waits for health, so the retries here are flake budget, not
+  # startup budget.
+  - name: oppy-vllm-api
+    host: gateway
+    kind: http
+    url: http://192.168.0.17:8000/v1/models
+    expect_body: qwen4
+    retries: 5
+    interval_s: 15
   - name: oppy-netdata
     host: "6"
     kind: container
