@@ -62,7 +62,9 @@ groups:
 
   - name: lab-targets-vllm
     rules:
-      - alert: LabTargetDown
+      # Renamed (not LabTargetDown): promtool rejects two alerts sharing a
+      # name+labelset ("duplicate rule" lint error) — even across groups.
+      - alert: LabTargetDownVllm
         # vLLM gets a longer window: cold starts (NFS weights load +
         # profiling/graph capture) routinely exceed the generic 5m — the
         # 2026-12-20 spark CI redeploy took ~7 minutes. Sustained failures
@@ -71,7 +73,7 @@ groups:
         for: 25m
         labels:
           severity: critical
-          component: monitoring
+          component: vllm
         annotations:
           summary: "vLLM engine on {{ $labels.node }} down"
           description: >-
