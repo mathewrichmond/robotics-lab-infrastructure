@@ -238,3 +238,30 @@ one `qwen4` alias (oppy = fast path, spark = long-context/redundancy).
   key on the workstation). If the error persists on a fresh retry, check
   on shannon: `docker logs core_litellm --tail 100`, and a curl of
   `/v1/models` + a minimal chat completion with the client key.
+## 9. Addendum — 2026-12-18 crash loop: baseline VRAM drift broke the 96K fit at util 0.94
+
+- **Symptom:** `oppy_vllm` crash-looped (880+ restarts) from the 2026-12-18
+  17:57 boot onward, exit 1 at engine init: *"To serve at least one request
+  with the model's max seq len (98304), 1.67 GiB KV cache is needed, which is
+  larger than the available KV cache memory (1.37 GiB)"* at
+  `gpu_memory_utilization=0.94`. Engine's own fallback estimate of the max
+  window at 0.94 had dropped to ~71808.
+- **Root cause:** the section-4 fit math was still correct, but the *baseline*
+  shifted under it ~0.4 GiB: an unattended-upgrade installed NVIDIA driver
+  **595.112.07** (from 595.99.02) on 2026-12-16, and resident **gdm/GNOME**
+  (~356 MiB, gnome-shell) sits on the card. No leak or foreign GPU process;
+  card otherwise idle. The 0.94 production value itself was a 2026-12-16
+  workaround for the (since decommissioned) `oppy_lmcache` CUDA context — see
+  compose comment history — and was never raised back after lmcache removal.
+- **Fix:** `VLLM_GPU_MEMORY_UTILIZATION` 0.94 → **0.97** in the compose git-safe
+  default + `.env.template` (2026-12-19). 0.97 → 30.4 GiB engine budget vs
+  ~30.2 GiB free at boot (engine clamps to free), restoring ~1 GiB of KV
+  headroom — 96K (1.67 GiB) fits with margin.
+- **Rollback lever if 0.97 ever OOMs:** `VLLM_MAX_MODEL_LEN=71680` (the
+  engine's own measured ceiling at the old 0.94 baseline) rather than lowering
+  util back — the low baseline at commit-time makes a util drop the wrong
+  direction now.
+- **Standing hazard added:** driver/GNOME baseline drift on oppy is now a
+  tracked failure mode — any driver upgrade can silently eat ~0.4 GiB of KV
+  headroom. Re-check `Available KV cache memory` in the boot log after any
+  driver change.
