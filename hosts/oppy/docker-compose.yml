@@ -159,19 +159,20 @@ services:
       # NVFP4 5090 checkpoint needs the modelopt loader path. Empty = vLLM
       # auto-detect (spark's FP8 path). See .env for the 2026-10-05 rationale.
       - VLLM_QUANTIZATION=${VLLM_QUANTIZATION:-modelopt}
-      # 0.94 = production value (2026-12-16; was 0.96). The lmcache server USED
-      # TO be a permanent resident service on this host holding a ~0.5 GiB CUDA
-      # context; with GNOME (~0.4 GiB) plus vllm's own CUDA-context baseline at
-      # startup, 0.96 left < 0.1 GiB of headroom and crash-looped (1567
-      # restarts over 15 h on a 2026-12-16 wake: "Free memory on device cuda:0
-      # ... less than desired GPU memory utilization"). 0.94 needs 29.45 GiB vs
-      # ~29.9 GiB actually free at boot -> ~0.5 GiB margin. NOTE 2026-12-17:
-      # the lmcache service was decommissioned (see the shared-KV note on
-      # VLLM_KV_TRANSFER_CONFIG), freeing its ~0.5 GiB GPU context + 4 GiB
-      # pinned host RAM — that headroom is now available for the qwen4-NVFP4
-      # test window, but 0.94 STAYS the production value until a test window
-      # proves a higher setting stable (2026-12-16 history above).
-      - VLLM_GPU_MEMORY_UTILIZATION=${VLLM_GPU_MEMORY_UTILIZATION:-0.94}
+      # 0.97 = production value (2026-12-19; was 0.94 from 2026-12-16). History:
+      # the lmcache server USED TO be a permanent resident service holding a
+      # ~0.5 GiB CUDA context; with GNOME plus vllm's own CUDA-context baseline
+      # at startup, 0.96 crash-looped (1567 restarts on a 2026-12-16 wake), so
+      # 0.94 was set while lmcache was resident. The lmcache service was
+      # decommissioned 2026-12-17, but 0.94 then crash-looped 800+ times from
+      # 2026-12-18: the 12-16 unattended NVIDIA driver upgrade (595.99.02 ->
+      # 595.112.07) + resident gdm/GNOME raised the baseline ~0.4 GiB, leaving
+      # only 1.37 GiB for KV where the 96K window needs 1.67 GiB ("To serve at
+      # least one request with the model's max seq len (98304) ... available KV
+      # cache memory (1.37 GiB)"). 0.97 restores ~1 GiB of KV headroom (engine
+      # budget 30.4 GiB vs ~30.2 GiB free — engine clamps to free). If 0.97
+      # ever OOMs, the lever is max_model_len -> 71680, not util back down.
+      - VLLM_GPU_MEMORY_UTILIZATION=${VLLM_GPU_MEMORY_UTILIZATION:-0.97}
       - VLLM_CPU_OFFLOAD_GB=${VLLM_CPU_OFFLOAD_GB:-}    # shed weights to RAM when they don't fit in 32 GiB alongside the KV cache (see SETUP.md sizing)
       # fp8 = verified production value: halves per-token KV cost on 5090-class VRAM
       # (negligible quality loss <150K context); required headroom for the 256K window.
