@@ -437,29 +437,3 @@ Break-glass is kept permanently as disaster recovery, so its use must never be s
 **Verified live (2026-12-18):** deployed via `hosts/shannon/deploy-mcp.sh`; `core_prometheus` recreated by GitOps with the rules mount; `/metrics` served; one controlled break-glass initialize (HTTP 200) bumped `auth_type="static"` 1→2 and `LabMCPBreakGlassAuth` flipped `inactive` → `firing` within one 15s evaluation cycle. (Note: the deploy script's own post-deploy smoke test authenticates with the break-glass token, so **every lab_mcp deploy trips this alert by design** — a firing alert right after a deploy is expected; it clears after the 15m window.)
 
 **Check usage manually:** `curl -s http://127.0.0.1:9100/metrics` on shannon, or PromQL `lab_mcp_auth_total` in the Prometheus UI.
-
-### 2026-12-18 — operator-Mac auto-refresh stdio proxy (`scripts/lab-mcp-proxy.py`) (verified)
-
-Copilot on the operator Mac speaks stdio MCP, which can't attach an `Authorization` header per call — so a plain `"type": "http"` entry to `http://shannon.local:9100/mcp` just gets 401s. `scripts/lab-mcp-proxy.py` (stdlib-only, no venv needed) bridges the gap: it runs as a stdio MCP server, forwards every JSON-RPC message to the streamable-HTTP endpoint with a cached authentik OAuth2 bearer, and manages the token lifecycle itself. All proxy traffic counts as `oauth2` in `lab_mcp_auth_total` — no static or break-glass token involved.
-
-**Token lifecycle (in order):**
-1. Cached token at `~/.copilot/lab-mcp-tokens.json` (chmod 600) used while valid (60s skew).
-2. Human tokens (device grant) refresh silently via `refresh_token` grant (~30d lifetime; one device approval per ~30 days at most).
-3. If the cached token is a **machine** credential (no refresh token — e.g. minted with `grant_type=client_credentials`), the proxy re-mints silently via `client_credentials` when `LAB_MCP_MACHINE=1` marked it.
-4. Otherwise it prints a device-approval URL on stderr (60s TTL) and polls — same flow as `lab-mcp-device-login.py`, plus a human-readable status line in `~/.copilot/lab-mcp-auth-status.txt`.
-
-**Setup (operator Mac):** creds file `~/.copilot/lab-mcp-oauth.env` (`LAB_MCP_OAUTH_CLIENT_ID`/`LAB_MCP_OAUTH_CLIENT_SECRET`, chmod 600; values from Vault `secret/lab-mcp-oauth`) and `~/.copilot/mcp-config.json`:
-
-```json
-"lab-gateway": { "type": "stdio", "command": "python3",
-  "args": ["<repo>/scripts/lab-mcp-proxy.py"], "tools": ["*"] }
-```
-
-`python3 scripts/lab-mcp-proxy.py --self-test` mints/refreshes a token, then runs initialize + tools/list + whoami — the quickest end-to-end check.
-
-**Verified live (2026-12-18):** admin-tier machine token → 27 tools, `whoami` roles `[mcp-user, mcp-operator, mcp-admin]`; operator-tier device-flow token (`mcp-tier-test2`) → 25 tools (vault read/write correctly hidden), roles `[mcp-user, mcp-operator]`; forced expiry with a machine-flagged cache → silent `client_credentials` re-mint, no approval needed.
-
-**Gotchas found while building it:**
-- The `/device` verification URL redirects to the HTML shell at `/if/flow/<slug>/`; headless approval must follow it to the **JSON** executor at `/api/v3/flows/executor/<slug>/` and POST `{"component":"ak-provider-oauth2-device-code-finish"}` there (the `/if/flow/` path answers 403 to JSON POSTs).
-- `client_credentials` responses contain **no refresh_token** — that's why the machine path (#3) re-mints instead of refreshing. Device-grant (human) responses do carry a refresh_token, so the silent-refresh path (#2) is the normal human experience after the first approval.
-- Device authorization endpoint does not authenticate the client secret; to verify `lab-mcp-oauth` creds, probe the **token** endpoint (bogus `refresh_token` → `invalid_grant` means client auth passed). A bogus `authorization_code` grant misleadingly returns `invalid_client` even with a correct secret.
