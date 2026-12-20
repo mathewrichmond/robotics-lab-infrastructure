@@ -51,7 +51,7 @@ python3 mcp.py gitops_workflow '{"id":10}'               # spark workflow status
 python3 mcp.py promql_query '{"promql":"count(up)"}'     # scrape target health
 python3 mcp.py portainer_containers '{"endpoint_id":4}'  # containers on spark
 ```
-Auth: the `lab-mcp` OpenHands service bearer token (admin tier; read-only — writes are off by default, `MCP_ALLOW_WRITES=0`). GitOps deploys flow through Portainer → the workflows, not through this token.
+Auth: the `lab-mcp` OpenHands service bearer token (admin tier; writes are enabled server-side but destructive actions still need `confirm=true` per call — see `docs/mcp-auth-model.md`). GitOps deploys flow through Portainer → the workflows, not through this token.
 
 > **2026-12-17 incident (access unification P0):** the previous admin MCP token was **leaked publicly** — OpenHands' unauthenticated `GET /api/settings` echoed the MCP `api_key` (the token was mounted into every agent session and registered as an SHTTP server). The token was rotated on 2026-12-17 (old value now 401s), OpenHands re-pointed at a **dedicated service token** (separate from the break-glass admin token in `.env`), and all consumer files updated (`agent-tools/mcp-token`, `mcpconfig/config.toml`, `home/config.toml`, `state/settings.json`). Closing the leak vector (authentik OIDC login gate in front of OpenHands) was delivered and verified on 2026-12-17 — see [OpenHands SSO gate — troubleshooting](#openhands-sso-gateauth-2026-12-17).
 
@@ -98,7 +98,7 @@ The sandbox mounts `/home/user/agent-tools/` (`mcp.py` + `mcp-token` → `lab_mc
 | Directory / proxy | `authentik_users/apps/outposts`, `npm_hosts/proxies/certificates` | `python3 mcp.py npm_certificates` |
 | Escape hatch | `lab_http_get` | any JSON endpoint on the lab LAN |
 
-**Writes are gated by design:** `portainer_container_action` (start/stop/restart/remove), `vault_write_secret`, and `upsnap_power_action` need an `mcp-operator`/`mcp-admin` role **and** server-side `MCP_ALLOW_WRITES=1` **and** `confirm:true`. The mounted admin token is the read-only default: monitoring + debugging + GitOps deploys work out of the box, while destructive host actions are deliberately blocked. Enabling writes = flip `MCP_ALLOW_WRITES` in `~/gateway-stack/.env` and recreate `lab_mcp` — a deliberate decision, not an accident.
+**Writes are gated by design:** `portainer_container_action` (start/stop/restart/remove), `vault_write_secret`, and `upsnap_power_action` need an `mcp-operator`/`mcp-admin` role **and** server-side `MCP_ALLOW_WRITES=1` **and** `confirm:true`. Since the 0.2.0 hardening pass writes are **enabled in production** (`MCP_ALLOW_WRITES=1` in `~/gateway-stack/.env`); dev-mode containers (placeholder token) remain hard read-only regardless of the flag. To disable writes lab-wide (e.g. during an incident): flip `MCP_ALLOW_WRITES=0` in `~/gateway-stack/.env`, sync it to `/var/lab/gitops/shannon.env`, and recreate `lab_mcp` — or reach for the `lab_mcp` container directly. Unauthenticated liveness + config readout: `GET http://shannon.local:9100/health`.
 
 ## APFS-disk watch (the recurring incident)
 
