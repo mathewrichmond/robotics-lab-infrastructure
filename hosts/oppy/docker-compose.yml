@@ -139,23 +139,29 @@ services:
       - VLLM_SERVED_NAMES=${VLLM_SERVED_NAMES:-${VLLM_SERVED_MODEL_NAME:-qwen4}}  # client-facing name: bare `qwen4` (probe battery + router alias use this)
       # These MUST be injected via `environment:` (compose only passes listed
       # vars into the container); the entrypoint reads them with fallbacks.
-      # 98304 = measured fit for the qwen4 NVFP4 checkpoint on 32 GiB
-      # (2026-12-17). OMITTING the flag does NOT auto-fit: the engine takes the
-      # checkpoint's 1048576 max position embeddings and hard-fails. The NVFP4
-      # trunk (with PLE disk-offloaded) leaves ~2.5 GiB before CUDA graphs +
-      # MTP warmup and ~1.77 GiB after — the engine's own post-warmup estimate
-      # of the max window is ~108800. 96K needs ~1.51 GiB KV (deterministic,
-      # checked after graph capture) and keeps ~0.26 GiB of margin. 128K needs
-      # 2.02 GiB and does NOT fit; larger windows need util >0.94 or MTP off —
-      # revisit only with a fresh fit pass. qwen3.8 rollback restores 262144
-      # via git revert.
-      - VLLM_MAX_MODEL_LEN=${VLLM_MAX_MODEL_LEN:-98304}
+      # 71680 = measured fit for the qwen4 NVFP4 checkpoint on 32 GiB as of
+      # 2026-12-20 (was 98304 from 2026-12-17). OMITTING the flag does NOT
+      # auto-fit: the engine takes the checkpoint's 1048576 max position
+      # embeddings and hard-fails. History: the 12-16 NVIDIA driver upgrade
+      # (595.99.02 -> 595.112.07) + resident gdm/GNOME raised the GPU baseline
+      # ~0.4 GiB; after graph capture the extensible-KV planner was left with
+      # 1.37 GiB where the 96K window needs 1.67 GiB (engine max-window
+      # estimate at util 0.97 / seqs 16: 71808). Raising util alone to 0.97
+      # did NOT recover the shortfall (verified crash-looping 2026-12-20);
+      # seqs 16->8 freed ~0.16 GiB (still short) and the 71680 window is what
+      # fits with ~0.3 GiB margin (live-verified healthy 2026-12-20: KV pool
+      # 81,566 tokens). Re-derive the window only with a fresh fit pass.
+      # qwen3.8 rollback restores 262144 via git revert.
+      - VLLM_MAX_MODEL_LEN=${VLLM_MAX_MODEL_LEN:-71680}
       # CRITICAL for the hybrid attn+SSM Qwen3.8 family: the linear-attention
       # (mamba) state buffer is ~0.05 GiB PER concurrent sequence. At the
       # default max_num_seqs=256 that reserves ~12 GiB and OOMs a 32 GB card at
       # startup (oppy crash-looped 77 times on 2026-10-04 before this was found).
-      # 16 is the published 5090 NVFP4 value; raise only after re-checking headroom.
-      - VLLM_MAX_NUM_SEQS=${VLLM_MAX_NUM_SEQS:-16}
+      # 8 (was 16, the published 5090 NVFP4 value) — lowered 2026-12-20 to
+      # reclaim per-sequence state for the KV cache after the driver/GNOME
+      # baseline rise; raise only after re-checking headroom at the current
+      # max_model_len.
+      - VLLM_MAX_NUM_SEQS=${VLLM_MAX_NUM_SEQS:-8}
       # NVFP4 5090 checkpoint needs the modelopt loader path. Empty = vLLM
       # auto-detect (spark's FP8 path). See .env for the 2026-10-05 rationale.
       - VLLM_QUANTIZATION=${VLLM_QUANTIZATION:-modelopt}
@@ -169,9 +175,10 @@ services:
       # 595.112.07) + resident gdm/GNOME raised the baseline ~0.4 GiB, leaving
       # only 1.37 GiB for KV where the 96K window needs 1.67 GiB ("To serve at
       # least one request with the model's max seq len (98304) ... available KV
-      # cache memory (1.37 GiB)"). 0.97 restores ~1 GiB of KV headroom (engine
-      # budget 30.4 GiB vs ~30.2 GiB free — engine clamps to free). If 0.97
-      # ever OOMs, the lever is max_model_len -> 71680, not util back down.
+      # cache memory (1.37 GiB)"). 0.97 alone did NOT fix it (the extensible-KV
+      # planner still saw 1.37 GiB at util 0.97, verified 2026-12-20) — the
+      # working set is util 0.97 + max_num_seqs 8 + max_model_len 71680. If
+      # this ever OOMs, the lever is max_model_len down, not util back down.
       - VLLM_GPU_MEMORY_UTILIZATION=${VLLM_GPU_MEMORY_UTILIZATION:-0.97}
       - VLLM_CPU_OFFLOAD_GB=${VLLM_CPU_OFFLOAD_GB:-}    # shed weights to RAM when they don't fit in 32 GiB alongside the KV cache (see SETUP.md sizing)
       # fp8 = verified production value: halves per-token KV cost on 5090-class VRAM
