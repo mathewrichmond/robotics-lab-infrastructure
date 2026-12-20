@@ -8,14 +8,21 @@
 # endpoint was unreachable between engine-load attempts, `up{job="vllm",
 # node="oppy"}` read 0, and nothing said a word. The failure surfaced only
 # when a human noticed the model was gone.
+#
+# vLLM caveat: the engine's cold start (NFS weights load + profiling/graph
+# capture) can exceed a short `for:` window — the 2026-12-20 CI redeploy of
+# spark took ~7 minutes, and SETUP.md documents up to ~1h worst case — so
+# job="vllm" gets its own group with a longer window (see lab-targets-vllm
+# below). A 25m outage still pages: the oppy crash loop ran for two days.
 groups:
   - name: lab-targets
     rules:
       - alert: LabTargetDown
         # Per-target liveness: any scrape target reporting up == 0 for 5
         # consecutive minutes (failed scrapes keep the series with up=0, so
-        # crash loops and dead endpoints both land here).
-        expr: up == 0
+        # crash loops and dead endpoints both land here). job="vllm" is
+        # excluded — its cold start exceeds 5m; see lab-targets-vllm.
+        expr: up{job!="vllm"} == 0
         for: 5m
         labels:
           severity: critical
@@ -52,3 +59,23 @@ groups:
             prometheus/spark) has no series at all — its scrape config or
             target set disappeared. Diff the rendered prometheus-config
             against hosts/shannon and check for a recent bad deploy.
+
+  - name: lab-targets-vllm
+    rules:
+      - alert: LabTargetDown
+        # vLLM gets a longer window: cold starts (NFS weights load +
+        # profiling/graph capture) routinely exceed the generic 5m — the
+        # 2026-12-20 spark CI redeploy took ~7 minutes. Sustained failures
+        # (the 2026-12-18..20 oppy crash loop) still fire, just after 25m.
+        expr: up{job="vllm"} == 0
+        for: 25m
+        labels:
+          severity: critical
+          component: monitoring
+        annotations:
+          summary: "vLLM engine on {{ $labels.node }} down"
+          description: >-
+            vLLM at {{ $labels.instance }} has been unreachable for 25
+            minutes — beyond any normal cold start. Check the container on
+            that host (Portainer -> that endpoint) and whether a CI redeploy
+            is in progress (gh run list --workflow ci-deploy.yml).
