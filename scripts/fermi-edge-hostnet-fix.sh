@@ -66,9 +66,27 @@ grep -q '192\.168\.0\.15[[:space:]]*portainer' /etc/hosts || echo "192.168.0.15 
 grep portainer /etc/hosts
 
 echo "== [3/3] redeploy agent (host networking) + wait one poll cycle (~70 s)"
-docker compose -f agent-compose.yml up -d
+# --force-recreate is REQUIRED, not belt-and-braces: if the running container
+# already matches the compose config (or was started before the /etc/hosts line
+# existed), a plain `up -d` reports "Running / Up N hours" and changes NOTHING —
+# the old process keeps failing its polls and this script's success check lies
+# (observed 2026-12-20: hosts line added, agent "Running 43 hours", still not
+# connected). Recreate so the fresh process resolves `portainer` via the host
+# /etc/hosts line.
+docker compose -f agent-compose.yml up -d --force-recreate
 sleep 70
 docker ps --filter name=fermi-portainer-edge-agent --format '{{.Names}} {{.Status}}'
+# The agent must resolve `portainer` through the HOST /etc/hosts line. If its
+# logs show a DNS server lookup instead ("lookup portainer on <ip>:53"), the
+# recreated container is NOT using the host network/hosts file (stale container,
+# Asustor docker quirk) — surface that instead of a vague "not connected".
+if docker logs --tail 30 fermi-portainer-edge-agent 2>&1 \
+        | grep -q 'lookup portainer on'; then
+    echo "WARNING: agent is resolving 'portainer' via DNS, not /etc/hosts —"
+    echo "         the container is not on the host network path. Check:"
+    echo "         docker inspect -f '{{.HostConfig.NetworkMode}}' fermi-portainer-edge-agent"
+    echo "         (expected: host)"
+fi
 echo "-- agent log tail:"
 docker logs --tail 10 fermi-portainer-edge-agent 2>&1
 echo
