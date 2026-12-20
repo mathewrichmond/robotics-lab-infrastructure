@@ -50,6 +50,16 @@ FAILED_COUNT=0
 BUILT=0
 SKIPPED=0
 
+# Semver side-tag derivation: if the build context carries a pyproject.toml
+# with a PEP 440 version (lab-mcp-server today; docs/mcp-release.md), the
+# immutable version tag <context>-<version> is pushed alongside the moving
+# manifest tag so every release is recoverable from the registry.
+version_tag_for() { # <context-dir> -> version or empty
+    local p="$REPO_ROOT/$1/pyproject.toml"
+    [[ -f "$p" ]] || return 0
+    grep -m1 '^version' "$p" | sed -n 's/.*=\s*"\([^"]*\)".*/\1/p'
+}
+
 # Hash of everything that feeds a local build (context tree + manifest line).
 context_hash() { # <context-dir> -> sha256 of sorted file list + contents
     local ctx="$1"
@@ -85,11 +95,17 @@ while IFS='|' read -r kind name context dockerfile tag upstream; do
 
     repo="lab/$name"
     ref="$REGISTRY/$repo:$tag"
+    semver="$(version_tag_for "$context")"
+    semver_ref=""
+    [[ "$kind" == "local" && -n "$semver" ]] && semver_ref="$REGISTRY/$repo:$semver"
+    built_ok=0
 
     if [[ "$kind" == "local" ]]; then
         h=$(context_hash "$context")
         prev=$(state_get "$name")
         if [[ "$prev" != "$h" ]] || ! registry_has_tag "$repo" "$tag"; then
+            # Build/push the moving tag; semver side-tag pushed after (below).
+            built_ok=0
             reason="build changed or tag missing"
             if [[ "$prev" != "$h" ]]; then reason="source changed"; fi
             log "BUILD $repo:$tag ($reason)"
@@ -97,12 +113,27 @@ while IFS='|' read -r kind name context dockerfile tag upstream; do
                docker push "$ref"; then
                 BUILT=$((BUILT+1))
                 NEW_STATE+=("$name $h")
+                built_ok=1
             else
                 fail "build/push failed for $repo:$tag"
             fi
         else
             log "SKIP  $repo:$tag (unchanged, tag present)"
             SKIPPED=$((SKIPPED+1))
+            built_ok=1
+        fi
+        # Semver side-tag: push the immutable :<version> tag for this source.
+        # Only when missing (versions are immutable); backfills an older build
+        # after a version bump even when the moving tag was otherwise up to date.
+        if [[ -n "$semver_ref" ]] && ! registry_has_tag "$repo" "$semver"; then
+            if [[ "$built_ok" == "1" ]]; then
+                log "TAG   $repo:$semver (immutable release tag)"
+                if docker tag "$ref" "$semver_ref" && docker push "$semver_ref"; then
+                    BUILT=$((BUILT+1))
+                else
+                    fail "semver tag push failed for $repo:$semver"
+                fi
+            fi
         fi
     elif [[ "$kind" == "mirror" ]]; then
         if registry_has_tag "$repo" "$tag"; then

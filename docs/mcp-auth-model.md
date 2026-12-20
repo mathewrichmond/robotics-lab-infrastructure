@@ -41,7 +41,7 @@ Roles are **cumulative**: every higher tier implicitly carries all lower tiers' 
 | `upsnap_power_action(device_id, action, ...)` | **ROLE_OPERATOR** + confirm + writes flag | ❌ hidden | ✅* | ✅* |
 | `npm_hosts`, `npm_proxies`, `npm_certificates`, `npm_redirections` | **ROLE_OPERATOR** (+ needs `NPM_API_TOKEN`) | ❌ hidden | ✅† | ✅† |
 
-\* "✅*" = passes the role gate; still subject to the server-wide read-only policy (`MCP_ALLOW_WRITES=0` by default) and/or a per-call `confirm=true`. See [Safety model](#safety-model).
+\* "✅*" = passes the role gate; mutating tools are additionally subject to the server writes flag (`MCP_ALLOW_WRITES=1` in production) and/or a per-call `confirm=true`. See [Safety model](#safety-model).
 † "✅†" = passes the role gate **and returns live data on shannon** — `NPM_API_TOKEN` is configured in `.env` (365-day token minted 2026-09-18, valid until ~2027-09-18; re-mint procedure below if it ever expires). Until such a token exists, these tools return setup instructions instead of data. All four verified end-to-end via MCP on 2026-09-18.
 
 Role names are configurable via env vars (`MCP_ROLE_USER`, `MCP_ROLE_OPERATOR`, `MCP_ROLE_ADMIN`) with defaults `mcp-user` / `mcp-operator` / `mcp-admin`; changing them requires updating every client's expectations accordingly.
@@ -125,9 +125,10 @@ After this, operator-tier and admin-tier callers get live data; user-tier caller
 
 ---
 
-## Safety model (unchanged from before auth was added)
+## Safety model
 
-- **Read-only by default.** The container runs with `MCP_ALLOW_WRITES=0` in `.env`. Every mutating tool (`vault_write_secret`, `portainer_container_action`, `upsnap_power_action`) raises a `PermissionError` naming the exact action and which condition is missing — role tier, writes flag, or per-call `confirm=true` — unless *all* required conditions hold.
+- **Writes are enabled in production but triple-gated.** Since the 0.2.0 hardening pass, shannon runs with `MCP_ALLOW_WRITES=1`; every mutating tool (`vault_write_secret`, `portainer_container_action`, `upsnap_power_action`) still requires ALL of: sufficient role tier **AND** the server writes flag **AND** (for destructive actions) per-call `confirm=true`. Any missing condition raises a `PermissionError` naming the exact condition.
+- **Dev mode is always read-only.** When `MCP_AUTH_TOKEN` is still the dev placeholder, writes are hard-refused regardless of the flag, and `/health` reports `writes_enabled: false` — a dev container can never advertise write capability it doesn't have.
 - Role gating does not weaken this: passing the role check for a write tool only gets you to the next guardrail; it never bypasses `MCP_ALLOW_WRITES` or the confirm requirement.
 - Secrets returned by any read tool may contain credentials; do not echo them into chat logs, commits, or other services.
 

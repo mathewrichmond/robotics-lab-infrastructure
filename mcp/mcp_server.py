@@ -91,6 +91,31 @@ MCP_AUTH_TOKEN = _env("MCP_AUTH_TOKEN", "dev-insecure-token-change-me")
 ALLOW_WRITES = os.environ.get("MCP_ALLOW_WRITES", "").strip() == "1"
 HTTP_TIMEOUT = float(_env("LAB_MCP_HTTP_TIMEOUT", "20"))
 
+# Single source of truth for the release version: mcp/pyproject.toml. The Dockerfile and CI
+# release flow both derive the image tag from this file, and the running version is exposed
+# via GET /health and the MCP serverInfo. Override (e.g. in tests) with LAB_MCP_VERSION.
+_FALLBACK_VERSION = "0.0.0.dev"
+
+
+def _resolve_version() -> str:
+    override = _env("LAB_MCP_VERSION")
+    if override:
+        return override
+    try:
+        from importlib.metadata import PackageNotFoundError, version as _pkg_version
+
+        return _pkg_version("lab-mcp-server")
+    except Exception:  # noqa: BLE001 - running from source without an install
+        return _FALLBACK_VERSION
+
+
+VERSION = _resolve_version()
+
+# Backend TLS verification. Every gateway backend on the LAN is currently plain HTTP, so
+# verification only matters if a backend moves to HTTPS; keep the knob explicit instead of
+# hardcoding verify=False forever. Defaults to false for LAN compatibility today.
+TLS_VERIFY = _env("LAB_MCP_TLS_VERIFY", "false").strip().lower() in ("1", "true", "yes", "on")
+
 # --- role / LDAP configuration -------------------------------------------------------
 ROLE_USER = _env("MCP_ROLE_USER", "mcp-user")          # base read-only tier (always granted)
 ROLE_OPERATOR = _env("MCP_ROLE_OPERATOR", "mcp-operator")  # + NPM reads, container ops, UPSNap power
@@ -154,7 +179,7 @@ def client(base_url: str) -> httpx.AsyncClient:
     c = _client_cache.get(base_url)
     if c is None or c.is_closed:
         c = httpx.AsyncClient(
-            base_url=base_url, timeout=HTTP_TIMEOUT, follow_redirects=True, verify=False
+            base_url=base_url, timeout=HTTP_TIMEOUT, follow_redirects=True, verify=TLS_VERIFY
         )
         _client_cache[base_url] = c
     return c
@@ -351,6 +376,49 @@ def ldap_verify(username: str, password: str) -> list[str] | None:
 
 # ---------------------------------------------------------------------- oauth2 --
 
+# The Docker engine API (proxied by Portainer) returns container logs as a multiplexed
+# stream: an 8-byte frame header followed by payload, repeated. Frame header layout is
+# (stream_type, [0 pad, 1 stdout, 2 stderr], 4-byte big-endian length). httpx hands the
+# body back as a str (latin-1-decoded), so control characters survive — detect and strip
+# the framing so agents see clean log text instead of binary garbage.
+DOCKER_LOG_FRAME_SIZES = {1: 8, 2: 8}  # stdout/stderr frames are 8 bytes; stdin (0) never appears
+
+
+def _decode_docker_stream(raw: str) -> str:
+    """Strip Docker multiplexed-stream framing from a raw log body.
+
+    Returns the concatenated log text. If the payload does not look properly framed
+    (bad stream type, or declared length overshooting the body — e.g. the stream was
+    truncated mid-write), falls back to cleaning control characters from the raw text.
+    """
+    if not raw:
+        return raw
+    b = raw.encode("latin-1", errors="replace")
+    out: list[str] = []
+    i = 0
+    n = len(b)
+    framed_ok = True
+    while i + 8 <= n:
+        stream_type = b[i]
+        size = DOCKER_LOG_FRAME_SIZES.get(stream_type)
+        if size is None or i + size > n:
+            framed_ok = False
+            break
+        length = int.from_bytes(b[i + 4 : i + 8], "big")
+        if i + size + length > n:
+            framed_ok = False  # truncated frame (log tail cut mid-record)
+            break
+        chunk = b[i + size : i + size + length]
+        out.append(chunk.decode("utf-8", "replace"))
+        i += size + length
+    if framed_ok and i >= n and out:
+        return "".join(out)
+    # Not framed (or truncated) — clean the raw text so control bytes at least don't
+    # show up as mojibake in tool output.
+    cleaned = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", raw)
+    return cleaned if framed_ok or cleaned else raw
+
+
 def _oauth_roles_from_groups(groups: Any) -> list[str] | None:
     """Map an introspection `groups` claim onto cumulative lab roles.
 
@@ -487,6 +555,7 @@ async def oauth_introspect(token: str):
 # LabMCPBreakGlassAuth (rules/lab-mcp.yml) fires on any increase.
 AUTH_METRICS_LOCK = threading.Lock()
 AUTH_METRICS: dict[str, int] = {"static": 0, "session": 0, "oauth2": 0}
+_STARTED_AT = time.time()
 
 
 def _bump_auth_metric(auth_type: str) -> None:
@@ -613,15 +682,37 @@ class LabAuthProvider(TokenVerifier):
             ]
             for key in sorted(snapshot):
                 lines.append(f'lab_mcp_auth_total{{auth_type="{key}"}} {snapshot[key]}')
+            lines.append("lab_mcp_up 1")
+            lines.append(f'lab_mcp_info{{version="{VERSION}"}} 1')
             return PlainTextResponse(
                 "\n".join(lines) + "\n",
                 media_type="text/plain; version=0.0.4; charset=utf-8",
             )
 
+        async def health(request) -> Any:
+            """Unauthenticated liveness + identity endpoint for probes and clients.
+
+            `writes_enabled` is ALWAYS reported as false when the MCP_AUTH_TOKEN
+            default is still in place — a dev-mode container must never advertise
+            write capability it does not actually have for real callers.
+            """
+            dev_mode = (
+                not MCP_AUTH_TOKEN or MCP_AUTH_TOKEN == "dev-insecure-token-change-me"
+            )
+            writes = ALLOW_WRITES and not dev_mode
+            return JSONResponse({
+                "status": "ok",
+                "version": VERSION,
+                "auth": "none (dev)" if dev_mode else ("bearer" if self.static_tokens else "session/oauth2"),
+                "writes_enabled": writes,
+                "uptime_seconds": round(time.time() - _STARTED_AT, 1),
+            })
+
         return [
             Route("/login", endpoint=login, methods=["POST"]),
             Route("/whoami", endpoint=whoami, methods=["GET"]),
             Route("/metrics", endpoint=metrics, methods=["GET"]),
+            Route("/health", endpoint=health, methods=["GET"]),
         ]
 
 
@@ -665,6 +756,7 @@ def _gate(required_role: str):
 
 mcp = FastMCP(
     "lab-gateway",
+    version=VERSION,
     instructions=(
         "Canonical MCP endpoint for the robotics-lab gateway (shannon.local). Use these tools to read and "
         "(when enabled) operate Vault, Portainer CE, authentik, UPSnap power control, Nginx Proxy Manager, "
@@ -695,10 +787,12 @@ async def whoami() -> dict[str, Any]:
 
 
 @mcp.tool
-async def vault_health() -> str:
+async def vault_health() -> dict[str, Any]:
     """Vault cluster health + seal status (`/v1/sys/health`). No auth required."""
     code, payload = await request("GET", VAULT_BASE_URL, "v1/sys/health")
-    out = {
+    if not isinstance(payload, dict):
+        raise RuntimeError(err(code, payload))
+    return {
         "http_status": code,
         "initialized": payload.get("initialized"),
         "sealed": payload.get("sealed"),
@@ -706,7 +800,6 @@ async def vault_health() -> str:
         "version": payload.get("version"),
         "ha_mode": payload.get("ha_enabled"),
     }
-    return json.dumps(out)
 
 
 @mcp.tool
@@ -989,7 +1082,8 @@ async def portainer_containers(endpoint_id: int | None = Field(default=None, des
     if code != 200 or not isinstance(payload, list):
         raise RuntimeError(err(code, payload))
     slim = [
-        {"id": c.get("Id")[:12], "names": (c.get("Names") or [""])[0].lstrip("/"),
+        # Portainer may hand back numeric IDs (int); str() so [:12] never TypeErrors.
+        {"id": str(c.get("Id"))[:12], "names": (c.get("Names") or [""])[0].lstrip("/"),
          "image": c.get("Image"), "state": c.get("State"),
          "status": c.get("Status")}
         for c in payload
@@ -1009,6 +1103,7 @@ async def portainer_container_logs(container_id: str, tail_lines: int = Field(de
     if code != 200:
         raise RuntimeError(err(code, payload))
     text = payload if isinstance(payload, str) else json.dumps(payload)[:20_000]
+    text = _decode_docker_stream(text)
     return text[-40_000:]
 
 
