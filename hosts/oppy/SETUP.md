@@ -133,7 +133,7 @@ docker compose up -d --force-recreate     # project: oppy-stack (name pinned in 
 curl -fsS http://localhost:8000/v1/models
 ```
 
-> For production config changes, prefer editing the git-safe defaults in `docker-compose.yml` and pushing to `main` — the GitOps workflow then deploys it to this host within ~1 minute. A local-only `up -d` will be reverted on the next workflow sync if the artifact differs.
+> For production config changes, edit the git-safe defaults in `docker-compose.yml` and merge to `main` — then **promote** the change to this host (`scripts/ci-promote.sh oppy <sha>` or the Promote workflow; see [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md)). The GitOps source poll is deliberately **paused**, so merging alone deploys nothing: the `deploy/oppy` peg (which Portainer stack 20 tracks) only moves on promote, and a reboot/re-sync converges to that peg. A local-only `up -d` will be reverted on the next promote redeploy if the artifact differs.
 
 ### Optional future router
 

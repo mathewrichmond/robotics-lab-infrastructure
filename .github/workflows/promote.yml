@@ -1,0 +1,169 @@
+name: "Promote node"
+
+# =============================================================================
+# promote.yml — the ONLY path that puts code onto a host (deploy-branch model)
+# -----------------------------------------------------------------------------
+# Merging to main deploys nothing (see docs/ci-dag-deployment.md). A promote is
+# a human action: dispatch this workflow with node + sha, and it will
+#   validate -> build (hash-gated) -> repin deploy/<node> + redeploy -> probe
+#   -> record peg -> revert peg on failure
+#
+# Design contract:
+#   * One promote = ONE node. Different nodes may promote in parallel; the
+#     concurrency group is per-node and never cancels an in-flight promote.
+#   * ci-promote.sh owns the repin + pegs.env commit (pushed straight to main;
+#     deployments/pegs.env is paths-ignored from every trigger so recording
+#     never re-enters a pipeline).
+#   * On a deploy/probe failure ci-promote.sh leaves the peg visible and the
+#     revert job below moves deploy/<node> back to the previous peg and
+#     redeploys, then files an alert issue.
+#   * All lab-touching legs run on the shannon-ci self-hosted runner (only
+#     shannon can reach Portainer, the registry, and every endpoint).
+# =============================================================================
+
+on:
+  workflow_dispatch:
+    inputs:
+      node:
+        description: "Host to promote"
+        required: true
+        type: choice
+        options: [spark, fermi, oppy, shannon]
+      sha:
+        description: "Commit or ref to promote (default: current main head)"
+        required: false
+        type: string
+        default: "refs/heads/main"
+
+concurrency:
+  group: promote-${{ inputs.node }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+
+env:
+  NODE: ${{ inputs.node }}
+  SHA: ${{ inputs.sha }}
+
+jobs:
+  # -------------------------------------------------------------------------
+  validate:
+    name: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+
+      - name: Bash syntax (ci scripts)
+        run: |
+          for f in scripts/ci-*.sh scripts/gitops-autoupdate.sh; do
+            bash -n "$f" || { echo "::error::syntax error in $f"; exit 1; }
+          done
+
+      - name: Compose files parse
+        run: |
+          # env_file entries point at absolute lab-host paths (/var/lab/gitops/*.env)
+          # that only exist on the hosts; stub them (parents included) so `config`
+          # can resolve refs.
+          for f in $(grep -hoE '/[A-Za-z0-9_./-]+\.env' hosts/*/docker-compose.yml | sort -u); do
+            [ -f "$f" ] || { sudo mkdir -p "$(dirname "$f")" && sudo touch "$f"; }
+          done
+          for f in hosts/*/docker-compose.yml; do
+            docker compose -f "$f" config -q || { echo "::error::$f invalid"; exit 1; }
+          done
+
+      - name: Target sha resolves on origin
+        run: |
+          git fetch -q origin
+          TARGET="$(git rev-parse --verify --quiet "${SHA:-refs/heads/main}^{commit}")" \
+            || { echo "::error::$SHA is not a known commit"; exit 1; }
+          echo "promoting $TARGET"
+
+  # -------------------------------------------------------------------------
+  build:
+    name: build images
+    needs: validate
+    runs-on: [self-hosted, ci]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+
+      - name: Build/push per ci/images.manifest
+        # Hash-gated (ci/images.manifest): unchanged contexts cost ~nothing,
+        # so re-dispatching a promote of the same sha is safe/idempotent.
+        # the runner service PATH lacks /usr/local/bin, where shannon's docker CLI lives
+        run: PATH="/usr/local/bin:$PATH" bash scripts/ci-build-images.sh
+
+  # -------------------------------------------------------------------------
+  promote:
+    name: promote ${{ inputs.node }}
+    needs: build
+    runs-on: [self-hosted, ci]
+    # shannon deploys bounce the gateway + wait for Vault; vLLM hosts need
+    # minutes of settle before probes are meaningful.
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      # ci-promote.sh repins deploy/<node>, commits pegs.env, force-redeploys
+      # via ci-redeploy.sh (shannon: waits for Vault unsealed), and probes the
+      # node via ci-postdeploy-tests.sh --node.
+      - name: Promote (repin + redeploy + probe)
+        run: bash scripts/ci-promote.sh "$NODE" "$SHA"
+
+  # -------------------------------------------------------------------------
+  # Failure leg: move the peg back and redeploy the previous state so the lab
+  # returns to known-good, then file an alert issue either way.
+  revert:
+    name: REVERT peg
+    needs: [promote]
+    if: failure()
+    runs-on: [self-hosted, ci]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Re-pin deploy branch to previous peg + redeploy
+        run: |
+          # The previous peg is whatever the pegs.env commit BEFORE this run's
+          # promote commit says (the promote job committed it if it got that far).
+          git pull -q --ff-only origin main
+          PREV=""
+          if [ -f deployments/pegs.env ]; then
+            PREV="$(grep -E "^${NODE}=" deployments/pegs.env | cut -d= -f2 | tr -d '[:space:]' || true)"
+          fi
+          if [ -z "$PREV" ]; then
+            echo "::error::no previous peg recorded for $NODE — manual intervention needed"
+            exit 1
+          fi
+          echo "re-pinning deploy/$NODE back to $PREV"
+          git push -q --force origin "${PREV}:refs/heads/deploy/${NODE}"
+          bash scripts/ci-redeploy.sh "$NODE"
+
+      - name: File alert issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          BODY="Promote of \`${NODE}\` to \`${SHA}\` failed (run: ${RUN_URL}).
+          The revert job re-pinned \`deploy/${NODE}\` and redeployed the previous peg.
+          Investigate before re-promoting; the lab is running the pre-promote state."
+          # the ci-deployment label may not exist on a fresh repo — create it
+          gh label create ci-deployment --color D93F0B --description "CI deployment failures" 2>/dev/null || true
+          gh issue create \
+            --title "promote ${NODE} FAILED — peg reverted to previous state" \
+            --body "$BODY" \
+            --label ci-deployment

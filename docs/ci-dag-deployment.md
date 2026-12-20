@@ -1,156 +1,142 @@
-# CI DAG Deployment — the integrated build/test/deploy pipeline
+# Deployment — merge ≠ deploy (deploy-branch peg model)
 
-Status: **LIVE** (workflow `.github/workflows/ci-deploy.yml`). This supersedes
-"merge to main → Portainer auto-deploys within 60 s" as the *primary* deploy
-path. Portainer native GitOps remains the checkout/deploy engine (D1), but its
-60 s polling is **paused** on the host workflows — every deploy is now a
-*forced* redeploy driven by CI, with tests and automatic rollback.
+Status: **LIVE**. Merging to `main` deploys **nothing**. Every deploy is a
+deliberate **promote** of a specific commit onto a specific node, driven by
+the Promote workflow or `scripts/ci-promote.sh`.
 
-Why: polling deploys unvalidated code on a timer, gives no test gate, no image
-build step, and no rollback. The DAG adds validate → build → deploy → test →
-record-good, with revert-only rollback on failure.
+Why: the previous model (Portainer GitOps polling `main`, then the CI DAG on
+every merge) redeployed the whole fleet on every merge — untested churn and
+outages on every push. The peg model separates the two: `main` is the merge
+stream; each node runs a **deploy branch** (`deploy/<node>`) that only moves
+when a change is explicitly promoted to that node.
 
-**Change flow (2026-12-18):** every change goes through a **pull request** —
-`ci-pr-validate.yml` gates the PR, and the merge's push to `main` triggers the
-deploy DAG. Direct pushes to `main` (dev plane, hotfixes) also trigger the DAG
-but skip the PR-time gate; enforcing the PR route via branch protection is a
-pending operator action (see below).
+## The model
 
-## The DAG
+- **`main`** — review + merge only. No workflow deploys from it. The PR gate
+  (`ci-pr-validate.yml`) is the only CI that runs on merges.
+- **`deploy/spark` / `deploy/fermi` / `deploy/oppy` / `deploy/shannon`** —
+  each node's deploy peg. Portainer stacks clone these branches (stack 20 =
+  oppy, 21 = fermi, 19 = spark, 22 = shannon). A promote **force-pushes** the
+  target commit onto the node's branch; the branch tip *is* the deployed
+  state, and its history is the node's deploy history.
+- **`deployments/pegs.env`** (on `main`) — the history of record: one
+  `NODE=<sha>` line per node, committed by every promote. `ci-rollback.sh`
+  walks it backwards to find the previous peg.
+- **GitOps source poll stays PAUSED** (`scripts/gitops-autoupdate.sh pause`).
+  Deploys are forced redeploys (`scripts/ci-redeploy.sh <node>`) issued by the
+  promote, not timer syncs. Do not resume polling — a merge would then
+  re-clone onto stacks tracking the peg branches and race the promote.
+- **Boot path**: Ansible `mgmt-stack` convergence (workstation
+  `manage.sh converge`) resets each node's clone to `origin/deploy/<node>`
+  (`mgmt_deploy_node` in group_vars) — a reboot never follows `main`.
+  Shannon's stack convergence is Portainer-driven (stack 22 tracks
+  `deploy/shannon`).
+
+## The promote flow
 
 ```
-validate ──> build ──> deploy-edge (spark ∥ fermi ∥ oppy) ──> deploy-gateway (shannon, LAST)
-                                                                      │
-                                                                      v
-                                                                  test (all probes)
-                                                                     │
-                                              success ──> record-good (deployments/last-good.sha)
-                                              failure ──> ROLLBACK (ci-rollback.sh + alert issue)
+GitHub Action "Promote" (workflow_dispatch) ─ or ─ scripts/ci-promote.sh <node> <sha>
+
+validate (checkout <sha>: bash -n, compose config, probes sanity)
+   │
+   v
+build   (hash-gated ci-build-images.sh; near-free when nothing changed)
+   │
+   v
+promote (scripts/ci-promote.sh):
+   - <sha> must resolve on main (unless --any-sha)
+   - force-push deploy/<node> = <sha>
+   - rewrite deployments/pegs.env, commit + push to main
+   - scripts/ci-redeploy.sh <node>          (forced Portainer redeploy)
+   - scripts/ci-postdeploy-tests.sh --node <node>
+   │
+   success ──> done (peg moved, green probes)
+   failure ──> REVERT: force-push the previous peg back onto deploy/<node>,
+               redeploy, file a ci-deployment-labeled GitHub issue
 ```
 
-- **validate** (ubuntu-latest): bash syntax, `docker compose config` parse of
-  every `hosts/*/docker-compose.yml` (env_file host paths stubbed), probes +
-  manifest sanity.
-- **build** (shannon-ci runner): `scripts/ci-build-images.sh` — hash-gated
-  rebuilds of repo-Dockerfile images (`ci/images.manifest`), missing-tag-only
-  mirror pushes. Registry: `192.168.0.15:5000/lab/*` (D11).
-- **deploy-edge**: `scripts/ci-redeploy.sh <node>` per host, in parallel.
-- **deploy-gateway**: shannon deploys LAST — the gateway bounce reseals Vault
-  and briefly interrupts probed services; `ci-redeploy.sh shannon` waits for
-  Vault unsealed, then the workflow sleeps 30 s to let services settle.
-- **test**: `scripts/ci-postdeploy-tests.sh` — the full `ci/probes.yml` suite
-  (gateway HTTP probes + node-local probes via the Portainer edge exec API).
-- **record-good**: green runs commit `deployments/last-good.sha = <sha>`.
-  That path is `paths-ignore`d by the workflow trigger, so recording never
-  re-triggers the DAG.
-- **ROLLBACK**: fires only when a deploy/test stage failed (validate/build
-  failures roll back nothing — nothing was deployed). Runs
-  `scripts/ci-rollback.sh` (below) and files a `ci-deployment`-labeled issue.
-  The revert push re-enters the DAG, which redeploys + tests the reverted
-  state and records it green.
+Node ↔ stack ↔ endpoint mapping (resolve fresh via the Portainer API if this
+drifts — endpoint IDs are stable per deployment):
 
-`concurrency: ci-deploy` (no cancel): a push during a deploy queues a full run
-after it — no half-deployed interleave.
+| Node | Deploy branch | Portainer stack | Endpoint |
+|---|---|---|---|
+| spark | `deploy/spark` | 19 | 4 |
+| fermi | `deploy/fermi` | 21 | 5 |
+| oppy | `deploy/oppy` | 20 | 6 |
+| shannon | `deploy/shannon` | 22 | 3 (local) |
 
-## AutoUpdate pause model
-
-`scripts/gitops-autoupdate.sh {status|pause|resume} [nodes...]`:
-
-- Pause sets the `lab-infra` GitOps source's poll interval to `""` — the
-  source scheduler never jobs a source without an interval (verified against
-  Portainer 2.45.1 source). All host stacks KEEP source `lab-infra` (which
-  holds the repo credentials), so forced redeploys via `ci-redeploy.sh` / the
-  DAG still clone fine; only the 60 s auto-poll disappears.
-- Resume restores interval `60s`.
-- While paused, the ONLY deploy paths are `ci-redeploy.sh` (forced) and the
-  DAG. Note the canary `gitops-selftest` also stops syncing while paused —
-  while the DAG is the deploy path that is intended; its probe still exercises
-  forced redeploys of the real host stacks.
-- An earlier design repointed stacks to a second unpolled source; that needs
-  duplicate repo credentials in Portainer and breaks forced redeploys on a
-  private repo — do not reintroduce it.
-- The stack→source mapping is verified before pause/resume and after every
-  change (GitSourceId only appears in the stack DETAIL record, not the list
-  endpoint).
-
-Manual escape hatch (lab is paused, DAG is down): redeploy any host by hand
-from shannon: `scripts/ci-redeploy.sh <node>` (credentials from
-`~/gateway-stack/.env`); then `scripts/ci-postdeploy-tests.sh` to verify.
-
-## Rollback contract (`scripts/ci-rollback.sh`)
-
-Revert-only — never reset/force-push:
-
-1. Target = `deployments/last-good.sha` (or `--to <sha>`).
-2. `git revert` every commit since the target, newest first; **conflicts fail
-   loud** and leave main untouched (a half-rolled-back lab is worse than a
-   broken one).
-3. Push the revert; force-redeploy + re-test every host whose `hosts/<node>/`
-   tree the reverted range touched.
-4. Fires the alert FIRST (GitHub issue, survives even if the revert later
-   fails); escalates via issue comment if redeploy/test fails after push.
-
-Flags: `--dry-run`, `--no-redeploy`, `--no-issue`, `--to <sha>`.
-
-Alerting today = the GitHub issue (no Alertmanager/pushgateway in the lab yet;
-Prometheus alerts are UI-only until routing lands). A pushgateway-backed
-`LabCIDeployFailed` rule is a documented future step — the issue is the
-load-bearing notification path.
-
-## Image build contract
-
-- Inventory: `ci/images.manifest` (`kind|name|context|dockerfile|tag|upstream`).
-- `local` rows rebuild only when their context-tree hash changed or the tag is
-  missing; `mirror` rows push only when the tag is missing (normal runs are
-  near-free).
-- Standalone workflow `.github/workflows/build-images.yml` (push on
-  manifest/Dockerfile changes + manual dispatch) for pre-building before a
-  merge or recovering after a registry reset — same engine as the DAG build
-  stage.
+Shannon is promoted **last** when rolling a change fleet-wide: the gateway
+bounce reseals Vault and briefly interrupts probed services; `ci-redeploy.sh`
+waits for unseal (300 s budget).
 
 ## Operator runbook
 
 | Situation | Action |
 |---|---|
-| Merge didn't deploy | Check the `CI Deploy DAG` run; failed stages name the host. Re-run manually if transient. |
-| DAG itself broken / runner offline | `scripts/ci-redeploy.sh <node>` from shannon, then `ci-postdeploy-tests.sh`. |
-| Bad state on a host after green DAG | `scripts/ci-rollback.sh --dry-run` → `scripts/ci-rollback.sh`. |
-| Pause auto-updates entirely (maintenance) | `scripts/gitops-autoupdate.sh pause` (all nodes). |
-| Resume polling (temporarily disable the DAG model) | `scripts/gitops-autoupdate.sh resume` — restores 60 s auto-deploy; do NOT merge while both are live (double-deploy race). |
-| Registry lost its tags | `gh workflow run build-images.yml` (mirrors re-push missing tags). |
+| Ship a merged change to a node | Promote workflow (Actions → Promote: pick node + sha, default `refs/heads/main`) or `scripts/ci-promote.sh <node> <sha>` from the workstation. |
+| Ship a fleet-wide change | Promote edge nodes (spark, fermi, oppy) first; shannon last. |
+| Preview without touching the fleet | `scripts/ci-promote.sh <node> <sha> --dry-run` (or `--no-deploy` to repoint the peg without redeploying). |
+| Promote an off-main sha (experiment) | `scripts/ci-promote.sh <node> <sha> --any-sha`. |
+| Roll a node back | `scripts/ci-rollback.sh <node> --dry-run` first, then without. Default target = previous peg from `pegs.env` history; `--to <sha>` overrides. |
+| Warm the image cache / validate only | `gh workflow run "CI Validate (manual)"` — validate + build, deploys nothing. |
+| Rebuild registry images | `gh workflow run build-images.yml`. |
+| DAG/runner itself broken | Manual escape hatch from shannon: `scripts/ci-redeploy.sh <node>` + `scripts/ci-postdeploy-tests.sh --node <node>`. |
+| Reconcile a node after drift | Workstation: `./scripts/manage.sh converge --limit <host>` — resets to the peg branch, compose-up only when the compose file changed. |
 
-## PR gate & branch protection
+Alerting: promote failures and rollbacks file a `ci-deployment`-labeled GitHub
+issue (created with a label fallback, so a label-less repo can't fail the
+alert leg); follow-up failures escalate as issue comments. No Alertmanager
+routing yet — the issue is the load-bearing notification path.
 
-`.github/workflows/ci-pr-validate.yml` runs the same `validate` job on every
-pull request to main (no paths-ignore, so it fires on docs-only PRs too —
-a required check that silently skips would wedge PRs). Verified live: PR #7
-(docs-only) ran the check green, PR #4 passed both this gate and
-`lifecycle-validate.yml` before merge. The deploy DAG never runs on PR
-branches — deploys happen only on push to main after merge.
+## Rollback contract (`scripts/ci-rollback.sh`)
 
-Current state: direct pushes to `main` still deploy (the DAG cannot tell a
-merge from a raw push), so the PR route is **convention**, not enforcement,
-until branch protection is enabled. To enforce it, protect `main` in
-**Settings → Branches** (GitHub Free private repos have no API for branch
-protection/rulesets — UI only):
+Peg-only — never reverts or rewrites `main` history:
 
-- Pattern `main`; **Require a pull request before merging**.
-- **Require status checks to pass before merging** → add `validate`
-  (from *CI PR Validate*).
-- ⚠️ The dev plane (OpenHands) currently commits directly to main — either
-  add its account under *"Allow specified actors to bypass required pull
-  requests"* or switch it to PR flow, or protection will reject its pushes.
+1. Target = previous value of that node in `deployments/pegs.env` history
+   (walking `git log -- deployments/pegs.env` backwards) or `--to <sha>`.
+2. Force-push the target onto `deploy/<node>`; verify via `ls-remote`.
+3. Update `pegs.env`, commit + push to `main`.
+4. `ci-redeploy.sh <node>` + `ci-postdeploy-tests.sh --node <node>`.
+5. Alert issue fires FIRST (before any mutation); escalates via issue comment
+   if the redeploy/tests fail after.
+
+Flags: `--dry-run`, `--no-deploy`, `--no-issue`, `--to <sha>`. Promoting the
+node's current sha is a no-op by design.
+
+## Image build contract
+
+- Inventory: `ci/images.manifest` (`kind|name|context|dockerfile|tag|upstream`).
+- `local` rows rebuild only when their context-tree hash changed or the tag is
+  missing; `mirror` rows push only when the tag is missing (promote runs are
+  near-free).
+- Standalone workflow `.github/workflows/build-images.yml` (push on
+  manifest/Dockerfile changes + manual dispatch) for pre-building before a
+  promote or recovering after a registry reset — same engine the promote build
+  stage uses.
+- Registry: `192.168.0.15:5000/lab/*` (D11).
+
+## What happened to the old pieces
+
+- **`ci-deploy.yml`** (the merge-triggered DAG) — demoted to *"CI Validate
+  (manual)"*: `workflow_dispatch` only, validate + build jobs, no deploy
+  jobs. It's the escape hatch for cache-warming and dry validation; promote
+  is the only deploy path.
+- **`deployments/last-good.sha`** — deleted. `pegs.env` replaced it: it is
+  per-node (the DAG recorded one fleet-wide sha) and is the rollback locator.
+- **Portainer 60 s poll** — stays paused (see above). An earlier design
+  repointed stacks to a second unpolled source; that needs duplicate repo
+  credentials in Portainer and breaks forced redeploys on a private repo — do
+  not reintroduce it.
 
 ## History
 
-- 2026-12: pipeline built + live-drilled (validate/build/redeploy/test scripts
-  all live-tested against shannon/fermi/oppy/spark; Vault unseal automated in
-  the shannon leg; `ci-redeploy.sh` UNSEAL_TIMEOUT 300 s because gateway
-  Vault can take >3 min to unseal after a forced redeploy under load).
-  Runs 1–3 surfaced and fixed env-stub/runner-PATH/build-state and
-  source-auth bugs; run 4 exercised the full rollback path live (revert +
-  push, no hosts affected); runs 5–6 fully green incl. 15/15 probes after
-  probe-robustness fixes (runner PATH in the probes step, container-probe
-  retries). PR gate (`ci-pr-validate.yml`) live and smoke-tested; first
-  change merged through the PR flow: PR #4 (lifecycle-validate fix +
-  re-audit docs), post-merge DAG run green.
+- 2026-12: CI DAG pipeline built + live-drilled (validate/build/redeploy/test
+  scripts live-tested against all four nodes; Vault unseal automated in the
+  shannon leg; rollback path exercised live). PR gate (`ci-pr-validate.yml`)
+  live since PR #4.
+- 2026-12: **merge ≠ deploy cutover.** Deploy branches seeded at
+  `9610b40` for all four nodes and verified byte-identical to what each host
+  was already running (zero container churn on repoint). `pegs.env` seeded,
+  promote workflow + `ci-promote.sh` + peg-semantics `ci-rollback.sh` built,
+  `ci-deploy.yml` demoted to manual validate, Ansible boot path repointed to
+  the peg branches, GitOps poll paused.
