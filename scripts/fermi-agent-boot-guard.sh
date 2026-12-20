@@ -46,10 +46,12 @@ apply() {
     local changed=0
 
     # [1] /etc/hosts line (Asustor may regenerate the file at boot)
+    local hosts_fixed=0
     if ! grep -q '^192\.168\.0\.15[[:space:]]\+portainer' /etc/hosts 2>/dev/null; then
         echo "$HOSTS_LINE" >>/etc/hosts
         log "hosts: re-added '$HOSTS_LINE'"
         changed=1
+        hosts_fixed=1
     fi
 
     # [2] agent container present and running (host networking per compose)
@@ -61,6 +63,15 @@ apply() {
         (cd "$FDIR" && docker compose -f agent-compose.yml up -d) >>"$LOG" 2>&1 \
             || { log "agent: compose up FAILED — see $LOG"; return 0; }
         log "agent: redeployed $CONTAINER from $FDIR"
+        changed=1
+    elif (( hosts_fixed )); then
+        # A running container does NOT pick up a newly-added /etc/hosts line —
+        # it keeps failing its polls (2026-12-20: hosts line re-added at boot,
+        # agent "Up 43 hours", tunnel still down). Recreate so the fresh
+        # process resolves `portainer` through the hosts line.
+        log "agent: recreating $CONTAINER so it picks up the new hosts line"
+        (cd "$FDIR" && docker compose -f agent-compose.yml up -d --force-recreate) >>"$LOG" 2>&1 \
+            || { log "agent: force-recreate FAILED — see $LOG"; return 0; }
         changed=1
     fi
 
