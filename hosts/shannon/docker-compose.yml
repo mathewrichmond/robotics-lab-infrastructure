@@ -493,12 +493,13 @@ services:
     environment:
       TZ: America/Los_Angeles
       # LLM via the gateway's litellm router (compose service name).
-      LLM_MODEL: ${OPENHANDS_LLM_MODEL:-openai/qwen3.8}
+      LLM_MODEL: ${OPENHANDS_LLM_MODEL:-openai/qwen4}
       LLM_API_BASE: http://litellm:4000/v1
       # D3: LLM_API_KEY (derived alias of LITELLM_MASTER_KEY) comes from the
       # shared env file — NOT interpolated here.
-      # qwen3.8 is NOT in OpenHands' FUNCTION_CALLING_PATTERNS — without this,
-      # agent turns degrade to plain messages (see spark's openhands note).
+      # qwen4 IS in OpenHands' FUNCTION_CALLING_PATTERNS; the old qwen3.8
+      # default was NOT — and the qwen3.8 lane is retired (router 400s on it),
+      # so a stale default silently breaks every conversation.
       LLM_NATIVE_TOOL_CALLING: "true"
       # Sandbox mounts (injected into every spawned sandbox container):
       #   .ssh          labadmin-maintenance key + ssh config aliases
