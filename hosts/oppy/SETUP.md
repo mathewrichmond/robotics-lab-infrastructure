@@ -45,7 +45,7 @@ VLLM_MODEL_NAME=qwen4/nvfp4-v2026-12
 VLLM_MAX_MODEL_LEN=98304          # measured 32 GiB fit; see compose comment
 VLLM_QUANTIZATION=modelopt
 VLLM_MAX_NUM_SEQS=16
-VLLM_GPU_MEMORY_UTILIZATION=0.97
+VLLM_GPU_MEMORY_UTILIZATION=0.94
 VLLM_KV_CACHE_DTYPE=fp8
 VLLM_LINEAR_BACKEND=triton
 VLLM_ENGRAM_CONFIG='{"disk_offload":true}'   # PLE table can't be pinned here (16–18 GiB single-pin ceiling)
@@ -83,7 +83,7 @@ The verified fix was:
 2. set `VLLM_QUANTIZATION=modelopt`
 3. set `VLLM_MAX_MODEL_LEN=262144`
 4. set `VLLM_MAX_NUM_SEQS=16`
-5. keep `VLLM_GPU_MEMORY_UTILIZATION=0.97` (2026-12-19: restored from 0.94 — the 2026-12-18 crash loop was caused by the unattended NVIDIA driver upgrade (595.99.02 → 595.112.07) + resident gdm/GNOME raising the startup baseline ~0.4 GiB, leaving 1.37 GiB for KV where the 96K window needs 1.67 GiB. History: 0.96 crash-looped 1,567× on the 2026-12-16 wake while `oppy_lmcache` was resident; 0.94 was set then; lmcache was decommissioned 2026-12-17. If 0.97 ever OOMs, lower `VLLM_MAX_MODEL_LEN` to 71680 rather than lowering util)
+5. keep `VLLM_GPU_MEMORY_UTILIZATION=0.94` (2026-12-16: lowered from 0.96 — the resident `oppy_lmcache` CUDA context plus GNOME and vLLM's startup baseline exceed 0.96's headroom; 0.96 crash-looped 1,567× on the 2026-12-16 wake. 2026-12-17: the `oppy_lmcache` service was decommissioned with the shared-KV removal, freeing its CUDA context + 4 GiB pinned host RAM — 0.94 stays the verified production value until a test window proves otherwise)
 6. keep `VLLM_KV_CACHE_DTYPE=fp8`
 
 ## NFS and local weights
@@ -157,7 +157,7 @@ Until then, leave the profile off. Do not treat the A2000 as a live part of the 
 
 | Symptom | Fix |
 |---|---|
-| `vllm` OOMs at startup ("Free memory ... less than desired GPU memory utilization") | Keep `VLLM_MAX_NUM_SEQS=16`, `VLLM_MAX_MODEL_LEN=98304` (qwen4 measured fit; 262144 was the qwen3.8-era value), and `VLLM_GPU_MEMORY_UTILIZATION=0.97` (2026-12-19: 0.94 crash-looped after the 2026-12-18 driver upgrade (595.112.07) + gdm/GNOME raised the baseline ~0.4 GiB. "Available KV cache memory < needed" with 0.94 → raise util or drop `VLLM_MAX_MODEL_LEN` to 71680; the lmcache service that motivated the old 0.94 value was decommissioned 2026-12-17) |
+| `vllm` OOMs at startup ("Free memory ... less than desired GPU memory utilization") | Keep `VLLM_MAX_NUM_SEQS=16`, `VLLM_MAX_MODEL_LEN=98304` (qwen4 measured fit; 262144 was the qwen3.8-era value), and `VLLM_GPU_MEMORY_UTILIZATION=0.94` (2026-12-16: 0.96 fails once the `oppy_lmcache` server + GNOME hold ~1.4 GiB; the lmcache service was decommissioned 2026-12-17, freeing ~1.4 GiB, but 0.94 remains the verified value) |
 | `vllm` crash-loops with CUDA OOM in `cuMemHostAlloc` during PLE/n-gram init | The engram `disk_offload` setting is missing: `VLLM_ENGRAM_CONFIG={"disk_offload":true}` (the default `cpu_offload` needs ONE 19.07 GiB pinned allocation; this box refuses single pins above ~16–18 GiB) |
 | Model resolves to the wrong weights | Confirm `VLLM_WEIGHTS_PATH=/models-local:/models/weights` |
 | `modelopt` loader errors | Ensure the path is the local NVFP4 checkpoint, not the NFS FP8 model |
