@@ -47,3 +47,6 @@ mgmt_docker_needs_sudo: true
 # --- Repo-driven stack convergence (mgmt-stack role) ------------------------
 mgmt_repo_clone_dir: /home/LabAdmin/robotics-lab-infrastructure
 mgmt_stack_dir: hosts/fermi
+# Deploy peg: reboots converge to the node's deploy branch, not main
+# (branch = deploy/<node>; moved only by scripts/ci-promote.sh).
+mgmt_deploy_node: fermi
