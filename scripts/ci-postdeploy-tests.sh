@@ -25,6 +25,11 @@
 # Usage:
 #   ./scripts/ci-postdeploy-tests.sh            # all probes
 #   ./scripts/ci-postdeploy-tests.sh --quick    # gateway-only probes (pre-gate)
+#   ./scripts/ci-postdeploy-tests.sh --node <node>   # only that node's probes
+#     (host-scoped probes + "<node>-"-named gateway probes). Generic gateway
+#     probes are excluded for edge nodes: shannon deploys bounce
+#     portainer/vault/npm, so they would false-fail a spark/fermi/oppy promote
+#     mid-redeploy. Shannon promotes gate on all gateway probes.
 #
 # Env overrides: PORTAINER_URL, PORTAINER_ADMIN_USER, PORTAINER_ADMIN_PASSWORD
 # (same resolution as gitops-setup.sh / ci-redeploy.sh).
@@ -177,14 +182,28 @@ probe_container_gateway() { # <container> — Running + healthy when healthcheck
 FAILED=0
 PASSED=0
 QUICK=0
+NODE_FILTER=""
 [[ "${1:-}" == "--quick" ]] && QUICK=1
+if [[ "${1:-}" == "--node" ]]; then
+    NODE_FILTER="${2:-}"
+    [[ -n "$NODE_FILTER" ]] || { echo "usage: $0 --node <spark|fermi|oppy|shannon>" >&2; exit 1; }
+    case "$NODE_FILTER" in
+        spark)  NODE_PROBE_HOSTS="4" ;;
+        fermi)  NODE_PROBE_HOSTS="5" ;;
+        oppy)   NODE_PROBE_HOSTS="6" ;;
+        shannon) NODE_PROBE_HOSTS="gateway" ;;
+        *) echo "unknown node '$NODE_FILTER' (spark fermi oppy shannon)" >&2; exit 1 ;;
+    esac
+fi
+export QUICK NODE_FILTER NODE_PROBE_HOSTS
 
 # Parse probes.yml — PyYAML when available, else the minimal indent parser
 # below (probes are flat lists of scalar key: value pairs).
 parse_probes() {
-    python3 - "$PROBES" "$QUICK" <<'PY'
-import sys
+    python3 - "$PROBES" "$QUICK" "$NODE_PROBE_HOSTS" <<'PY'
+import sys, os
 probes_file, quick = sys.argv[1], sys.argv[2] == "1"
+node_hosts = sys.argv[3] if len(sys.argv) > 3 else ""
 try:
     import yaml
     docs = list(yaml.safe_load_all(open(probes_file)))
@@ -216,6 +235,25 @@ except ImportError:
 for p in probes:
     if quick and p.get("host") != "gateway":
         continue
+    # --node keeps the node's probes only: host-scoped container probes on
+    # the node's endpoint id, plus gateway http probes whose name starts with
+    # "<node>-". Generic gateway probes are NOT included: shannon deploys
+    # bounce portainer/vault/npm, so gateway-only probes would false-fail a
+    # spark/fermi/oppy promote mid-redeploy. Shannon promotes gate on all of
+    # them anyway (node "shannon" has no prefix; everything gateway stays).
+    if node_hosts and not quick:
+        h = str(p.get("host", "gateway"))
+        nm = str(p.get("name", ""))
+        if h != "gateway":
+            if h not in node_hosts:
+                continue
+        elif node_hosts != "gateway":
+            node_prefix = ""
+            for npfx, nhosts in (("spark", "4"), ("fermi", "5"), ("oppy", "6")):
+                if nhosts in node_hosts:
+                    node_prefix = npfx
+            if node_prefix and not nm.startswith(node_prefix + "-"):
+                continue
     print("|".join(str(p.get(k, d)) for k, d in [
         ("name", "?"), ("host", "gateway"), ("kind", "http"), ("url", "-"),
         ("container", "-"), ("expect_body", "-"), ("timeout_s", "10"),

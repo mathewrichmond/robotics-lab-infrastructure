@@ -1,7 +1,24 @@
 ---
 # mgmt-stack role vars
 mgmt_stack_enabled: true
-mgmt_repo_branch: main
+# Deploy pegs: each host's clone converges to its OWN deploy branch
+# (deploy/<node>), NOT main. Merging to main must never change what a
+# rebooting host runs — the branch a host tracks is its deploy state, moved
+# only by scripts/ci-promote.sh (docs/ci-dag-deployment.md).
+#
+# mgmt_deploy_node is set per-host in group_vars/<host>.yml (shannon ->
+# deploy/shannon, spark_902f -> deploy/spark, fermi -> deploy/fermi), and the
+# repo-clone tasks below expand it into the full branch ref (deploy/<node>) —
+# so an explicit mgmt_repo_branch override must be a full ref ("main",
+# "deploy/custom", a sha), never a bare node name.
+#
+# Node-name -> branch/dir mapping (mgmt_deploy_node):
+#   shannon -> deploy/shannon, hosts/shannon
+#   spark_902f -> deploy/spark, hosts/spark-902f
+#   fermi -> deploy/fermi, hosts/fermi
+#   oppy -> deploy/oppy, hosts/oppy (Portainer-managed, not in the SSH mesh)
+mgmt_deploy_node: ""
+mgmt_repo_branch: "{{ ('deploy/' ~ (mgmt_deploy_node | default(''))) if (mgmt_deploy_node | default('') | length > 0) else 'main' }}"
 mgmt_repo_remote: origin
 mgmt_stack_force: false
 mgmt_repo_url: "https://github.com/mathewrichmond/robotics-lab-infrastructure.git"

@@ -169,6 +169,15 @@ docker exec -it shannon_portainer portainer edge nodes ls  # if using CLI
 > `sudo scripts/fermi-agent-boot-guard.sh --install` (verify anytime with
 > `--check`).
 
+> **Deploy peg — what the repo checkout tracks:** the clone on Fermi tracks the
+> **`deploy/fermi`** branch (its deploy peg), not `main`. `deploy/fermi` only
+> moves when a promote runs (`scripts/ci-rollback.sh`/`ci-promote.sh` or the
+> Promote workflow — see [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md)),
+> so merges to `main` never change what a Fermi reboot runs. Stack deploys are
+> Portainer-driven (edge stack 21 tracks `deploy/fermi`); `./scripts/manage.sh
+> converge` from the workstation resets the clone to `origin/deploy/fermi` and
+> only re-runs compose when the compose file actually changed.
+
 ## Dev Host Connection
 
 Before running this setup script, configure SSH key-based access from your dev host (laptop):
