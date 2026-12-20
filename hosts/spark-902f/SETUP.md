@@ -349,6 +349,30 @@ echo 'OPEN_WEBUI_ADMIN_PASSWORD=newpass123' >> .env
 docker compose down && docker compose up -d
 ```
 
+### Open WebUI stuck on the splash screen after an upgrade (stale browser cache)
+Signature: the page hangs on the Open WebUI splash logo and the browser tab favicon
+flickers between the logo and the loading spinner (~200 ms cycle). Container logs show
+the same three requests looping forever:
+
+```
+GET /_app/immutable/chunks/<hash>.js 404   ← stale chunk hash from the PREVIOUS build
+GET /_app/version.json 200
+GET /manifest.json 200
+```
+
+Cause: a browser tab (or cached SPA shell) still holds the pre-upgrade `index.html`,
+which references immutable chunk hashes that no longer exist after the image bump
+(e.g. the v0.11.4 → v0.14.3 upgrade on 2026-12-18). The failed module import makes
+SvelteKit reload the page; the stale shell is served again, and the loop never breaks.
+The backend and proxy are healthy — `/health` returns `{"status":true}` and the server
+serves the correct new shell with `cache-control: no-cache`.
+
+Fix (client-side): hard-reload the tab (`Cmd+Shift+R`); if that fails, DevTools →
+Network → "Disable cache" + reload; if a service worker was registered by an older
+install, DevTools → Application → Service Workers → Unregister, then reload. Verify
+the loop stops in the logs: `docker logs spark_webui --tail 20` should stop showing
+repeated 404 chunk requests.
+
 ### Ollama not using GPU
 - Verify NVIDIA toolkit is installed on Spark host: `nvidia-smi` should show your GB10.
 - **Check the runtime is registered with Docker** (separate from installing the toolkit!):
