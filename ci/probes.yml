@@ -55,6 +55,13 @@ probes:
     host: gateway
     kind: http
     url: http://localhost:9100/metrics
+  # Unauthenticated liveness endpoint (added in 0.2.0): 200 + status ok, and
+  # reports version/auth/writes_enabled for post-deploy verification.
+  - name: gateway-mcp-health
+    host: gateway
+    kind: http
+    url: http://localhost:9100/health
+    expect_body: '"status": "ok"'
   # Vault answers /v1/seal-status with 503 + "sealed":true while SEALED; any
   # other response means up and unsealed: 200 (with a token, body has
   # "sealed":false) or 403 permission denied (no token). Both pass; forbid the

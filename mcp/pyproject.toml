@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lab-mcp-server"
-version = "0.1.0"
+version = "0.2.0"
 description = "MCP server exposing Shannon gateway services (Vault, Portainer, authentik, UPSnap, Prometheus) over streamable-HTTP."
 readme = { text = "See mcp/README.md", content-type = "text/markdown" }
 requires-python = ">=3.12"
@@ -17,8 +17,19 @@ dependencies = [
     "ldap3>=2.9",
 ]
 
+[project.optional-dependencies]
+test = [
+    "pytest>=8",
+    "pytest-asyncio>=0.23",
+]
+
 [project.scripts]
 lab-mcp-server = "mcp_server:main"
 
 [tool.setuptools]
 py-modules = ["mcp_server"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
