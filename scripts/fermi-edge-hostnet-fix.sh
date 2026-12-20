@@ -18,6 +18,8 @@
 #   [3] waits one poll cycle and prints the agent log — expect `client: Connected`
 #
 # NEXT (on shannon, no sudo):  bash scripts/gitops-setup.sh fermi
+# THEN (on fermi, root — one-time reboot persistence, see that script):
+#   sudo /home/LabAdmin/robotics-lab-infrastructure/scripts/fermi-agent-boot-guard.sh --install
 # =============================================================================
 set -eu
 
@@ -75,6 +77,7 @@ echo
 if docker logs --tail 10 fermi-portainer-edge-agent 2>&1 | grep -q "client: Connected"; then
     echo "SUCCESS: agent connected to the gateway."
     echo "NEXT (on shannon):  bash scripts/gitops-setup.sh fermi"
+    echo "THEN (on fermi, root):  sudo /home/LabAdmin/robotics-lab-infrastructure/scripts/fermi-agent-boot-guard.sh --install"
 else
     echo "NOT CONNECTED YET: the agent may need one more poll cycle (~1 min)."
     echo "In ~60 s rerun:  sudo docker logs --tail 10 fermi-portainer-edge-agent"

@@ -162,6 +162,13 @@ Verify registration from Shannon:
 docker exec -it shannon_portainer portainer edge nodes ls  # if using CLI
 ```
 
+> **Asustor reboot persistence:** fermi's agent rides the host network and
+> resolves `portainer` via an `/etc/hosts` line that Asustor may drop at boot
+> (see `scripts/fermi-edge-hostnet-fix.sh`). Install the boot guard once as
+> root on fermi so reboots re-add the line and redeploy the agent if needed:
+> `sudo scripts/fermi-agent-boot-guard.sh --install` (verify anytime with
+> `--check`).
+
 ## Dev Host Connection
 
 Before running this setup script, configure SSH key-based access from your dev host (laptop):
