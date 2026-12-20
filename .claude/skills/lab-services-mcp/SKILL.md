@@ -30,19 +30,6 @@ VS Code / Copilot MCP settings JSON (`~/.copilot/mcp.json`) — headerless form 
 }
 ```
 
-⚠️ Stdio-only MCP clients (e.g. VS Code / Copilot `~/.copilot/mcp-config.json`, which can't attach an `Authorization` header) should use the **auto-refresh stdio proxy** instead of a direct `http` entry — a headerless direct connection just gets 401s. The proxy (`scripts/lab-mcp-proxy.py`, stdlib-only) bridges stdio↔streamable-HTTP, caches the OAuth2 token, and refreshes it silently (refresh_token for human device-grant tokens; client_credentials re-mint for machine tokens; device-approval URL on stderr as last resort). Register it as:
-
-```json
-"lab-gateway": {
-  "type": "stdio",
-  "command": "python3",
-  "args": ["<repo>/scripts/lab-mcp-proxy.py"],
-  "tools": ["*"]
-}
-```
-
-Client creds live in `~/.copilot/lab-mcp-oauth.env` (chmod 600; Vault `secret/lab-mcp-oauth`). Quick health check: `python3 scripts/lab-mcp-proxy.py --self-test`. Full lifecycle + gotchas: [docs/mcp-auth-model.md](../../docs/mcp-auth-model.md) (2026-12-18 proxy section).
-
 Python (fastmcp v4) using a logged-in session instead of a static token:
 
 ```python
