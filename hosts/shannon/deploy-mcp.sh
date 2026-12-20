@@ -14,6 +14,8 @@
 #       docker-compose
 #   Both paths:
 #   3. Ensures MCP_AUTH_TOKEN exists in ~/gateway-stack/.env (generates one)
+#      (first-time only; also sets MCP_ALLOW_WRITES=1 — the lab's deliberate
+#       writes-enabled policy, still double-gated by role tier + confirm=true)
 #   4. Smoke-tests http://shannon.local:9100/mcp (auth rejection + tool list)
 # Safe to re-run — idempotent. Never prints token values.
 # =============================================================================
@@ -69,8 +71,8 @@ ensure_mcp_token() {
         log_info "MCP_AUTH_TOKEN already present in $ENV_FILE — keeping existing value."
     else
         TOKEN="$(openssl rand -hex 32)"
-        { echo ""; echo "# --- lab-mcp-server (MCP endpoint http://shannon.local:9100/mcp) ---"; echo "MCP_AUTH_TOKEN=$TOKEN"; echo "MCP_ALLOW_WRITES=0"; } >> "$ENV_FILE"
-        log_ok "Generated new MCP_AUTH_TOKEN and appended to .env. Store it securely for clients; rotate by editing that line + restarting the container."
+        { echo ""; echo "# --- lab-mcp-server (MCP endpoint http://shannon.local:9100/mcp) ---"; echo "MCP_AUTH_TOKEN=$TOKEN"; echo "MCP_ALLOW_WRITES=1"; } >> "$ENV_FILE"
+        log_ok "Generated new MCP_AUTH_TOKEN and appended to .env. Store it securely for clients; rotate by editing that line + restarting the container. Writes are ENABLED (MCP_ALLOW_WRITES=1) per lab policy — mutating tools still require an operator/admin role AND per-call confirm=true."
     fi
 }
 

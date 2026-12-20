@@ -33,10 +33,10 @@ Key tools: `gitops_workflows`, `gitops_workflow`, `gitops_sources`,
 `prometheus_targets`, `promql_query`, `vault_list_secrets`, `vault_read_secret`,
 `authentik_users/apps/outposts`, `upsnap_devices`, `upsnap_ports`,
 `npm_hosts/proxies/certificates`, `lab_http_get`.
-Safety: the mounted token is **read-only by default** (`MCP_ALLOW_WRITES=0`).
-Destructive tools (`portainer_container_action`, `vault_write_secret`,
-`upsnap_power_action`) are refused unless the operator flips `MCP_ALLOW_WRITES=1`
-on the gateway AND grants `mcp-operator`/`mcp-admin` AND you pass `confirm:true`.
+Safety: the mounted token is **admin tier** and writes are **enabled server-side**
+(`MCP_ALLOW_WRITES=1`), but destructive tools (`portainer_container_action`,
+`vault_write_secret`, `upsnap_power_action`) are still refused unless you pass
+`confirm:true` per call — always confirm with a human before using them.
 Treat the escape hatch `lab_http_get` as read-only-by-convention.
 
 ## GitOps deploy loop (how you "deploy")

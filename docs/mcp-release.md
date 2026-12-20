@@ -1,0 +1,46 @@
+# lab-mcp-server — release & deployment
+
+How the lab MCP server (`mcp/`, container `lab_mcp` on shannon) goes from source change to running production. Keep this file current whenever the pipeline changes.
+
+## Versioning
+
+- The single source of truth for the version is `version = "x.y.z"` in [mcp/pyproject.toml](../mcp/pyproject.toml).
+- The server embeds it into `serverInfo.version` (MCP `initialize` response), `GET /health` (`"version"`), and `GET /metrics` (`lab_mcp_info{version="..."}`). Resolution order: `LAB_MCP_VERSION` env override (tests) → installed package metadata → `0.0.0.dev` fallback.
+- **Bump the version on every user-visible change.** Semver: patch for fixes, minor for new tools/behavior, major for breaking changes (tool renames/removals, auth model changes).
+
+## Release flow (CI-managed)
+
+1. **Change + tests** — edit `mcp/`, bump the version in `mcp/pyproject.toml`, run `pytest` locally (`pip install -e "mcp[test]"` from repo root, or `pytest` from `mcp/`).
+2. **PR** — the `mcp-tests` job in [ci-pr-validate.yml](../.github/workflows/ci-pr-validate.yml) runs the full suite on every PR. Merge after checks pass.
+3. **Image build (on merge to `main`)** — the deploy DAG's build job
+   ([scripts/ci-build-images.sh](../scripts/ci-build-images.sh), shannon runner) sees the changed
+   `mcp/` context hash, rebuilds, and pushes **two tags** to the lab registry:
+   - `192.168.0.15:5000/lab/lab-mcp-server:v1` — the moving tag the GitOps compose references.
+   - `192.168.0.15:5000/lab/lab-mcp-server:<version>` — the **immutable** release tag (pushed only when missing; versions are never re-pushed).
+   The registry `v1` tag now records *which source built it*, and every released version is permanently recoverable.
+4. **Deploy (CI DAG)** — `deploy-gateway` in [ci-deploy.yml](../.github/workflows/ci-deploy.yml) force-recreates
+   `lab_mcp` from the registry image (Portainer GitOps checkout), shannon deploys last.
+   Post-deploy probes (including `gateway-mcp-health` → `http://localhost:9100/health`) gate the run;
+   a failure rolls back to `deployments/last-good.sha`.
+5. **Verify** — `curl http://shannon.local:9100/health` shows the new version; `/metrics` shows `lab_mcp_info{version="x.y.z"}`; `whoami` over MCP works.
+
+## Pinned-version rollback
+
+Because every build is also pushed as `<version>`, rollback is a compose edit:
+
+```yaml
+# hosts/shannon/docker-compose.yml → lab_mcp.image
+image: 192.168.0.15:5000/lab/lab-mcp-server:0.2.0   # instead of :v1
+```
+
+Commit + push; GitOps recreates the container on that exact immutable tag. Return to `:v1` to rejoin the moving release channel. (If you pin, also keep `deploy-mcp.sh` out of the loop — it always builds/pushes `:v1` and force-recreates from the compose ref.)
+
+## Manual/host deploy path (still supported)
+
+[hosts/shannon/deploy-mcp.sh](../hosts/shannon/deploy-mcp.sh) is the break-glass path: syncs `mcp/` to the build context on shannon, builds, pushes `:v1`, and force-recreates just `lab_mcp` (plus smoke tests). Use it when CI is down or for rapid iteration; finish with a normal CI release so the immutable tag catches up (the semver tag is backfilled automatically on the next build where it's missing).
+
+## Environment facts
+
+- **Writes are enabled in production** (`MCP_ALLOW_WRITES=1` in `~/gateway-stack/.env` → `/var/lab/gitops/shannon.env`). Mutating tools still require role tier (operator/admin) **and** per-call `confirm=true`. See [mcp-auth-model.md](mcp-auth-model.md).
+- Runtime config knobs: see the env table in [mcp/README.md](../mcp/README.md).
+- Tests never touch lab services — all backends are mocked. Live verification is via `/health` + the post-deploy probes ([ci/probes.yml](../ci/probes.yml)).
