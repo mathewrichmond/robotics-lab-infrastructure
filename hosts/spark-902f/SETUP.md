@@ -311,6 +311,8 @@ docker ps --format 'table {{.Names}}\t{{.Status}}'
 >
 > **If the unit is stuck `failed` after a NAS outage:** `sudo systemctl reset-failed spark-stack.service && sudo systemctl start spark-stack.service` — it re-runs mounts, the image guard, and force-recreate.
 
+> **Deploy peg — what the repo checkout tracks:** the clone on Spark tracks the **`deploy/spark`** branch (its deploy peg), not `main`. `main` is the merge stream; `deploy/spark` only moves when a promote runs (`scripts/ci-promote.sh spark <sha>` or the Promote workflow — see [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md)). Merging to `main` therefore never changes what a Spark reboot runs. `./scripts/manage.sh converge` from the workstation resets the clone to `origin/deploy/spark` and only re-runs compose when the compose file actually changed.
+
 ## Dev Host Connection
 
 Before running this setup script, configure SSH key-based access from your dev host (laptop):
