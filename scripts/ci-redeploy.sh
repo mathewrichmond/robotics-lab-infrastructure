@@ -226,6 +226,87 @@ wait_stack_settled() { # <node> <stack-id>
     STACK_ERROR="timed out after ${timeout}s"
     return 1
 }
+
+# Portainer recreates stack containers ASYNCHRONOUSLY after the redeploy API
+# returns, so "all expected containers running" can be satisfied by the OLD
+# generation while teardown/recreate is still in flight — the probe suite that
+# follows then hits a connection-refused window. Run 50740024058 false-failed
+# gateway-mcp-health this way: settle passed on old containers, Portainer then
+# recreated the whole stack mid-probe. Require the settle success to persist
+# for STABLE seconds AND every expected container to have been created AFTER
+# the redeploy trigger (CreatedAt strictly newer = the NEW generation is up,
+# not the old one still running).
+wait_stack_stable() { # <node> <stack-id> — wraps wait_stack_settled
+    local node="$1" stack="$2" stable_for="${STACK_STABLE_SECONDS:-45}"
+    local snap_start; snap_start=$(created_at_snapshot "$node")
+    local since=0
+    while (( stable_for > 0 )); do
+        wait_stack_settled "$node" "$stack" || {
+            STACK_ERROR="not settled: $CONTAINERS_DETAIL"
+            return 1
+        }
+        if ! generations_advanced "$snap_start" "$node"; then
+            # still the old generation (or snapshot unavailable — degrade to
+            # a plain running check rather than hanging)
+            since=$((since + 5)); sleep 5
+            (( since >= stable_for )) || continue
+            CONTAINERS_DETAIL="$CONTAINERS_DETAIL (generation check degraded — no snapshot)"
+            return 0
+        fi
+        stable_for=$((stable_for - 5)); sleep 5
+    done
+    return 0
+}
+
+# Per-container CreatedAt (epoch seconds) for the endpoint, one "name ts"
+# pair per line. Empty output when the API is unreachable (gateway mid-bounce).
+created_at_snapshot() { # <node>
+    api GET "/api/endpoints/$(node_endpoint_id "$1")/docker/containers/json" 2>/dev/null \
+        | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for c in data:
+    ts = c.get("Created") or 0
+    for nm in c.get("Names") or []:
+        print(nm.lstrip("/"), ts)
+' 2>/dev/null || true
+}
+
+# True when every expected container listed in the snapshot has a NEWER
+# CreatedAt than at snapshot time (new generation fully up). False while any
+# is missing or still old; true (degraded) when the start snapshot is empty.
+generations_advanced() { # <start-snapshot> <node>
+    local start="$1" node="$2"
+    [[ -n "$start" ]] || return 0
+    local names; names=$(expected_containers "$node")
+    [[ -n "$names" ]] || return 0
+    api GET "/api/endpoints/$(node_endpoint_id "$node")/docker/containers/json" 2>/dev/null \
+        | START="$start" EXPECTED_NAMES="$names" python3 -c '
+import json, os, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+start = {}
+for line in os.environ["START"].splitlines():
+    p = line.split()
+    if len(p) == 2:
+        start[p[0]] = int(p[1])
+now = {}
+for c in data:
+    for nm in c.get("Names") or []:
+        now[nm.lstrip("/")] = c.get("Created") or 0
+for n in os.environ.get("EXPECTED_NAMES", "").split():
+    if n not in now:
+        sys.exit(1)
+    if now[n] <= start.get(n, 0):
+        sys.exit(1)   # still the old generation
+sys.exit(0)
+' 2>/dev/null
+}
 STACK_ERROR=""
 CONTAINERS_DETAIL=""
 
@@ -326,7 +407,7 @@ redeploy_node() { # <node>
         log "ERROR: $node: stack reports an error: $err"
         return 1
     fi
-    if wait_stack_settled "$node" "$stack"; then
+    if wait_stack_stable "$node" "$stack"; then
         log "$node: OK — $CONTAINERS_DETAIL"
     else
         log "ERROR: $node: containers not healthy after $(node_settle_timeout "$node")s: $CONTAINERS_DETAIL"
