@@ -37,6 +37,9 @@ when a change is explicitly promoted to that node.
 ```
 GitHub Action "Promote" (workflow_dispatch) ─ or ─ scripts/ci-promote.sh <node> <sha>
 
+announce (ci-announce.sh open <node> — deploy-outage issue, best-effort)
+   │
+   v
 validate (bash -n, compose config on the promoted tree; target sha must resolve)
    │
    v
@@ -50,10 +53,11 @@ promote (scripts/ci-promote.sh):
    - scripts/ci-redeploy.sh <node>          (forced Portainer redeploy)
    - scripts/ci-postdeploy-tests.sh --node <node>
    │
-   success ──> done (peg moved, green probes)
+   success ──> close the outage issue (ci-announce.sh close <node>), done
    failure ──> REVERT: force-push the previous peg back onto deploy/<node>,
                rewrite deployments/pegs.env to match (commit + push to main),
-               redeploy, file a ci-deployment-labeled GitHub issue
+               redeploy, close the outage issue once the node is back,
+               file a ci-deployment-labeled GitHub issue
 ```
 
 Node ↔ stack ↔ endpoint mapping (resolve fresh via the Portainer API if this
@@ -68,7 +72,33 @@ drifts — endpoint IDs are stable per deployment):
 
 Shannon is promoted **last** when rolling a change fleet-wide: the gateway
 bounce reseals Vault and briefly interrupts probed services; `ci-redeploy.sh`
-waits for unseal (300 s budget).
+waits for unseal (600 s budget) and **fails the leg loudly** if Vault does not
+come back (a sealed gateway silently degrades every downstream service, so the
+promote stops instead of probing a zombie).
+
+## Outage announcement (deploy-time visibility)
+
+Every forced redeploy bounces the node's stack (~30–60 s on shannon; shorter on
+Linux nodes) — an outage nobody announced looks identical to a real failure.
+To keep deploy-time downtime observable, the promote pipeline files a
+**`deploy-outage`-labeled GitHub issue per outage episode** (stdlib-only raw
+REST in `scripts/ci-announce.sh`; no `gh` on the self-hosted runner):
+
+- `ci-announce.sh open <node> "<reason>"` — runs **before** the redeploy in the
+  promote job. Title = `DEPLOY OUTAGE: <node>`; if an open issue with that exact
+  title exists it comments on it instead of filing a duplicate (one issue per
+  episode, never one per retry).
+- `ci-announce.sh close <node>` — comments a recovery line + closes the issue.
+  Runs only when the node is actually back up: on promote success, in the
+  revert job after its restore-redeploy, and after a successful
+  `ci-rollback.sh`. A failed promote that was NOT reverted leaves the issue
+  open on purpose — that's a node with an unresolved outage.
+- Best-effort by design: all announce steps are `continue-on-error` and the
+  script exits 0 when GitHub is unreachable or `GH_TOKEN`/`gh` is unavailable —
+  an announcement hiccup never fails a deploy leg.
+
+Closed issues are the uptime/deploy log: `is:issue label:deploy-outage` shows
+when each node went down for deploys and when it came back.
 
 ## Operator runbook
 
@@ -86,8 +116,10 @@ waits for unseal (300 s budget).
 
 Alerting: promote failures and rollbacks file a `ci-deployment`-labeled GitHub
 issue (created with a label fallback, so a label-less repo can't fail the
-alert leg); follow-up failures escalate as issue comments. No Alertmanager
-routing yet — the issue is the load-bearing notification path.
+alert leg); follow-up failures escalate as issue comments. Deploy-time outages
+are tracked by the separate `deploy-outage` issue lifecycle (see "Outage
+announcement" above). No Alertmanager routing yet — the issues are the
+load-bearing notification path.
 
 ## Rollback contract (`scripts/ci-rollback.sh`)
 
@@ -122,12 +154,12 @@ node's current sha is a no-op by design.
   (manual)"*: `workflow_dispatch` only, validate + build jobs, no deploy
   jobs. It's the escape hatch for cache-warming and dry validation; promote
   is the only deploy path.
-- **`deployments/last-good.sha`** — deleted. `pegs.env` replaced it: it is
-  per-node (the DAG recorded one fleet-wide sha) and is the rollback locator.
 - **Portainer 60 s poll** — stays paused (see above). An earlier design
   repointed stacks to a second unpolled source; that needs duplicate repo
   credentials in Portainer and breaks forced redeploys on a private repo — do
   not reintroduce it.
+- **`deployments/last-good.sha`** — deleted. `pegs.env` replaced it: it is
+  per-node (the DAG recorded one fleet-wide sha) and is the rollback locator.
 
 ## History
 
@@ -141,3 +173,8 @@ node's current sha is a no-op by design.
   promote workflow + `ci-promote.sh` + peg-semantics `ci-rollback.sh` built,
   `ci-deploy.yml` demoted to manual validate, Ansible boot path repointed to
   the peg branches, GitOps poll paused.
+- 2026-12: **deploy-outage announcement.** Promotes/rollbacks file and close a
+  `deploy-outage`-labeled issue per outage episode (`scripts/ci-announce.sh`);
+  shannon's post-redeploy Vault wait raised 300 s → 600 s and made fail-loud
+  (sealed gateway stops the promote instead of probing a zombie); the
+  postdeploy suite gained an explicit vault-unsealed gate.
