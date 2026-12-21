@@ -37,7 +37,7 @@ when a change is explicitly promoted to that node.
 ```
 GitHub Action "Promote" (workflow_dispatch) ─ or ─ scripts/ci-promote.sh <node> <sha>
 
-validate (checkout <sha>: bash -n, compose config, probes sanity)
+validate (bash -n, compose config on the promoted tree; target sha must resolve)
    │
    v
 build   (hash-gated ci-build-images.sh; near-free when nothing changed)
