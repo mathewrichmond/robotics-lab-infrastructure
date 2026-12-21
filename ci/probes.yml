@@ -68,7 +68,10 @@ probes:
     host: gateway
     kind: http
     url: http://localhost:9100/health
-    expect_body: '"status": "ok"'
+    # compact JSON: the server emits "status":"ok" with no space after the
+    # colon (FastAPI/starlette default) — a spaced expectation false-failed
+    # every shannon promote on 2026-12-21 despite a healthy server
+    expect_body: '"status":"ok"'
     retries: 10
     interval_s: 10
   # Vault answers /v1/seal-status with 503 + "sealed":true while SEALED; any
