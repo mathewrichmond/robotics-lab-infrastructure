@@ -74,6 +74,22 @@ ensure_mcp_token() {
         { echo ""; echo "# --- lab-mcp-server (MCP endpoint http://shannon.local:9100/mcp) ---"; echo "MCP_AUTH_TOKEN=$TOKEN"; echo "MCP_ALLOW_WRITES=1"; } >> "$ENV_FILE"
         log_ok "Generated new MCP_AUTH_TOKEN and appended to .env. Store it securely for clients; rotate by editing that line + restarting the container. Writes are ENABLED (MCP_ALLOW_WRITES=1) per lab policy — mutating tools still require an operator/admin role AND per-call confirm=true."
     fi
+    # Enforce the writes-enabled policy on EVERY run, not just first-time: a
+    # .env left with MCP_ALLOW_WRITES=0 (or missing the key) would silently
+    # disable mutating tools after the next Portainer redeploy (observed
+    # 2026-12-21: live server reported writes_enabled:false until hand-fixed).
+    if grep -q '^MCP_ALLOW_WRITES=' "$ENV_FILE"; then
+        if grep -q '^MCP_ALLOW_WRITES=1' "$ENV_FILE"; then
+            log_info "MCP_ALLOW_WRITES=1 — writes enabled per lab policy."
+        else
+            # rewrite any other value (e.g. =0) to the lab-policy value
+            sed -i.bak 's/^MCP_ALLOW_WRITES=.*/MCP_ALLOW_WRITES=1/' "$ENV_FILE" && rm -f "$ENV_FILE.bak"
+            log_warn "MCP_ALLOW_WRITES was not 1 — set to MCP_ALLOW_WRITES=1 per lab policy. Mutating tools take effect after the next lab_mcp recreate."
+        fi
+    else
+        echo "MCP_ALLOW_WRITES=1" >> "$ENV_FILE"
+        log_warn "MCP_ALLOW_WRITES was missing from .env — appended MCP_ALLOW_WRITES=1 per lab policy. Takes effect after the next lab_mcp recreate."
+    fi
 }
 
 sync_mcp_sources() {

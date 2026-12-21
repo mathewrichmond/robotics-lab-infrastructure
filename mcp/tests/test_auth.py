@@ -140,6 +140,38 @@ class TestHealthAndMetrics:
         assert body["status"] == "ok"
         assert body["version"] == "9.9.9-test"
 
+    def test_health_wire_format_matches_ci_probe_expectation(self, auth_provider):
+        """Regression guard for the gateway-mcp-health probe coupling.
+
+        ci/probes.yml asserts the literal substring '"status":"ok"' against the
+        RAW body bytes (bash glob match in scripts/ci-postdeploy-tests.sh — no
+        whitespace normalization). A pretty-printed body with a space after the
+        colon false-failed every shannon promote on 2026-12-21 despite a healthy
+        server. Any change to how /health serializes must keep this passing.
+        """
+        import pathlib
+
+        import yaml
+
+        r = client_for(auth_provider).get("/health")
+        raw = r.text  # exact wire bytes the probe greps
+        assert '"status":"ok"' in raw, (
+            f"/health raw body no longer matches ci/probes.yml expect_body: {raw[:120]!r}"
+        )
+        # cross-check against the actual probe config, so a probes.yml edit
+        # with incompatible whitespace is caught here too
+        probes_path = (
+            pathlib.Path(__file__).resolve().parents[2] / "ci" / "probes.yml"
+        )
+        probes = yaml.safe_load(probes_path.read_text())["probes"]
+        expect = next(
+            p["expect_body"] for p in probes if p.get("name") == "gateway-mcp-health"
+        )
+        assert expect != "-", "gateway-mcp-health probe lost its expect_body"
+        assert expect in raw, (
+            f"gateway-mcp-health expect_body {expect!r} does not match /health raw body {raw[:120]!r}"
+        )
+
     def test_metrics_has_up_and_info(self, auth_provider):
         r = client_for(auth_provider).get("/metrics")
         assert r.status_code == 200
