@@ -230,71 +230,57 @@ wait_stack_settled() { # <node> <stack-id>
 # Portainer recreates stack containers ASYNCHRONOUSLY after the redeploy API
 # returns, so "all expected containers running" can be satisfied by the OLD
 # generation while teardown/recreate is still in flight — the probe suite that
-# follows then hits a connection-refused window. Run 50740024058 false-failed
-# gateway-mcp-health this way: settle passed on old containers, Portainer then
-# recreated the whole stack mid-probe. Require the settle success to persist
-# for STABLE seconds AND every expected container to have been created AFTER
-# the redeploy trigger (CreatedAt strictly newer = the NEW generation is up,
-# not the old one still running).
-wait_stack_stable() { # <node> <stack-id> — wraps wait_stack_settled
-    local node="$1" stack="$2" stable_for="${STACK_STABLE_SECONDS:-45}"
-    local snap_start; snap_start=$(created_at_snapshot "$node")
+# follows then hits a connection-refused window. Require the settle success to
+# persist for STABLE seconds AND every expected container to have been created
+# AFTER the redeploy trigger time (CreatedAt strictly newer = the NEW
+# generation is up, not the old one still running).
+#
+# The reference is the wall clock captured right BEFORE the redeploy trigger
+# (pass it as $3), NOT a container-listing snapshot: on shannon the gateway
+# bounces through the trigger, so a snapshot taken immediately afterwards comes
+# back empty (Portainer API mid-restart) and the check silently degraded —
+# run 50746021413 logged "generation check degraded — no snapshot" and
+# false-failed gateway-mcp-health mid-recreation. A non-local node may omit
+# $3, in which case the check degrades to the plain persisting-running check.
+wait_stack_stable() { # <node> <stack-id> [trigger-epoch] — wraps wait_stack_settled
+    local node="$1" stack="$2" stable_for="${STACK_STABLE_SECONDS:-45}" trigger="${3:-}"
     local since=0
     while (( stable_for > 0 )); do
         wait_stack_settled "$node" "$stack" || {
             STACK_ERROR="not settled: $CONTAINERS_DETAIL"
             return 1
         }
-        if ! generations_advanced "$snap_start" "$node"; then
-            # still the old generation (or snapshot unavailable — degrade to
-            # a plain running check rather than hanging)
-            since=$((since + 5)); sleep 5
-            (( since >= stable_for )) || continue
-            CONTAINERS_DETAIL="$CONTAINERS_DETAIL (generation check degraded — no snapshot)"
-            return 0
+        if [[ -n "$trigger" ]]; then
+            if ! generations_advanced "$trigger" "$node"; then
+                # still the old generation — keep waiting
+                since=$((since + 5)); sleep 5
+                (( since >= stable_for )) || continue
+                CONTAINERS_DETAIL="$CONTAINERS_DETAIL (generation check degraded — API never answered)"
+                return 0
+            fi
         fi
         stable_for=$((stable_for - 5)); sleep 5
     done
     return 0
 }
 
-# Per-container CreatedAt (epoch seconds) for the endpoint, one "name ts"
-# pair per line. Empty output when the API is unreachable (gateway mid-bounce).
-created_at_snapshot() { # <node>
-    api GET "/api/endpoints/$(node_endpoint_id "$1")/docker/containers/json" 2>/dev/null \
-        | python3 -c '
-import json, sys
-try:
-    data = json.load(sys.stdin)
-except Exception:
-    sys.exit(0)
-for c in data:
-    ts = c.get("Created") or 0
-    for nm in c.get("Names") or []:
-        print(nm.lstrip("/"), ts)
-' 2>/dev/null || true
-}
-
-# True when every expected container listed in the snapshot has a NEWER
-# CreatedAt than at snapshot time (new generation fully up). False while any
-# is missing or still old; true (degraded) when the start snapshot is empty.
-generations_advanced() { # <start-snapshot> <node>
-    local start="$1" node="$2"
-    [[ -n "$start" ]] || return 0
+# True when every expected container on the endpoint has a CreatedAt strictly
+# NEWER than the trigger epoch. Exit 1 while any is missing or still old;
+# exit 1 when the API is unreachable (caller keeps waiting — do NOT treat an
+# unreachable API as success, that is how run 50746021413 degraded).
+generations_advanced() { # <trigger-epoch> <node>
+    local trigger="$1" node="$2"
     local names; names=$(expected_containers "$node")
     [[ -n "$names" ]] || return 0
-    api GET "/api/endpoints/$(node_endpoint_id "$node")/docker/containers/json" 2>/dev/null \
-        | START="$start" EXPECTED_NAMES="$names" python3 -c '
+    local listing
+    listing=$(api GET "/api/endpoints/$(node_endpoint_id "$node")/docker/containers/json" 2>/dev/null) || return 1
+    printf '%s' "$listing" | TRIGGER="$trigger" EXPECTED_NAMES="$names" python3 -c '
 import json, os, sys
 try:
     data = json.load(sys.stdin)
 except Exception:
     sys.exit(1)
-start = {}
-for line in os.environ["START"].splitlines():
-    p = line.split()
-    if len(p) == 2:
-        start[p[0]] = int(p[1])
+trigger = int(os.environ["TRIGGER"])
 now = {}
 for c in data:
     for nm in c.get("Names") or []:
@@ -302,7 +288,7 @@ for c in data:
 for n in os.environ.get("EXPECTED_NAMES", "").split():
     if n not in now:
         sys.exit(1)
-    if now[n] <= start.get(n, 0):
+    if now[n] <= trigger:
         sys.exit(1)   # still the old generation
 sys.exit(0)
 ' 2>/dev/null
@@ -388,9 +374,12 @@ unseal_vault() {
 
 # --- redeploy one node ---------------------------------------------------------
 redeploy_node() { # <node>
-    local node="$1" ep stack
+    local node="$1" ep stack trigger
     ep=$(node_endpoint_id "$node") || die "unknown node $node"
     stack=$(node_stack_id "$node") || die "unknown node $node"
+    # capture the reference time BEFORE the trigger: every container the new
+    # generation creates will have CreatedAt > trigger (see wait_stack_stable)
+    trigger=$(date +%s)
     log "redeploying $node (stack $stack, endpoint $ep)"
     api PUT "/api/stacks/$stack/git/redeploy?endpointId=$ep" >/dev/null \
         || die "redeploy trigger failed for $node"
@@ -407,7 +396,20 @@ redeploy_node() { # <node>
         log "ERROR: $node: stack reports an error: $err"
         return 1
     fi
-    if wait_stack_stable "$node" "$stack"; then
+    # Shorth-circuit the stability window when every container is already from
+    # the new generation: the gateway bounce already burned minutes, and the
+    # 45s persist window only guards against slow async recreation — which the
+    # generation check has now ruled out. (Run 50746021413 wasted the full
+    # window here before probes started.)
+    if [[ -n "$trigger" ]] && generations_advanced "$trigger" "$node"; then
+        wait_stack_settled "$node" "$stack" || {
+            STACK_ERROR="not settled: $CONTAINERS_DETAIL"
+            return 1
+        }
+        log "$node: OK — $CONTAINERS_DETAIL (new generation confirmed immediately)"
+        return 0
+    fi
+    if wait_stack_stable "$node" "$stack" "$trigger"; then
         log "$node: OK — $CONTAINERS_DETAIL"
     else
         log "ERROR: $node: containers not healthy after $(node_settle_timeout "$node")s: $CONTAINERS_DETAIL"
