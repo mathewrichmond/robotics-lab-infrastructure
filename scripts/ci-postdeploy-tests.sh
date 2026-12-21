@@ -197,6 +197,34 @@ if [[ "${1:-}" == "--node" ]]; then
 fi
 export QUICK NODE_FILTER NODE_PROBE_HOSTS
 
+# --- shannon gate: Vault must be unsealed before gateway probes run ----------
+# A forced shannon redeploy leaves Vault SEALED until auto_unseal.py posts
+# shares (ci-redeploy.sh now fails loud on that too, but this script also runs
+# standalone). Probing lab_mcp / prometheus rules etc. against a sealed Vault
+# produces confusing secondary failures; gate on the root cause first and
+# report it as ONE clear failure. Runs for gateway-scoped probe sets: no
+# --node filter (all probes), --quick, or --node shannon.
+wait_vault_unsealed() { # [retries] [interval_s]
+    local n="${VAULT_GATE_RETRIES:-36}" iv="${VAULT_GATE_INTERVAL:-5}" i sealed
+    for i in $(seq 1 "$n"); do
+        sealed=$(curl -s -m 5 http://localhost:8200/v1/seal-status 2>/dev/null \
+            | python3 -c 'import sys,json;print(json.load(sys.stdin).get("sealed"))' 2>/dev/null || echo "?")
+        if [[ "$sealed" == "False" ]]; then
+            log "vault is unsealed — running probes"
+            return 0
+        fi
+        sleep "$iv"
+    done
+    return 1
+}
+if [[ -z "$NODE_FILTER" || "$NODE_FILTER" == "shannon" || "$QUICK" == "1" ]]; then
+    if ! wait_vault_unsealed; then
+        fail "vault still sealed after $(( ${VAULT_GATE_RETRIES:-36} * ${VAULT_GATE_INTERVAL:-5} ))s — shannon gateway services (lab_mcp, vault-backed tools) are degraded; unseal Vault (~/gateway-stack/auto_unseal.py) before trusting probe results"
+        log "done: passed=$PASSED failed=$FAILED (vault gate)"
+        exit "$FAILED"
+    fi
+fi
+
 # Parse probes.yml — PyYAML when available, else the minimal indent parser
 # below (probes are flat lists of scalar key: value pairs).
 parse_probes() {

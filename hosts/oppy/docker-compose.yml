@@ -362,6 +362,61 @@ services:
       - lab_network
 
   # ===========================================================================
+  # OPENHANDS — root-admin dev agent (MIGRATED from shannon 2026-12-21)
+  # ---------------------------------------------------------------------------
+  # The lab's single remote development interface (openhands.robotics-lab.org).
+  # Moved off the gateway so a shannon redeploy no longer bounces the agent:
+  # the SSO outpost (core_openhands_outpost, shannon :9301) keeps fronting
+  # openhands.robotics-lab.org and is re-pointed at this instance via the
+  # "OpenHands Proxy" provider internal_host = 192.168.0.17:3001. Migration
+  # runbook (state rsync, provider PATCH, env seed): docs/remote-ops-runbook.md.
+  #
+  # Differences from the shannon definition:
+  #   * LLM_API_BASE points at the SHANNON router by IP (there is no local
+  #     litellm in this stack — the oppy "router" profile is retired).
+  #   * LLM_API_KEY (derived alias of LITELLM_MASTER_KEY) comes from
+  #     /var/lab/gitops/oppy.env (D3) — never interpolated here. That env file
+  #     must exist BOTH on oppy and in the portainer container on shannon
+  #     (gateway mirror /Users/labadmin/gateway-stack/gitops/oppy.env).
+  #   * The old dormant oppy_openhands container (project oppy-web, manual
+  #     stack) is replaced by this one; the oppy-web copy must be removed
+  #     before the first oppy-stack promote or container_name collides.
+  # ===========================================================================
+  openhands:
+    image: 192.168.0.15:5000/lab/openhands:0.59.0   # pinned; mirrored from ghcr.io/all-hands-ai/openhands (D11)
+    container_name: oppy_openhands
+    restart: unless-stopped
+    ports:
+      - "3001:3000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # server reaches the sandbox's published ports via this
+    volumes:
+      - /home/labadmin/gateway-stack/services/openhands/state:/.openhands                # FILE_STORE: settings.json LLM pre-seed + conversations + JWT
+      - /home/labadmin/gateway-stack/services/openhands/home:/home/user/.openhands        # agent workspace (persistent)
+      - /home/labadmin/gateway-stack/services/openhands/mcpconfig:/root/.openhands        # config.toml [mcp] section (lab-mcp registration)
+      - /var/run/docker.sock:/var/run/docker.sock                                          # Docker runtime: per-conversation sandbox containers
+      - /home/labadmin/.ssh:/config/ssh:ro                                                 # server-side key copy (sandboxes get theirs via SANDBOX_VOLUMES)
+    environment:
+      TZ: America/Los_Angeles
+      LLM_MODEL: ${OPENHANDS_LLM_MODEL:-openai/qwen4}
+      LLM_API_BASE: http://192.168.0.15:4000/v1   # shannon's production litellm router (oppy's local "router" profile is retired)
+      # D3: LLM_API_KEY comes from the shared env file — NOT interpolated here.
+      LLM_NATIVE_TOOL_CALLING: "true"
+      # Sandbox mounts (injected into every spawned sandbox container):
+      #   .ssh, lab-repo (rw git pull/push), agent-tools (mcp.py + lab_mcp
+      #   token), .git-credentials at both HOMEs, /root/.ssh (sandbox shell
+      #   runs as root), microagents (always-active lab-ops microagent).
+      SANDBOX_VOLUMES: "${OPENHANDS_SANDBOX_VOLUMES:-/home/labadmin/.ssh:/home/user/.ssh:ro,/home/labadmin/src/robotics-lab-infrastructure:/home/user/lab-repo,/home/labadmin/gateway-stack/services/openhands/agent-tools:/home/user/agent-tools:ro,/home/labadmin/gateway-stack/services/openhands/git-credentials:/home/user/.git-credentials:ro,/home/labadmin/gateway-stack/services/openhands/git-credentials:/root/.git-credentials:ro,/home/labadmin/.ssh:/root/.ssh:ro,/home/labadmin/gateway-stack/services/openhands/mcpconfig/microagents:/workspace/.openhands/microagents:ro}"
+    env_file:
+      - /var/lab/gitops/oppy.env
+    deploy:
+      resources:
+        limits:
+          memory: 2G   # cap the server; sandbox containers run unbounded on the daemon — watch docker stats
+    networks:
+      - lab_network
+
+  # ===========================================================================
   # NETDATA — per-host telemetry exporter (parity with spark/fermi)
   # ---------------------------------------------------------------------------
   # Prometheus on shannon scrapes oppy's :19999 exporter. Image HEALTHCHECK
