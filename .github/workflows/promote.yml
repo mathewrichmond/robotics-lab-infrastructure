@@ -151,13 +151,41 @@ jobs:
 
       - name: Re-pin deploy branch to previous peg + redeploy
         run: |
-          # The previous peg is whatever the pegs.env commit BEFORE this run's
-          # promote commit says (the promote job committed it if it got that far).
-          git pull -q --ff-only origin main
-          PREV=""
-          if [ -f deployments/pegs.env ]; then
-            PREV="$(grep -E "^${NODE}=" deployments/pegs.env | cut -d= -f2 | tr -d '[:space:]' || true)"
+          # The previous peg is the value in pegs.env BEFORE the promote commit —
+          # NOT the current pegs.env. ci-promote.sh pushes the NEW peg to main
+          # before deploying, so after a probe failure main already reads the
+          # failing sha (grepping pegs.env post-pull re-pins the bad peg — saw
+          # this on the first real revert). Walk pegs.env history backwards,
+          # like ci-rollback.sh, and take the newest value that is neither the
+          # sha this run promoted nor the current recorded peg.
+          git fetch -q origin
+          # inputs.sha may be "refs/heads/main" or a short sha. A bare sha is
+          # never a branch on origin, so resolve against local HEAD (the
+          # dispatch sha, checked out by the revert job) first. If the input
+          # names a branch that has since MOVED, main is stale — resolve
+          # against origin/<branch> so we exclude what the branch pointed at
+          # when the run started, not its current tip.
+          PROMOTED="$(git rev-parse --verify --quiet "${{ inputs.sha }}^{commit}" || true)"
+          if [ -z "$PROMOTED" ]; then
+            BR="${{ inputs.sha }}"
+            if git rev-parse --verify --quiet "origin/${BR}" >/dev/null; then
+              # the branch moved after dispatch; exclude both old and new tips
+              PROMOTED="$(git rev-parse --verify --quiet "${BR}^{commit}" || true)"
+            fi
           fi
+          CURRENT=""
+          if [ -f deployments/pegs.env ]; then
+            CURRENT="$(grep -E "^${NODE}=" deployments/pegs.env | cut -d= -f2 | tr -d '[:space:]' || true)"
+          fi
+          if [ -z "$PROMOTED" ]; then PROMOTED="$CURRENT"; fi
+          PREV=""
+          while read -r c; do
+            val="$(git show "$c:deployments/pegs.env" 2>/dev/null \
+                   | grep -E "^${NODE}=" | cut -d= -f2 | tr -d '[:space:]' || true)"
+            if [ -n "$val" ] && [ "$val" != "$PROMOTED" ] && [ "$val" != "$CURRENT" ]; then
+              PREV="$val"; break
+            fi
+          done < <(git log --format=%H -n 30 origin/main -- deployments/pegs.env)
           if [ -z "$PREV" ]; then
             echo "::error::no previous peg recorded for $NODE — manual intervention needed"
             exit 1
