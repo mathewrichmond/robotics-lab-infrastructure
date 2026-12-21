@@ -274,7 +274,7 @@ PY
    on the host before the first GitOps deploy (GitOps cannot build): sudo docker
    compose -f <clone>/hosts/fermi/docker-compose.yml build."
         ;;
-        shannon) SHANNON_NOTES="   NOTE (shannon): this workflow targets the LOCAL endpoint (Id 3, Colima
+        shannon) SHANNON_NOTES="   NOTE (shannon): this workflow targets the LOCAL endpoint (Colima
    docker socket) — there is NO edge agent step. The checklist above applies
    from step 4 onward, with shannon specifics:
      * env files live ONLY in the gateway copy (the portainer container mounts

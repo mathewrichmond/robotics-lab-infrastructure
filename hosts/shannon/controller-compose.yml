@@ -69,29 +69,15 @@ services:
     networks:
       - lab_network
 
-  portainer_edge_agent:
-    image: 192.168.0.15:5000/lab/portainer-agent:2.21.5   # mirrored from portainer/agent
-    container_name: portainer_edge_agent
-    restart: always
-    # The LOCAL endpoint needs no agent; this one exists because the gateway
-    # compose historically carried it (D4 tension) and endpoint registration /
-    # volume mounts predate the controller split. Kept as-is for behavioral
-    # continuity — do not "clean up" without re-checking endpoint 3 wiring.
-    environment:
-      EDGE: "1"
-      AGENT_CLUSTER_ADDR: "unix:///var/run/docker.sock"
-      # D3: EDGE_ID / EDGE_KEY (derived aliases of PORTAINER_EDGE_AGENT_ID /
-      # PORTAINER_EDGE_KEY) come from the shared env file — the agent
-      # self-registers with the local Portainer instance on Shannon.
-    env_file:
-      - ${LAB_GITOPS_HOST_DIR:-/Users/labadmin/gateway-stack/gitops}/shannon.env
-    volumes:
-      # Docker socket — same fix as Portainer above: use Colima's actual socket path.
-      - /var/run/docker.sock:/var/run/docker.sock
-      - /var/lib/docker/volumes:/var/lib/docker/volumes
-      - portainer_edge_data:/data
-    networks:
-      - lab_network
+  # portainer_edge_agent — RETIRED 2026-12-21 (Portainer data-wipe recovery).
+  # All three edge endpoints are node agents now (spark=1, fermi=2, oppy=3);
+  # this service's stale key (old fingerprint, env-id 3) collided with oppy's
+  # registration on env-id 3 and permanently broke oppy's ws handshake
+  # ("invalid Edge identifier"). The gateway needs no edge agent of its own.
+  # If a local endpoint is ever re-added: run scripts/portainer-edge-setup.sh
+  # shannon to mint a fresh key, restore this service (git history has it),
+  # and drop --no-deps from the boot-bringup.sh compose invocation.
+  # (Original service definition: see commit before this one.)
 
 networks:
   lab_network:
@@ -105,5 +91,7 @@ volumes:
   # comment in docker-compose.yml's volumes section. Never unpin.
   portainer_data:
     name: gateway-stack_portainer_data
-  portainer_edge_data:
-    name: gateway-stack_portainer_edge_data
+  # portainer_edge_data intentionally dropped 2026-12-21 with the retired
+  # gateway edge agent; the old volume is gone from the daemon (it was a
+  # restart-loop source after retirement). Never recreate this service without
+  # re-reading the retirement note above.

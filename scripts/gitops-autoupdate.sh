@@ -97,11 +97,35 @@ login() {
 }
 
 # --- node tables (bash 3.2-safe) ----------------------------------------------
-node_endpoint_id() {
+# Endpoint ids are NOT stable across Portainer rebuilds — resolve by NAME
+# against the live API (same pattern as ci-redeploy.sh).
+node_endpoint_name() {
     case "$1" in
-        spark) echo 4 ;; fermi) echo 5 ;; oppy) echo 6 ;; shannon) echo 3 ;;
+        spark) echo "spark-edge-node-01" ;;
+        fermi) echo "fermi-edge-node-01" ;;
+        oppy)  echo "oppy-edge-node-01" ;;
+        shannon) echo "shannon-local" ;;
         *) return 1 ;;
     esac
+}
+endpoint_id_by_name() { # endpoint name -> id (queries live API)
+    api GET "/api/endpoints?unrestricted=true" | EPNAME="$1" python3 -c '
+import json, os, sys
+want = os.environ["EPNAME"]
+for e in json.load(sys.stdin):
+    if e.get("Name") == want:
+        print(e["Id"]); break
+else:
+    sys.exit("endpoint %s not found" % want)
+'
+}
+node_endpoint_id() {
+    local cache_var="__EP_CACHE_$1"
+    [[ -n "${!cache_var:-}" ]] && { echo "${!cache_var}"; return 0; }
+    local id
+    id=$(endpoint_id_by_name "$(node_endpoint_name "$1")") || return 1
+    export "${cache_var}=$id"
+    echo "$id"
 }
 node_stack_name() {
     case "$1" in
@@ -196,7 +220,7 @@ for s in json.load(sys.stdin):
     log "stack -> source mapping:"
     for node in $ALL_NODES gitops-selftest; do
         local name ep sid
-        if [[ "$node" == "gitops-selftest" ]]; then name="gitops-selftest"; ep=3; else name="$node-stack"; ep=$(node_endpoint_id "$node"); fi
+        if [[ "$node" == "gitops-selftest" ]]; then name="gitops-selftest"; ep=$(node_endpoint_id shannon); else name="$node-stack"; ep=$(node_endpoint_id "$node"); fi
         sid=$(api GET "/api/stacks?endpointId=$ep" | STACK="$name" python3 -c '
 import json, os, sys
 for s in json.load(sys.stdin):

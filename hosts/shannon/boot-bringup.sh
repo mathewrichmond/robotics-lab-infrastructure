@@ -87,14 +87,21 @@ if [[ -f "$MARKER" ]]; then
     else
         log "WARN: repo clone not found at $REPO_DIR (or registry-compose.yml missing) — cannot start lab-registry at boot. GitOps deploys will fail to pull images until it is up. Fix: git clone/pull the repo there, or start the registry manually and re-run scripts/shannon-gitops-cutover.sh --mirror-only."
     fi
-    # Control plane (Portainer CE + edge agent, project shannon-controller —
-    # deliberately outside GitOps since 2026-12-17; see controller-compose.yml
-    # header). Containers carry restart: always so the daemon normally brings
-    # them back by itself; this only matters after VM/container loss. Needs the
-    # stack's network (external: shannon-stack_lab_network) to exist.
+    # Control plane (Portainer CE, project shannon-controller — deliberately
+    # outside GitOps since 2026-12-17; see controller-compose.yml header).
+    # Containers carry restart: always so the daemon normally brings them back
+    # by itself; this only matters after VM/container loss. Needs the stack's
+    # network (external: shannon-stack_lab_network) to exist.
+    # The gateway's edge agent was RETIRED 2026-12-21 (Portainer data-wipe
+    # recovery: spark/fermi/oppy are node agents; a gateway agent re-registered
+    # over oppy's env-id and broke its registration). Endpoint ids are NOT
+    # stable across rebuilds — scripts resolve endpoints by NAME (spark-edge-
+    # node-01 / fermi-edge-node-01 / oppy-edge-node-01 / shannon-local).
+    # If a local endpoint is ever re-added, run
+    # scripts/portainer-edge-setup.sh shannon first and re-check the wiring.
     if [[ -f "$REPO_DIR/hosts/shannon/controller-compose.yml" ]]; then
-        $COMPOSE_CMD -f "$REPO_DIR/hosts/shannon/controller-compose.yml" -p shannon-controller up -d >>"$LOG_FILE" 2>&1 \
-            && log "shannon-controller (portainer + edge agent) is up." \
+        $COMPOSE_CMD -f "$REPO_DIR/hosts/shannon/controller-compose.yml" -p shannon-controller up -d --no-deps portainer >>"$LOG_FILE" 2>&1 \
+            && log "shannon-controller (portainer) is up." \
             || log "WARN: shannon-controller bring-up failed — see $LOG_FILE. Is shannon-stack_lab_network present? (Portainer UI/API at :9000 will be down until fixed.)"
     else
         log "WARN: controller-compose.yml missing from clone — cannot start portainer/edge agent at boot."
