@@ -55,12 +55,16 @@ probes:
   # force-pull), so :9100 is briefly down mid-deploy. A shannon promote probes
   # right after the redeploy settles, which can still land inside the
   # recreation window — default retries (3x5s = 15s) false-failed the 2026-12-21
-  # shannon promote on this exact probe. Both http probes get generous budget.
+  # shannon promote on this exact probe. Run 50740024058 false-failed even the
+  # 10x10s budget: Portainer recreates containers ASYNCHRONOUSLY, so settle
+  # passed on the old generation and the stack bounce started mid-probe
+  # (ci-redeploy.sh now requires a stable new container generation before
+  # success; these budgets remain as belt-and-suspenders — 18x10s = 180s).
   - name: gateway-mcp-metrics
     host: gateway
     kind: http
     url: http://localhost:9100/metrics
-    retries: 10
+    retries: 18
     interval_s: 10
   # Unauthenticated liveness endpoint (added in 0.2.0): 200 + status ok, and
   # reports version/auth/writes_enabled for post-deploy verification.
@@ -72,7 +76,7 @@ probes:
     # colon (FastAPI/starlette default) — a spaced expectation false-failed
     # every shannon promote on 2026-12-21 despite a healthy server
     expect_body: '"status":"ok"'
-    retries: 10
+    retries: 18
     interval_s: 10
   # Vault answers /v1/seal-status with 503 + "sealed":true while SEALED; any
   # other response means up and unsealed: 200 (with a token, body has
