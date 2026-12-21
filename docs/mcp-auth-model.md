@@ -465,3 +465,24 @@ Copilot on the operator Mac speaks stdio MCP, which can't attach an `Authorizati
 - The `/device` verification URL redirects to the HTML shell at `/if/flow/<slug>/`; headless approval must follow it to the **JSON** executor at `/api/v3/flows/executor/<slug>/` and POST `{"component":"ak-provider-oauth2-device-code-finish"}` there (the `/if/flow/` path answers 403 to JSON POSTs).
 - `client_credentials` responses contain **no refresh_token** — that's why the machine path (#3) re-mints instead of refreshing. Device-grant (human) responses do carry a refresh_token, so the silent-refresh path (#2) is the normal human experience after the first approval.
 - Device authorization endpoint does not authenticate the client secret; to verify `lab-mcp-oauth` creds, probe the **token** endpoint (bogus `refresh_token` → `invalid_grant` means client auth passed). A bogus `authorization_code` grant misleadingly returns `invalid_client` even with a correct secret.
+
+### 2026-12-19 — VS Code auth-challenge fix: husk cache purge, browser auto-open, 24h tokens (verified)
+
+Symptom: VS Code Copilot agents repeatedly failed against `lab-gateway` with auth errors and "open this link to grant access" prompts.
+
+**Root cause:** the proxy's token cache (`~/.copilot/lab-mcp-tokens.json`) held a "husk" entry — subject/scope metadata only, no actual tokens. Every proxy start therefore fell through to the device-approval path, whose code TTL is 60s; VS Code's MCP handshake could not complete an interactive approval within that window, so every session start died on the same 60s race. The "open this link" prompt was the proxy's last-resort approval path firing on *every* start, not a normal first-time login.
+
+**Fixes (all live/verified 2026-12-19):**
+1. **Proxy hardening** (`scripts/lab-mcp-proxy.py`):
+   - `_load` purges husk entries (missing `access_token`); `_usable()` validates shape instead of presence-only.
+   - `invalidate()` now deletes the cache file instead of leaving a husk behind.
+   - Approval URL is **auto-opened in the default browser** (`_open_browser`; opt out with `LAB_MCP_NO_BROWSER=1`) — one auth challenge, no copy-paste.
+   - Prints an explicit WARNING when the token endpoint returns no refresh_token, so the silent-refresh assumption is never invisible.
+2. **Token TTLs extended to 24h**: authentik providers `lab-mcp` (pk 8) and `lab-mcp-openhands` (pk 41) now carry `access_token_validity = hours=24` **and** `access_code_validity = hours=24` (was: access 8h / code 1h; `refresh_token_validity = days=30` unchanged). Note: authentik's internal API accepts only Bearer `AUTHENTIK_API_TOKEN` (basic auth / password-login API endpoints are unavailable from LAN clients), and duration fields are format strings (`hours=24`), not integers. **`access_token_validity` is the field that governs the minted JWT lifetime — `access_code_validity` alone does not change it.**
+3. **One-time re-prime**: `python3 scripts/lab-mcp-proxy.py --self-test` → browser opens the approval page → approve as the intended user → token cached for 24h, no prompts afterwards.
+
+**Verified live (2026-12-19):** fresh self-test minted a token with `exp - iat = 24.0h`; subsequent self-tests used the cached token silently (initialize + 27 tools + `whoami`, no approval page).
+
+**Known limitation — no refresh_token from device grants:** authentik 2026.8.2's device-code grant returns **no `refresh_token`** even when `offline_access` is requested — the scope is silently dropped (the granted JWT scope stays `profile openid`), and the property-mapping/flow internals that control this are not reachable via the internal API from LAN clients (would need the authentik admin UI to change). Consequence: when the 24h access token expires, the *next proxy start* shows one approval challenge (now auto-opened, and the approval code TTL is 24h so there is no more 60s race), rather than a fully silent refresh. The proxy's no-refresh-token WARNING makes this visible.
+
+**Identity note:** approvals during 2026-12-19 priming went through as `akadmin` (the browser's authenticated authentik session), not the intended lower-privilege account — fine for the operator's own machine, but remember the cached subject determines the visible tool tier.
