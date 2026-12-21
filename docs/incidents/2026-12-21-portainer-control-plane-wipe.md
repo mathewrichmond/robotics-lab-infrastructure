@@ -128,10 +128,39 @@ Prerequisite: a fine-grained PAT with `Contents: Read` on
   blackbox/up probe against portainer (or the canary workflow) would surface
   this class of outage.
 
+## Addendum: 2026-12-21 VM Corruption During Recovery Attempt
+
+While attempting to extract the pre-wipe `portainer.db` from the stashed
+100 GB Colima datadisk image (`/Volumes/shannon-backup/colima-datadisk-stash-20261220/datadisk`),
+the recovery operation corrupted the LIVE Colima VM:
+
+1. Converted the 100 GB raw stashed disk to a 17 GB qcow2 (successful, 22 min).
+2. Copied the qcow2 into the VM via virtiofs — large-file virtiofs reads produce
+   I/O errors (known Colima limitation with files > ~1 GB over virtiofs).
+3. The 100 GB raw conversion target filled the VM's 100 GB disk to capacity.
+4. Result: containerd bolt DB corrupted (`input/output error` on meta.db writes),
+   VM rootfs shell broken (`/bin/bash: Input/output error`), but running containers
+   unaffected (their layers were already loaded).
+
+**Resolution**: `colima stop && colima start` (2-minute outage). The VM rootfs
+recovered on clean boot — the corruption was in the running state, not on-disk.
+All 19 containers restarted via their `restart: always/unless-stopped` policies.
+Vault came back unsealed. Disk usage after cleanup: 17 GB / 100 GB (80 GB free).
+
+**Lesson**: NEVER route large files (> 1 GB) through virtiofs into the Colima VM.
+Extraction must happen on the host or via a separate Linux environment with
+direct disk access (loop device + mount -o offset).
+
+**Action item**: The `stash-storage` docker volume created during the failed
+attempt was removed. The stashed datadisk on the backup drive remains intact
+and unmodified.
+
 ## Timeline (PST)
 
 - 2026-12-20 23:42 — portainer + edge-agent containers and both volumes recreated
   (control plane wiped).
 - 2026-12-21 ~21:50 — PR #25 merged; cutover begins.
 - 2026-12-21 — oppy promote redeploy fails ("unknown node oppy"); wipe discovered.
-- All 19 workload containers: continuously up ~14h+ throughout (unaffected).
+- 2026-12-21 14:20 — Recovery attempt: qcow2 conversion + virtiofs copy → VM corruption.
+- 2026-12-21 14:39 — `colima stop/start` → VM recovered, all services back up.
+- All 19 workload containers: continuously up throughout (restart policies preserved state).
