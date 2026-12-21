@@ -71,14 +71,36 @@ BASE_URL="${PORTAINER_URL:-http://localhost:9000}"; BASE_URL="${BASE_URL%/}"
 export BASE_URL
 
 # --- Node tables (bash 3.2-safe: functions, no associative arrays) -----------
-node_endpoint_id() { # node -> Portainer endpoint id
+node_endpoint_id() { # node -> Portainer endpoint id (by NAME, ids resolve live)
+    # Endpoint ids are NOT stable across Portainer rebuilds (the 2026-12-20
+    # wipe produced spark=1, fermi=2, oppy=4, shannon=<new local id>).
+    # Resolve by endpoint NAME against the live API; cached per run.
+    local cache_var="__EP_CACHE_$1"
+    [[ -n "${!cache_var:-}" ]] && { echo "${!cache_var}"; return 0; }
+    local id
+    id=$(endpoint_id_by_name "$(node_endpoint_name "$1")") || return 1
+    export "${cache_var}=$id"
+    echo "$id"
+}
+node_endpoint_name() { # node -> Portainer endpoint name
     case "$1" in
-        spark) echo 4 ;;
-        fermi) echo 5 ;;
-        oppy)  echo 6 ;;
-        shannon) echo 3 ;;   # local endpoint
+        spark) echo "spark-edge-node-01" ;;
+        fermi) echo "fermi-edge-node-01" ;;
+        oppy)  echo "oppy-edge-node-01" ;;
+        shannon) echo "shannon-local" ;;
         *) return 1 ;;
     esac
+}
+endpoint_id_by_name() { # endpoint name -> id (queries live API)
+    api GET "/api/endpoints?unrestricted=true" | EPNAME="$1" python3 -c '
+import json, os, sys
+want = os.environ["EPNAME"]
+for e in json.load(sys.stdin):
+    if e.get("Name") == want:
+        print(e["Id"]); break
+else:
+    sys.exit("endpoint %s not found" % want)
+'
 }
 node_stack_name() { # node -> git-backed stack name
     case "$1" in
