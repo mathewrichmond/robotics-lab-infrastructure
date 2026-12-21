@@ -417,8 +417,9 @@ services:
   #   spark-902f 192.168.0.163:8000 (GB10) + oppy 192.168.0.17:8000 (RTX 5090)
   # round-robin + failover. Production home of the router = shannon (always-on
   # gateway) — docs/scaling-inference-nodes.md tier 2 (the config first lived
-  # on oppy under profile "router"). Clients: dev_openhands below, OpenWebUI on
-  # spark, and the code-server agents (Cline/Roo/Continue).
+  # on oppy under profile "router"). Clients: openhands on oppy (moved off
+  # the gateway 2026-12-21, points here at http://192.168.0.15:4000/v1),
+  # OpenWebUI on spark, and the code-server agents (Cline/Roo/Continue).
   # Image pinned via the lab-registry mirror of a ghcr digest (the public tag
   # list only exposes rolling main-* tags, so the source pin IS the digest):
   #   litellm 1.114.0 (latest) =
@@ -464,68 +465,16 @@ services:
     networks:
       - lab_network
 
-  # --- AGENT PLANE (OpenHands root-admin agent) ---
-  # The lab's single remote development interface while the operator travels
-  # (openhands.robotics-lab.org). A terminal/bash agent that can:
-  #   * call LLMs through the local litellm router (-> spark + oppy vLLM)
-  #   * ssh into lab hosts with the maintenance key (the ~/.ssh config aliases
-  #     spark-labadmin / fermi-labadmin / oppy-labadmin come in the .ssh mount)
-  #   * git pull/push the infra repo (the repo tree is mounted rw; its .git
-  #     remote carries the token, and .git-credentials is mounted as fallback)
-  #   * administer the stack through the lab MCP server (lab_mcp on :9100) via
-  #     the agent-tools mcp.py helper (Portainer/Vault/UPSnap/Prometheus tools)
-  # The Docker runtime spawns a per-conversation sandbox container on the
-  # Colima daemon; SANDBOX_VOLUMES injects extra mounts into every sandbox.
-  openhands:
-    image: 192.168.0.15:5000/lab/openhands:0.59.0   # pinned; mirrored from ghcr.io/all-hands-ai/openhands; same version previously run on spark
-    container_name: dev_openhands
-    restart: unless-stopped
-    ports:
-      - "3001:3000"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"   # server reaches the sandbox's published ports via this (see spark's openhands note)
-    volumes:
-      - /Users/labadmin/gateway-stack/services/openhands/state:/.openhands                          # FILE_STORE: settings.json LLM pre-seed + conversations + JWT
-      - /Users/labadmin/gateway-stack/services/openhands/home:/home/user/.openhands                # agent workspace (persistent)
-      - /Users/labadmin/gateway-stack/services/openhands/mcpconfig:/root/.openhands                 # config.toml [mcp] section — server runs as root, merges ~/.openhands/config.toml into stored settings (lab-mcp registration)
-      - /var/run/docker.sock:/var/run/docker.sock                      # Docker runtime: per-conversation sandbox containers
-      - /Users/labadmin/.ssh:/config/ssh:ro                            # server-side key copy (sandboxes get theirs via SANDBOX_VOLUMES)
-    environment:
-      TZ: America/Los_Angeles
-      # LLM via the gateway's litellm router (compose service name).
-      LLM_MODEL: ${OPENHANDS_LLM_MODEL:-openai/qwen4}
-      LLM_API_BASE: http://litellm:4000/v1
-      # D3: LLM_API_KEY (derived alias of LITELLM_MASTER_KEY) comes from the
-      # shared env file — NOT interpolated here.
-      # qwen4 IS in OpenHands' FUNCTION_CALLING_PATTERNS; the old qwen3.8
-      # default was NOT — and the qwen3.8 lane is retired (router 400s on it),
-      # so a stale default silently breaks every conversation.
-      LLM_NATIVE_TOOL_CALLING: "true"
-      # Sandbox mounts (injected into every spawned sandbox container):
-      #   .ssh          labadmin-maintenance key + ssh config aliases
-      #   lab-repo      infra repo tree (rw) for git pull/push
-      #   agent-tools   mcp.py helper + lab_mcp token
-      #   .git-cred     .git-credentials fallback at both /home/user and /root
-      #   /root/.ssh    agent shell runs as root (HOME=/root), so ssh reads
-      #                  /root/.ssh — mount the same key+config+known_hosts
-      #                  there so `ssh spark-labadmin` etc. work out of the box
-      #                  (sandbox HOME varies; git's store helper reads $HOME/.git-credentials)
-      #   microagents   always-active lab-ops microagent — mounts the gateway's
-      #                  mcpconfig/microagents dir into the sandbox's repo-microagent
-      #                  dir (/workspace/.openhands/microagents), where OpenHands 0.59
-      #                  scans for repo microagents, so the lab-ops context (skills +
-      #                  lab-mcp + GitOps loop) is always in the agent's prompt.
-      SANDBOX_VOLUMES: "${OPENHANDS_SANDBOX_VOLUMES:-/Users/labadmin/.ssh:/home/user/.ssh:ro,/Users/labadmin/robotics-lab-infrastructure:/home/user/lab-repo,/Users/labadmin/gateway-stack/services/openhands/agent-tools:/home/user/agent-tools:ro,/Users/labadmin/gateway-stack/services/openhands/git-credentials:/home/user/.git-credentials:ro,/Users/labadmin/gateway-stack/services/openhands/git-credentials:/root/.git-credentials:ro,/Users/labadmin/.ssh:/root/.ssh:ro,/Users/labadmin/gateway-stack/services/openhands/mcpconfig/microagents:/workspace/.openhands/microagents:ro}"
-    env_file:
-      - /var/lab/gitops/shannon.env
-    deploy:
-      resources:
-        limits:
-          memory: 2G   # cap the server; sandbox containers run unbounded on the daemon — watch docker stats
-    depends_on:
-      - litellm
-    networks:
-      - lab_network
+  # --- AGENT PLANE (OpenHands root-admin agent) — MIGRATED to oppy ---
+  # The OpenHands SERVER (dev_openhands) moved to oppy 2026-12-21 so a shannon
+  # redeploy no longer bounces the lab's remote dev agent. The service now
+  # lives in hosts/oppy/docker-compose.yml (`openhands`, oppy-stack, port
+  # 3001 on 192.168.0.17). Do NOT re-add a server service here; two servers
+  # would split conversation state across two FILE_STORE mounts. Migration
+  # runbook (state rsync, provider PATCH, env seed): docs/remote-ops-runbook.md.
+  # Only the SSO outpost (openhands_outpost below) stays on the gateway — NPM
+  # keeps routing openhands.robotics-lab.org / hands.robotics-lab.org to it,
+  # and it proxies to the oppy instance.
 
   # --- SSO GATE (authentik proxy outpost) in front of OpenHands ---
   # P0.2 of the access-unification plan: openhands.robotics-lab.org is served by
@@ -533,9 +482,10 @@ services:
   # are redirected to the authentik login flow; after SSO, access is gated to
   # the lab-admins group via the "OpenHands" application (group-gated,
   # policy_engine_mode any). The outpost proxies to the target set on the
-  # "OpenHands Proxy" proxy provider (internal_host = colima bridge-gateway
-  # 172.19.0.1:3001 -> dev_openhands published port; if colima's subnet
-  # changes, PATCH the provider's internal_host, not this file).
+  # "OpenHands Proxy" proxy provider (internal_host — since the 2026-12-21
+  # migration this is the oppy instance, http://192.168.0.17:3001; PATCH the
+  # provider's internal_host if oppy's IP or the OpenHands port changes, not
+  # this file).
   # The provider/outpost/application objects live in authentik (created via
   # the internal API 2026-12-17, see docs/remote-ops-runbook.md). The outpost
   # authenticates to authentik with its own API token (AK_OUTPOST_TOKEN,
