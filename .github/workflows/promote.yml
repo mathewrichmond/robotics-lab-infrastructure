@@ -257,9 +257,15 @@ jobs:
                   print(f"::error::GitHub API call failed: {e}")
                   return None
 
-          # the ci-deployment label may not exist on a fresh repo — create it
-          post("/labels", {"name": "ci-deployment", "color": "D93F0B",
-                           "description": "CI deployment failures"})
+          # the ci-deployment label may not exist on a fresh repo — create it.
+          # A 422 here means the label already exists (idempotent re-run) —
+          # not fatal; only the issue creation matters. Run 50746021413's
+          # revert leg hard-failed on exactly this (duplicate label POST).
+          try:
+              post("/labels", {"name": "ci-deployment", "color": "D93F0B",
+                               "description": "CI deployment failures"})
+          except SystemExit:
+              pass
           issue = post("/issues", {
               "title": f"promote {node} FAILED — peg reverted to previous state",
               "body": (f"Promote of `{node}` to `{sha}` failed (run: {run_url}).\n"
