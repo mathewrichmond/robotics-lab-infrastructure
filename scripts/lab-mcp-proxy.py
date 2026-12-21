@@ -24,6 +24,9 @@ Configuration (env):
     LAB_MCP_MACHINE        "1" to mark the cached token as a machine credential
                            (expired machine tokens re-mint via client_credentials
                            instead of triggering a device approval)
+    LAB_MCP_NO_BROWSER     "1" to suppress auto-opening the device-approval URL
+                           in the default browser (approval URL then only goes to
+                           stderr and the status file)
 
 Usage:
     python3 lab-mcp-proxy.py            # run as stdio MCP server (normal operation)
@@ -37,6 +40,7 @@ import argparse
 import base64
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -67,6 +71,21 @@ def write_status(path: str, state: str, detail: str = "") -> None:
         with open(path, "w") as fh:
             fh.write(f"state: {state}\nupdated: {time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n{detail}\n".strip() + "\n")
         os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def _open_browser(url: str) -> None:
+    """Best-effort: pop the device-approval URL open in the default browser so the
+    single authentik sign-in challenge lands directly in front of the user. Set
+    LAB_MCP_NO_BROWSER=1 to disable (URL then only appears on stderr/status file)."""
+    if os.environ.get("LAB_MCP_NO_BROWSER") == "1":
+        return
+    try:
+        subprocess.Popen(
+            ["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        log("opened approval URL in default browser (LAB_MCP_NO_BROWSER=1 to disable)")
     except OSError:
         pass
 
@@ -129,12 +148,29 @@ class TokenManager:
         self._load()
 
     def _load(self) -> None:
+        self.store = {}
         if os.path.exists(self.token_file):
             try:
                 with open(self.token_file) as fh:
-                    self.store = json.load(fh)
+                    data = json.load(fh)
+                if isinstance(data, dict):
+                    self.store = data
             except (OSError, json.JSONDecodeError):
                 self.store = {}
+        # A cache entry with no access_token, no refresh_token, and no machine flag
+        # is useless (e.g. husks left by old invalidate() runs). Drop it so the next
+        # access starts a clean device flow instead of a confusing partial state.
+        if not self._usable():
+            if self.store:
+                self.store = {}
+                self._save()
+
+    def _usable(self) -> bool:
+        return bool(
+            self.store.get("access_token")
+            or self.store.get("refresh_token")
+            or self.store.get("machine")
+        )
 
     def _save(self) -> None:
         tmp = self.token_file + ".tmp"
@@ -176,10 +212,14 @@ class TokenManager:
         return self._device_flow()
 
     def invalidate(self) -> None:
-        """Drop the cached access token (e.g. after a 401) so next call refreshes."""
+        """Drop the cached access token (e.g. after a 401) so next call refreshes.
+        If nothing usable remains (no refresh_token, no machine flag), clear the
+        whole entry rather than leaving a useless husk behind."""
         with self.lock:
             self.store.pop("access_token", None)
             self.store.pop("expires_at", None)
+            if not self._usable():
+                self.store = {}
             self._save()
 
     def _client_credentials(self) -> None:
@@ -210,7 +250,7 @@ class TokenManager:
 
     def _device_flow(self) -> str:
         write_status(self.status_file, "awaiting-approval",
-                     "Open the verification URL printed on the proxy's stderr within 60s")
+                     "Approve in the browser window that just opened (code expires in ~60s)")
         resp = _post_form(self.device_url, {"client_id": self.cid, "scope": self.scope})
         if "device_code" not in resp:
             raise RuntimeError(f"device endpoint error: {resp.get('error_description', resp)}")
@@ -222,6 +262,7 @@ class TokenManager:
         if resp.get("user_code"):
             log("  (user code: %s)" % resp["user_code"])
         write_status(self.status_file, "awaiting-approval", "URL: " + verify_url)
+        _open_browser(verify_url)
         deadline = time.time() + min(expires, self.device_timeout)
         wait = min(interval, 5)
         while time.time() < deadline:
@@ -253,6 +294,14 @@ class TokenManager:
         self.store["expires_at"] = time.time() + int(resp.get("expires_in", 3600))
         if resp.get("refresh_token"):
             self.store["refresh_token"] = resp["refresh_token"]
+        else:
+            # A human device-grant token without a refresh_token means silent
+            # refresh is impossible — the next expiry forces another 60s device
+            # approval the MCP client can't complete. Surface it loudly instead
+            # of degrading into the stale-token loop.
+            log("WARNING: token endpoint returned no refresh_token; when this "
+                "token expires a fresh device approval will be required "
+                "(check the OAuth2 provider's refresh/grant configuration)")
         self.store.setdefault("scope", self.scope)
         if not resp.get("refresh_token") and os.environ.get("LAB_MCP_MACHINE") == "1":
             self.store["machine"] = True  # remember the machine path for re-mints
