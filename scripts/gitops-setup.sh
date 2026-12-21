@@ -8,19 +8,22 @@
 #      Contents: Read on the repo; an existing healthy source needs no token).
 #   2. One Edge endpoint per requested node (delegates to portainer-edge-setup.sh).
 #   3. One GitOps workflow per requested node:
-#        artifact = hosts/<hostdir>/docker-compose.yml @ refs/heads/main in source lab-infra
+#        artifact = hosts/<hostdir>/docker-compose.yml @ refs/heads/deploy/<node> in source lab-infra
 #        target   = the node's edge endpoint
 #
 # MECHANISM (Portainer CE 2.45, verified 2026-10-06): the GitOps workflows API
 # (GET /api/gitops/workflows*) is READ-ONLY — there is no workflow-create route.
 # A workflow IS a git-backed compose stack, created with
 #   POST /api/stacks/create/standalone/repository?endpointId=<N>
-#   { Name, RepositoryURL, RepositoryReferenceName: "refs/heads/main",
-#     ComposeFile, AdditionalFiles: [], AutoUpdate: {"Interval": "60s"},
+#   { Name, RepositoryURL, RepositoryReferenceName: "refs/heads/deploy/<node>",
+#     ComposeFile, AdditionalFiles: [], AutoUpdate: {"Interval": ""},
 #     SourceID: <lab-infra source id> }
 # The stack name becomes the workflow name (must equal the compose top-level
 # `name:` field — D5). SourceID reuses the source's stored token credentials,
-# so no repo auth lives in the workflow. AutoUpdate drives the 60 s redeploy.
+# so no repo auth lives in the workflow. The stack tracks the node's peg branch
+# (deploy/<node>) and the source poll is PAUSED (Interval "" in the payload is
+# a no-op — the poll lives on the source; keep it paused per the peg model:
+# deploys only happen via forced redeploy from a promote, ci-promote.sh).
 #
 # ⚠ CUTOVER CONTRACT (docs/gitops-central-ops-plan.md §6): creating the workflow
 # ARMS auto-deploy (60 s source sync). Before a node's workflow is created, that
@@ -239,15 +242,15 @@ print(w["id"] if w else "")')
     if [[ -n "$WF_EXISTS" ]]; then
         log "Workflow $WF already present (id=$WF_EXISTS) — leaving as-is."
     else
-        log "Creating workflow $WF (artifact $PATH_IN_REPO @ refs/heads/main -> endpointId $EP_ID) ..."
+        log "Creating workflow $WF (artifact $PATH_IN_REPO @ refs/heads/deploy/$NODE -> endpointId $EP_ID) ..."
         if ! api POST "/api/stacks/create/standalone/repository?endpointId=$EP_ID" "$(python3 - <<PY
 import json
 print(json.dumps({"Name": "$WF",
   "RepositoryURL": "https://github.com/mathewrichmond/robotics-lab-infrastructure",
-  "RepositoryReferenceName": "refs/heads/main",
+  "RepositoryReferenceName": "refs/heads/deploy/$NODE",
   "ComposeFile": "$PATH_IN_REPO",
   "AdditionalFiles": [],
-  "AutoUpdate": {"Interval": "60s"},
+  "AutoUpdate": {"Interval": ""},
   "SourceID": $SOURCE_ID}))
 PY
 )" >/dev/null; then

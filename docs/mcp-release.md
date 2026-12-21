@@ -12,16 +12,18 @@ How the lab MCP server (`mcp/`, container `lab_mcp` on shannon) goes from source
 
 1. **Change + tests** — edit `mcp/`, bump the version in `mcp/pyproject.toml`, run `pytest` locally (`pip install -e "mcp[test]"` from repo root, or `pytest` from `mcp/`).
 2. **PR** — the `mcp-tests` job in [ci-pr-validate.yml](../.github/workflows/ci-pr-validate.yml) runs the full suite on every PR. Merge after checks pass.
-3. **Image build (on merge to `main`)** — the deploy DAG's build job
+3. **Image build** — the **promote run's** build job
    ([scripts/ci-build-images.sh](../scripts/ci-build-images.sh), shannon runner) sees the changed
    `mcp/` context hash, rebuilds, and pushes **two tags** to the lab registry:
-   - `192.168.0.15:5000/lab/lab-mcp-server:v1` — the moving tag the GitOps compose references.
+   - `192.168.0.15:5000/lab/lab-mcp-server:v1` — the moving tag the compose references.
    - `192.168.0.15:5000/lab/lab-mcp-server:<version>` — the **immutable** release tag (pushed only when missing; versions are never re-pushed).
    The registry `v1` tag now records *which source built it*, and every released version is permanently recoverable.
-4. **Deploy (CI DAG)** — `deploy-gateway` in [ci-deploy.yml](../.github/workflows/ci-deploy.yml) force-recreates
-   `lab_mcp` from the registry image (Portainer GitOps checkout), shannon deploys last.
-   Post-deploy probes (including `gateway-mcp-health` → `http://localhost:9100/health`) gate the run;
-   a failure rolls back to `deployments/last-good.sha`.
+4. **Deploy** — promote the **shannon** node (Actions → Promote with node=`shannon`, or
+   `scripts/ci-promote.sh shannon` — shannon deploys LAST fleet-wide): the promote's
+   redeploy step force-recreates `lab_mcp` from the registry image. Post-deploy
+   probes (including `gateway-mcp-health` → `http://localhost:9100/health`) gate the
+   run; a failure files a `ci-deployment` alert issue — roll back with
+   `scripts/ci-rollback.sh shannon`. (Merging alone deploys nothing.)
 5. **Verify** — `curl http://shannon.local:9100/health` shows the new version; `/metrics` shows `lab_mcp_info{version="x.y.z"}`; `whoami` over MCP works.
 
 ## Pinned-version rollback
@@ -33,7 +35,9 @@ Because every build is also pushed as `<version>`, rollback is a compose edit:
 image: 192.168.0.15:5000/lab/lab-mcp-server:0.2.0   # instead of :v1
 ```
 
-Commit + push; GitOps recreates the container on that exact immutable tag. Return to `:v1` to rejoin the moving release channel. (If you pin, also keep `deploy-mcp.sh` out of the loop — it always builds/pushes `:v1` and force-recreates from the compose ref.)
+Commit + merge the pin, then promote shannon; the redeploy recreates the
+container on that exact immutable tag. Return to `:v1` to rejoin the moving
+release channel.
 
 ## Manual/host deploy path (still supported)
 
