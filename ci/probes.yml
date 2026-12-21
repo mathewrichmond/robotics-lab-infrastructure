@@ -51,10 +51,17 @@ probes:
     host: gateway
     kind: http
     url: http://192.168.0.15:5000/v2/
+  # lab_mcp is force-recreated on every gateway redeploy (Portainer git
+  # force-pull), so :9100 is briefly down mid-deploy. A shannon promote probes
+  # right after the redeploy settles, which can still land inside the
+  # recreation window — default retries (3x5s = 15s) false-failed the 2026-12-21
+  # shannon promote on this exact probe. Both http probes get generous budget.
   - name: gateway-mcp-metrics
     host: gateway
     kind: http
     url: http://localhost:9100/metrics
+    retries: 10
+    interval_s: 10
   # Unauthenticated liveness endpoint (added in 0.2.0): 200 + status ok, and
   # reports version/auth/writes_enabled for post-deploy verification.
   - name: gateway-mcp-health
@@ -62,6 +69,8 @@ probes:
     kind: http
     url: http://localhost:9100/health
     expect_body: '"status": "ok"'
+    retries: 10
+    interval_s: 10
   # Vault answers /v1/seal-status with 503 + "sealed":true while SEALED; any
   # other response means up and unsealed: 200 (with a token, body has
   # "sealed":false) or 403 permission denied (no token). Both pass; forbid the
