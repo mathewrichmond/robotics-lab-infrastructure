@@ -192,6 +192,36 @@ jobs:
           fi
           echo "re-pinning deploy/$NODE back to $PREV"
           git push -q --force origin "${PREV}:refs/heads/deploy/${NODE}"
+          # Keep the record of truth consistent with the branch: without this,
+          # pegs.env still reads the failed sha after a revert (seen in run
+          # 50734494551 — deploy/shannon reverted, record left stale). Record
+          # BEFORE the long redeploy leg to shrink the main-moves window.
+          echo "recording $NODE=$PREV in deployments/pegs.env"
+          mkdir -p deployments
+          if grep -qE "^${NODE}=" deployments/pegs.env 2>/dev/null; then
+            tmp="$(mktemp)"
+            sed "s|^${NODE}=.*|${NODE}=${PREV}|" deployments/pegs.env >"$tmp"
+            mv "$tmp" deployments/pegs.env
+          else
+            echo "${NODE}=${PREV}" >>deployments/pegs.env
+          fi
+          git config user.name  "$(git config user.name  || echo lab-ci)"
+          git config user.email "$(git config user.email || echo ci@robotics-lab.local)"
+          git add deployments/pegs.env
+          if ! git diff --cached --quiet deployments/pegs.env; then
+            git commit -q -m "chore(ci): revert ${NODE} peg record to ${PREV:0:7}"
+            # main may have moved under us (another node's promote pushed
+            # meanwhile); the edit is one line, so rebase-and-retry is safe.
+            for i in 1 2 3; do
+              git push -q origin HEAD:main && break
+              git fetch -q origin
+              git rebase -q origin/main || { git rebase --abort; break; }
+              if [ "$i" = 3 ]; then
+                echo "::error::FAILED to push revert peg record — deploy/$NODE=$PREV but pegs.env still reads $CURRENT; run scripts/ci-rollback.sh $NODE or fix by hand"
+                exit 1
+              fi
+            done
+          fi
           bash scripts/ci-redeploy.sh "$NODE"
 
       - name: File alert issue
@@ -233,8 +263,13 @@ jobs:
           issue = post("/issues", {
               "title": f"promote {node} FAILED — peg reverted to previous state",
               "body": (f"Promote of `{node}` to `{sha}` failed (run: {run_url}).\n"
-                       f"The revert job re-pinned `deploy/{node}` and redeployed "
-                       "the previous peg.\n"
+                       f"The revert job re-pinned `deploy/{node}`, rewrote "
+                       "`deployments/pegs.env` back to the previous peg, and "
+                       "redeployed it.\n"
+                       "Check the run log for whether the revert redeploy and "
+                       "the pegs.env record push succeeded — if either failed, "
+                       "branch and record may be out of sync "
+                       "(`scripts/ci-rollback.sh " + node + "` fixes both).\n"
                        "Investigate before re-promoting; the lab is running the "
                        "pre-promote state."),
               "labels": ["ci-deployment"],
