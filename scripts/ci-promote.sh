@@ -117,12 +117,18 @@ REMOTE_SHA="$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1)"
 [[ "$REMOTE_SHA" == "$TARGET_SHA" ]] || die "refs/heads/$BRANCH is $REMOTE_SHA after push — expected $TARGET_SHA"
 
 # --- record the peg ----------------------------------------------------------------
+# Rewrite the node's line IN PLACE (append only when absent): keeping the line
+# position stable means two concurrent promotes for different nodes touch
+# disjoint regions of pegs.env, so rebase/push races stay mergeable.
 mkdir -p "$REPO_ROOT/deployments"
 if [[ -f "$PEGS_FILE" ]]; then
-  # rewrite the node's line (or append when absent)
   tmp="$(mktemp)"
-  grep -vE "^${NODE}=" "$PEGS_FILE" >"$tmp" || true
-  echo "${NODE}=${TARGET_SHA}" >>"$tmp"
+  if grep -qE "^${NODE}=" "$PEGS_FILE"; then
+    sed "s|^${NODE}=.*|${NODE}=${TARGET_SHA}|" "$PEGS_FILE" >"$tmp"
+  else
+    cat "$PEGS_FILE" >"$tmp"
+    echo "${NODE}=${TARGET_SHA}" >>"$tmp"
+  fi
   mv "$tmp" "$PEGS_FILE"
 else
   echo "${NODE}=${TARGET_SHA}" >"$PEGS_FILE"

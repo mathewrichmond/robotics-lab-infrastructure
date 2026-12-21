@@ -138,11 +138,17 @@ REMOTE_SHA="$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1)"
 log "re-pinned refs/heads/$BRANCH -> $SHORT"
 
 # --- record the peg ----------------------------------------------------------------
+# Rewrite the node's line IN PLACE (append only when absent) — keeps
+# concurrent node updates to pegs.env mergeable (see ci-promote.sh).
 mkdir -p "$REPO_ROOT/deployments"
 if [[ -f "$PEGS_FILE" ]]; then
   tmp="$(mktemp)"
-  grep -vE "^${NODE}=" "$PEGS_FILE" >"$tmp" || true
-  echo "${NODE}=${TARGET_SHA}" >>"$tmp"
+  if grep -qE "^${NODE}=" "$PEGS_FILE"; then
+    sed "s|^${NODE}=.*|${NODE}=${TARGET_SHA}|" "$PEGS_FILE" >"$tmp"
+  else
+    cat "$PEGS_FILE" >"$tmp"
+    echo "${NODE}=${TARGET_SHA}" >>"$tmp"
+  fi
   mv "$tmp" "$PEGS_FILE"
 else
   echo "${NODE}=${TARGET_SHA}" >"$PEGS_FILE"

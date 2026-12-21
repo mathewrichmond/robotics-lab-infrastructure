@@ -35,6 +35,11 @@ REDEPLOY_TIMEOUT="${REDEPLOY_TIMEOUT:-300}"   # seconds to wait for a stack to f
 # Per-node overrides for slow starters (vLLM engine load is 3-4 min):
 REDEPLOY_TIMEOUT_OPPY="${REDEPLOY_TIMEOUT_OPPY:-900}"
 REDEPLOY_TIMEOUT_SPARK="${REDEPLOY_TIMEOUT_SPARK:-600}"
+REDEPLOY_TIMEOUT_SHANNON="${REDEPLOY_TIMEOUT_SHANNON:-600}"
+# (600s: on shannon the gateway bounce + Vault re-seal/unseal sequence runs
+# BEFORE the settle loop and can burn 300s+ of budget — run 50734494551 timed
+# out at 300s with Vault still sealed, then an identical rerun minutes later
+# passed instantly once Vault came up)
 UNSEAL_TIMEOUT="${UNSEAL_TIMEOUT:-300}"       # seconds to wait for Vault unsealed on shannon
 # (300s: the gateway bounce leaves Vault unreachable for ~60-90s before
 # auto_unseal.py can post shares — 180s timed out mid-unseal on 2026-12-18)
@@ -107,9 +112,10 @@ node_is_local() { [[ "$1" == "shannon" ]]; }
 # oppy re-fit measured ~4 min container-start to healthy).
 node_settle_timeout() { # <node> -> seconds
     case "$1" in
-        oppy)  echo "${REDEPLOY_TIMEOUT_OPPY:-900}" ;;
-        spark) echo "${REDEPLOY_TIMEOUT_SPARK:-600}" ;;
-        *)     echo "${REDEPLOY_TIMEOUT:-300}" ;;
+        oppy)    echo "${REDEPLOY_TIMEOUT_OPPY:-900}" ;;
+        spark)   echo "${REDEPLOY_TIMEOUT_SPARK:-600}" ;;
+        shannon) echo "${REDEPLOY_TIMEOUT_SHANNON:-600}" ;;
+        *)       echo "${REDEPLOY_TIMEOUT:-300}" ;;
     esac
 }
 
@@ -229,9 +235,20 @@ CONTAINERS_DETAIL=""
 # as running while crash-looping between engine-load attempts (oppy 2026-12
 # incident), which let a broken deploy pass the settle check.
 endpoint_running_names() { # <endpoint-id>
-    api GET "/api/endpoints/$1/docker/containers/json" | EXPECTED_NAMES="${EXPECTED_NAMES:-}" python3 -c '
+    local listing
+    if ! listing=$(api GET "/api/endpoints/$1/docker/containers/json"); then
+        # Portainer/gateway is itself one of the bounced containers — an
+        # unreachable API here means "not yet ready", keep the wait loop going
+        printf 'api-unreachable (gateway mid-bounce?)\n'
+        return 1
+    fi
+    printf '%s' "$listing" | EXPECTED_NAMES="${EXPECTED_NAMES:-}" python3 -c '
 import json, os, sys
-data = json.load(sys.stdin)
+raw = sys.stdin.read().strip()
+if not raw.startswith("["):
+    print("not-ready: container listing unavailable (empty/non-JSON response — gateway may be restarting)")
+    sys.exit(1)
+data = json.loads(raw)
 expected = [n for n in os.environ.get("EXPECTED_NAMES", "").split() if n]
 by_name = {}
 for c in data:
