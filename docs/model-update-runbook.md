@@ -88,7 +88,8 @@ host testing can start as soon as THAT host's weights + image are ready.)
 
 ## Phase 2 — Host test (one host at a time, gated)
 
-Per host, ONE commit to `main` (GitOps auto-deploys, ~60 s):
+Per host, ONE commit merged to `main`, then **promote that host** (merging
+deploys nothing — see [ci-dag-deployment.md](ci-dag-deployment.md)):
 
 - [ ] Compose changes for that host only: image pin (digest),
       `VLLM_MODEL_NAME` (or extra-models entry), model-specific env
@@ -179,8 +180,10 @@ All hosts green:
 ## Rollback (any gate)
 
 ```
-# revert the offending model commit on main -> GitOps redeploys old model in ~60 s
-git revert <model-commit> && git push origin main
+# roll the node back to its previous peg (previous value in pegs.env history)
+scripts/ci-rollback.sh spark --dry-run   # preview
+scripts/ci-rollback.sh spark             # repin + redeploy + alert issue
+# or target an exact sha: scripts/ci-rollback.sh spark --to <sha>
 # verify: node-probe.sh <old-model> on the affected node
 ```
 

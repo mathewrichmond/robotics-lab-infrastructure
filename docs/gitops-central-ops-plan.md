@@ -1,5 +1,12 @@
 # Central GitOps & Identity Architecture — Plan
 
+> **DEPLOYMENT MODEL SUPERSEDED (2026-12):** this plan's core premise —
+> "merge to `main` → automatic deploy" — was retired by the deploy-branch peg
+> model. Merging now deploys **nothing**; deploys are deliberate promotes of a
+> sha onto a node. The live contract, runbook, and rollback semantics are in
+> [ci-dag-deployment.md](ci-dag-deployment.md). Everything else in this plan
+> (authentik, Vault, portal, onboarding) is unaffected.
+
 **Status:** Phase 1 LIVE (spark cutover 2026-10-06), Phase 2 mostly live (oppy 2026-10-06; fermi cutover pending user-sudo step), all other phases pending
 **Scope:** Replace per-host SSH + manual `git pull && docker compose up` with a
 centrally managed lab: GitOps deploys from `main` via Portainer, centralized

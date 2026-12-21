@@ -193,28 +193,40 @@ Once these local snapshots are dropped onto your host filesystems, you can confi
 | LDAP Outpost | 389, 6636 | Authentik LDAP service for authentication |
 | Portainer Edge Agent | 9001 | Agent for remote host management |
 
-## Deployment via the CI DAG (PR → main)
+## Deployment — merge ≠ deploy (promote model)
 
-All changes go through a **pull request**: `.github/workflows/ci-pr-validate.yml`
-gates every PR (bash syntax, compose parse, probes/manifest sanity), and after
-merge the push to `main` deploys through `.github/workflows/ci-deploy.yml` —
-validate → build images → forced redeploy per host (shannon gateway LAST) →
-full probe suite → record `deployments/last-good.sha`; any deploy/test failure
-runs revert-only rollback (`scripts/ci-rollback.sh`) and files an alert issue.
-Direct pushes to `main` (e.g. the OpenHands dev plane, or repo hotfixes) also
-deploy — they just skip the PR-time gate. Branch protection to *require* the
-PR route is documented in [docs/ci-dag-deployment.md](docs/ci-dag-deployment.md)
-(GitHub UI step; not enforceable via API on this plan).
-The deploy engine remains Portainer CE's native GitOps (no webhooks, no extra
-controller), but its 60 s polling is **paused** while the DAG is live — see
-[docs/ci-dag-deployment.md](docs/ci-dag-deployment.md):
+**Merging to `main` deploys nothing.** All changes go through a pull request
+(`.github/workflows/ci-pr-validate.yml` gates every PR: bash syntax, compose
+parse, probes/manifest sanity). Landing the code and deploying it are two
+separate, deliberate steps:
+
+1. **Merge** the PR → code lands on `main`. Nothing deploys.
+2. **Promote** when you want it live: GitHub Action **Promote** (workflow_dispatch —
+   pick the node + sha, default `refs/heads/main`) or
+   `scripts/ci-promote.sh <node> <sha>` from a checkout. A promote repins that
+   node's deploy branch (`deploy/<node>`), records it in
+   `deployments/pegs.env`, force-redeploys via Portainer, and runs the probe
+   suite. A failed promote files a `ci-deployment`-labeled alert issue.
+3. **Roll back** with `scripts/ci-rollback.sh <node>` — moves the peg back to
+   its previous value (from `pegs.env` history) and redeploys; alert issue
+   first, escalation comments after.
+
+Each node tracks exactly one deploy branch — the branch tip *is* the deployed
+state for that host — so nodes deploy independently and `main` stays the merge
+stream only. Portainer's GitOps source poll stays **paused** (the deploy
+engine is forced redeploys, not timer syncs). Full contract, operator runbook,
+stack/endpoint mapping, and failure semantics:
+[docs/ci-dag-deployment.md](docs/ci-dag-deployment.md).
+
+Deployment internals (unchanged from before, now driven by promote only):
 
 - **Source** `lab-infra`: the repo connection (holds the repo credentials).
-  Its 60 s poll is paused by setting its interval to `""` — only CI deploys
-  while paused, and forced redeploys (the DAG's deploy path) keep working
+  Its 60 s poll is paused by setting its interval to `""` — deploys are forced
+  redeploys issued by a promote, and the poll stays paused as the safety net
   (`scripts/gitops-autoupdate.sh status|pause|resume`).
 - **Workflow per host** (name = `<host>-stack`, e.g. `spark-stack`): deploys
-  `hosts/<hostdir>/docker-compose.yml` at `main` to that host's edge endpoint.
+  `hosts/<hostdir>/docker-compose.yml` from that host's deploy branch
+  (`deploy/<node>`) to its edge endpoint.
   A canary workflow `gitops-selftest` runs an alpine container on shannon
   itself as the always-on end-to-end probe.
 - **Env model**: GitOps deploys carry no `.env` — every `${VAR}` in a workload
@@ -228,12 +240,15 @@ controller), but its 60 s polling is **paused** while the DAG is live — see
   `portainer_container_logs`) on `http://shannon.local:9100/mcp` — see the
   `lab-gitops` skill in `.claude/skills/`.
 
-Design, per-phase rollout, and the cutover/rollback runbook:
-[docs/gitops-central-ops-plan.md](docs/gitops-central-ops-plan.md).
-
 New host onboarding: `scripts/gitops-setup.sh <node>` (on shannon) creates the
-workflow and seeds the env file. The gateway stack on shannon itself remains
-ansible-driven (Colima path quirks) — it is not a GitOps workflow.
+workflow and seeds the env file, then seed `deployments/pegs.env` with the node's
+starting sha. The gateway stack on shannon itself remains ansible-driven
+(Colima path quirks) — it is not a GitOps workflow.
+
+Design, per-phase rollout, and the original cutover/rollback runbook:
+[docs/gitops-central-ops-plan.md](docs/gitops-central-ops-plan.md) (historical —
+the deploy model it predates was replaced by the promote flow above;
+[docs/ci-dag-deployment.md](docs/ci-dag-deployment.md) is the live contract).
 
 ## Environment Variables
 
