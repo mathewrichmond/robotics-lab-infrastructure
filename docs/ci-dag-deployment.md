@@ -52,6 +52,7 @@ promote (scripts/ci-promote.sh):
    │
    success ──> done (peg moved, green probes)
    failure ──> REVERT: force-push the previous peg back onto deploy/<node>,
+               rewrite deployments/pegs.env to match (commit + push to main),
                redeploy, file a ci-deployment-labeled GitHub issue
 ```
 
