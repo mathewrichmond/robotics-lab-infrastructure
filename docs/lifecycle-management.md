@@ -49,7 +49,7 @@
 The tool wraps existing Ansible provisioning (`provisioning/ansible/playbook.yml`) for each node group:
 - `--limit gateway`: Shannon (shannon.local) — Colima VM, Vault on host port 8200 (`core_vault`), Portainer CE
 - `--limit storage`: Fermi NAS (fermi.local) — PostgreSQL/pgAdmin/MariaDB on SSD volume2; MinIO/MLflow/FiftyOne/dispatcher on HDD volume1 with Btrfs CoW settings
-- `--limit compute --tags compute`: Spark DGX (spark-902f.local) — vLLM with NVIDIA GPU runtime, Triton (opt-in), Open WebUI, Vector Shipper reading from Fermi NFS over 10GbE SFP+ data path *(OpenHands retired on spark 2026-10-06, re-homed to shannon as `dev_openhands`)*
+- `--limit compute --tags compute`: Spark DGX (spark-902f.local) — vLLM with NVIDIA GPU runtime, Triton (opt-in), Open WebUI, Vector Shipper reading from Fermi NFS over 10GbE SFP+ data path *(OpenHands retired on spark 2026-10-06, then moved shannon → oppy 2026-12-21 as `oppy_openhands`)*
 
 ### Emergency Recovery Procedures
 

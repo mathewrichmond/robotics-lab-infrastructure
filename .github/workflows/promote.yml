@@ -128,11 +128,42 @@ jobs:
           ref: main
           fetch-depth: 0
 
+      # Announce the deploy BEFORE the disruptive redeploy: every forced
+      # redeploy bounces the node's stack (shannon: full gateway bounce), so
+      # services are briefly down by design. A `deploy-outage`-labeled issue
+      # per host makes that window visible and timestamped instead of looking
+      # like an unexplained incident. Best-effort: a GitHub hiccup must never
+      # fail the deploy leg (ci-announce.sh itself warns and exits 0 on API
+      # errors, but keep the continue-on-error guard anyway).
+      #
+      # Uses the pinned checkout (repo at the dispatch sha); ci-announce.sh is
+      # stdlib-only with no other repo dependencies.
+      - name: Announce deploy outage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/ci-announce.sh open "$NODE" "promote to ${SHA} (run ${RUN_URL})"
+        continue-on-error: true
+
       # ci-promote.sh repins deploy/<node>, commits pegs.env, force-redeploys
       # via ci-redeploy.sh (shannon: waits for Vault unsealed), and probes the
       # node via ci-postdeploy-tests.sh --node.
       - name: Promote (repin + redeploy + probe)
         run: bash scripts/ci-promote.sh "$NODE" "$SHA"
+
+      # Recovery closes the outage issue, but ONLY on success: if the promote
+      # failed, the revert job below redeploys the previous state (another
+      # bounce) and closes the issue after ITS redeploy — so the issue only
+      # ever closes when the node is actually back.
+      - name: Close outage issue (success)
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/ci-announce.sh close "$NODE"
+        continue-on-error: true
 
   # -------------------------------------------------------------------------
   # Failure leg: move the peg back and redeploy the previous state so the lab
@@ -224,6 +255,16 @@ jobs:
           fi
           bash scripts/ci-redeploy.sh "$NODE"
 
+      # The revert redeploy restored the previous known-good state — close the
+      # outage announcement so it never claims the node is still down.
+      - name: Close outage issue (reverted)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/ci-announce.sh close "$NODE"
+        continue-on-error: true
+
       - name: File alert issue
         if: always()
         env:
@@ -233,6 +274,11 @@ jobs:
           SHA: ${{ inputs.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          # The promote job's close step may not have run (job-start failure /
+          # runner flake), so make sure the outage issue gets closed here too
+          # — this leg ran unconditionally in every observed failure. The
+          # close is a no-op when no open outage issue exists.
+          bash scripts/ci-announce.sh close "$NODE" || true
           # Deliberately raw REST calls via python3 instead of `gh`: gh is not
           # installed on the self-hosted shannon runner and that host has no
           # package manager, so depending on it would make the failure leg
