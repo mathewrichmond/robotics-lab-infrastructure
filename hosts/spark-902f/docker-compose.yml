@@ -210,6 +210,14 @@ services:
       # (byte-identical copies on the gateway + node; see skills/lab-gitops D3).
       - OPENAI_API_BASE_URL=http://192.168.0.15:4000/v1
       - WEBUI_AUTH=${WEBUI_AUTH:-true}
+      # Web search (the ":internet access" tooling for chats). DuckDuckGo engine
+      # needs NO API key (user decision 2026-12-20; Tavily/Brave were the
+      # alternatives but require signup). These are env overrides applied at
+      # container start; the admin UI can still change them at runtime, but the
+      # env keeps the intended default across container re-creations.
+      - ENABLE_WEB_SEARCH=true
+      - WEB_SEARCH_ENGINE=duckduckgo
+      - WEB_SEARCH_RESULT_COUNT=3
     # D3 per-host env_file: provides OPENAI_API_KEY (== LITELLM master key).
     # Loaded at container runtime (not compose-interpolated), so it survives
     # the GitOps edge-deploy path. See skills/lab-gitops D3.
