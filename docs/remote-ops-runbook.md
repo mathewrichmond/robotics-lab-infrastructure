@@ -9,7 +9,7 @@ Everything routes through Nginx Proxy Manager (`*.robotics-lab.org` → shannon)
 
 | What | Host | Notes |
 | :--- | :--- | :--- |
-| **OpenHands root-admin agent** | `https://openhands.robotics-lab.org` | The single ops interface: an LLM agent that edits the infra repo, drives the lab MCP toolchain, and SSHes into spark/fermi/oppy. **Since 2026-12-17 it sits behind the authentik SSO gate** (OIDC proxy outpost, port 9301): the browser is redirected to the authentik login at `192.168.0.15:9002` until a session exists. Also available as `hands.robotics-lab.org` (re-pointed to the same target). |
+| **OpenHands root-admin agent** | `https://openhands.robotics-lab.org` | The single ops interface: an LLM agent that edits the infra repo, drives the lab MCP toolchain, and SSHes into spark/fermi/oppy. **Since 2026-12-21 the server runs on oppy** (migration runbook below); the SSO gate stays on shannon. **Since 2026-12-17 it sits behind the authentik SSO gate** (OIDC proxy outpost, port 9301): the browser is redirected to the authentik login at `192.168.0.15:9002` until a session exists. Also available as `hands.robotics-lab.org` (re-pointed to the same target). |
 | LiteLLM router | `https://llm.robotics-lab.org` → `:4000` | OpenAI-compatible front door to qwen3.8 on spark+oppy. |
 | Web IDE (code-server) | *RETIRED 2026-12-18* | — | Use OpenHands at `https://openhands.robotics-lab.org` (authentik SSO) or SSH + local editor. The code-server container, proxy host, and authentik app were removed. |
 | Open WebUI | `https://ui.robotics-lab.org` → spark `:3000` | Chat UI, also pointed at the router. |
@@ -187,3 +187,78 @@ Nginx Proxy Manager was upgraded to **v2.15.1** on 2026-12-17. Deltas that matte
 3. Sanity-check the three authorities in lockstep: the outpost's `AUTHENTIK_HOST` env, the instance config `authentik_host` (`GET /api/v3/outposts/instances/<uuid>/` on `:9002` with `AUTHENTIK_API_TOKEN`), and the delivered `oidc_configuration.issuer` (request-dependent — `curl -H "Host: 192.168.0.15:9002" http://192.168.0.15:9002/api/v3/outposts/proxy/`).
 4. After any fix: `docker restart core_openhands_outpost`, clear browser cookies for the OpenHands host + `192.168.0.15:9002`, retest from a clean tab.
 5. If the login page itself never loads, the browser can't reach `AUTHENTIK_HOST` — it must be LAN/public-reachable, not a bridge-internal IP (`172.19.0.1` fails this).
+
+## OpenHands migration shannon → oppy (cutover runbook, 2026-12-21)
+
+**Why:** a shannon GitOps redeploy bounces the whole gateway stack, which took
+the lab's remote dev agent down with it. The server moves to oppy
+(`hosts/oppy/docker-compose.yml` → `openhands`, project `oppy-stack`, port
+3001 on `192.168.0.17`); the SSO outpost (`core_openhands_outpost`) and NPM
+routing stay on shannon unchanged. The compose changes are already in git;
+the cutover below is operator-only (agents must not run these steps).
+
+**Order matters** — bring oppy up first, cut SSO over, verify, then remove the
+shannon server LAST (a promote, not a `docker rm`, so the pegs stay honest).
+
+1. **Seed `oppy.env`** (OpenHands needs `LLM_API_KEY` = derived alias of
+   `LITELLM_MASTER_KEY`; it must exist BOTH on oppy and in the portainer
+   container on shannon):
+   - On oppy: `sudo ./scripts/gitops-env-seed.sh ~/gateway-stack/services/openhands/.env`
+     (or pass SRC/DEST explicitly; the file must end up at
+     `/var/lab/gitops/oppy.env`, mode 600, readable by labadmin). If no source
+     `.env` exists on oppy, create the file with just the
+     `LLM_API_KEY=sk-litellm-...` line (value = the derived alias from
+     `~/gateway-stack/.env` on shannon — never print it into chat/commits).
+   - On shannon: copy the SAME file to the gateway mirror
+     `~/gateway-stack/gitops/oppy.env` (byte-identical; it is
+     bind-mounted into the portainer container as `/var/lab/gitops:ro`).
+     A missing gateway copy fails the oppy deploy at `env file ... not found`.
+2. **Retire the dormant `oppy_openhands` container** (project `oppy-web`,
+   manual stack — it would collide on `container_name`):
+   `cd ~/gateway-stack && docker compose -f web-stack-compose.yml rm -sf openhands`
+   (or `docker rm -f oppy_openhands`). Its entry in
+   `hosts/oppy/web-stack-compose.yml` stays until the next oppy-web cleanup —
+   it no longer runs anywhere, so the file is documentation-only.
+3. **Promote oppy** (bring the new service up): Promote workflow (or
+   `scripts/ci-promote.sh oppy <sha-of-this-change>`). Verify from shannon:
+   `curl -sf http://192.168.0.17:3001` — any HTTP reply (302/401 included)
+   means the server is up`; conversations should be empty at this point.
+4. **Copy the conversation state** shannon → oppy (do this BEFORE the shannon
+   removal; brief agent downtime is fine). Run it FROM shannon, while
+   `dev_openhands` is stopped so the SQLite/JWT files are quiescent:
+   `docker stop dev_openhands && rsync -a ~/gateway-stack/services/openhands/{state,home,mcpconfig}/ oppy:~/gateway-stack/services/openhands/`
+   (settings.json LLM pre-seed, conversations, JWT, microagents,
+   config.toml). If oppy's target dirs are owned by a different uid,
+   `chown -R` afterwards so the container (runs as root) can write, then
+   `docker start dev_openhands` (it stays in service until step 7).
+5. **Re-point SSO** — PATCH the authentik "OpenHands Proxy" provider
+   (pk 7) internal_host from the colima bridge `172.19.0.1:3001` to
+   `http://192.168.0.17:3001`:
+   `PATCH /api/v3/providers/proxy/7/ {"name":"OpenHands Proxy","type":"Proxy","internal_host":"http://192.168.0.17:3001",...}`
+   (send the full provider object as GET returns it; only internal_host
+   changes). No NPM change — `openhands.robotics-lab.org` and
+   `hands.robotics-lab.org` still target the outpost at `192.168.0.15:9301`.
+6. **Verify end-to-end:** browser → `https://openhands.robotics-lab.org` →
+   authentik login → OpenHands loads with the migrated conversation history.
+   Restart conversations once; confirm the router is hit via
+   `http://192.168.0.15:4000/v1` (oppy's compose points there, not at a local
+   litellm).
+7. **Remove the shannon server LAST** — merge this change to `main` and
+   promote shannon (fleet-wide rule: shannon always promotes last). The
+   forced redeploy drops `dev_openhands` and keeps `core_openhands_outpost`
+   running (compose `up` semantics; the outpost has no depends_on the server).
+   After the deploy, confirm: `docker ps` on shannon shows NO `dev_openhands`,
+   `core_openhands_outpost` is up, and the OpenHands host still serves SSO
+   end-to-end.
+8. **Register the service in UPSNap** so its port is monitored like the rest
+   of the fleet: `scripts/upsnap-register-stack.sh` (oppy host, `:3001` row).
+9. **Rollback** if the migration goes wrong: revert the provider PATCH
+   (internal_host back to `172.19.0.1:3001`) + `scripts/ci-rollback.sh shannon`
+   to bring `dev_openhands` back; the oppy service can stay idle (nothing
+   points at it) until the next attempt.
+
+**Divergences between the two definitions (intentional):** `LLM_API_BASE` is
+`http://192.168.0.15:4000/v1` on oppy (shannon's production router — oppy's
+local `litellm` "router" profile is retired, so oppy must NOT `depends_on`
+litellm); `LLM_API_KEY` comes from `/var/lab/gitops/oppy.env` (D3) instead of
+`shannon.env`; binds use oppy's `/home/labadmin` paths.

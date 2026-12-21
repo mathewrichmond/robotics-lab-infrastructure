@@ -40,9 +40,13 @@ REDEPLOY_TIMEOUT_SHANNON="${REDEPLOY_TIMEOUT_SHANNON:-600}"
 # BEFORE the settle loop and can burn 300s+ of budget — run 50734494551 timed
 # out at 300s with Vault still sealed, then an identical rerun minutes later
 # passed instantly once Vault came up)
-UNSEAL_TIMEOUT="${UNSEAL_TIMEOUT:-300}"       # seconds to wait for Vault unsealed on shannon
-# (300s: the gateway bounce leaves Vault unreachable for ~60-90s before
-# auto_unseal.py can post shares — 180s timed out mid-unseal on 2026-12-18)
+UNSEAL_TIMEOUT="${UNSEAL_TIMEOUT:-600}"       # seconds to wait for Vault unsealed on shannon
+# (600s: the gateway bounce leaves Vault unreachable for ~60-90s before
+# auto_unseal.py can post shares — 180s timed out mid-unseal on 2026-12-18, and
+# run 50740024058 exhausted 300s and gave up with Vault STILL SEALED, which the
+# probe suite then false-failed on lab_mcp's cold-start window. The unseal is
+# now also fail-loud: a still-sealed Vault fails the redeploy leg here rather
+# than being waved through.)
 
 log() { echo "[ci-redeploy] $*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
@@ -368,8 +372,12 @@ unseal_vault() {
         [[ "$state" == "False" ]] && { log "shannon: vault unsealed"; return 0; }
         sleep 5; waited=$((waited + 5))
     done
-    log "WARNING: vault still sealed after ${UNSEAL_TIMEOUT}s — deploy check will catch it"
-    return 0
+    # Fail loud: run 50740024058 gave up at 300s with Vault still sealed and
+    # let the deploy leg report success, pushing the failure into the probe
+    # suite (where it looked like a lab_mcp flake). A sealed Vault is a real
+    # deploy failure — surface it here.
+    log "ERROR: vault still sealed after ${UNSEAL_TIMEOUT}s — shannon deploy FAILED (re-run the unseal or investigate auto_unseal.log)"
+    return 1
 }
 
 # --- redeploy one node ---------------------------------------------------------
@@ -388,7 +396,10 @@ redeploy_node() { # <node>
     sleep 15
     if node_is_local "$node"; then
         sleep 20   # gateway bounces; give portainer's own containers time to cycle
-        unseal_vault
+        unseal_vault || {
+            log "ERROR: $node: vault unseal did not complete — failing the deploy leg (not deferring to probes)"
+            return 1
+        }
     fi
     local err
     err=$(stack_error "$node" "$stack")

@@ -13,6 +13,8 @@
 #   3. update deployments/pegs.env (NODE=<sha>) and push the record to main
 #   4. redeploy: ci-redeploy.sh <node> (handles the shannon Vault unseal)
 #   5. probe:    ci-postdeploy-tests.sh --node <node>
+#   6. close the node's open `deploy-outage` announcement issue (if any) — a
+#      rollback is itself a recovery of the last deploy's outage window.
 #
 # This is the manual counterpart to promote.yml's automatic REVERT leg (which
 # calls the same repin+redeploy logic inline after a failed promote). Use this
@@ -183,6 +185,10 @@ if [[ "$DO_DEPLOY" == "1" ]]; then
     die "$msg"
   fi
   log "rollback complete — $NODE is back at $SHORT and probes are green"
+  # Close any open deploy-outage announcement: the rollback restored service,
+  # so the previous deploy's outage window is over. Best-effort.
+  bash "$REPO_ROOT/scripts/ci-announce.sh" close "$NODE" \
+    || log "WARN: could not close deploy-outage issue (continuing)"
 else
   log "peg-only rollback complete (--no-deploy): $NODE -> $SHORT"
 fi
