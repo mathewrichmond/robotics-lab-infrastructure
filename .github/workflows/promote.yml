@@ -54,9 +54,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # checkout@v4 cannot resolve a bare (esp. short) commit sha as `ref` —
+      # it treats it as a branch/tag glob and the fetch fails. Fetch main with
+      # full history instead; the requested sha is resolved and validated
+      # against origin in "Target sha resolves on origin" below.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.sha }}
+          ref: main
+          fetch-depth: 0
 
       - name: Bash syntax (ci scripts)
         run: |
@@ -78,7 +83,6 @@ jobs:
 
       - name: Target sha resolves on origin
         run: |
-          git fetch -q origin
           TARGET="$(git rev-parse --verify --quiet "${SHA:-refs/heads/main}^{commit}")" \
             || { echo "::error::$SHA is not a known commit"; exit 1; }
           echo "promoting $TARGET"
@@ -90,9 +94,19 @@ jobs:
     runs-on: [self-hosted, ci]
     timeout-minutes: 45
     steps:
+      # Same bare-sha limitation as validate: fetch main's full history, then
+      # hard-checkout the promoted sha so the build runs that commit's tree.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.sha }}
+          ref: main
+          fetch-depth: 0
+
+      - name: Checkout promoted sha
+        run: |
+          TARGET="$(git rev-parse --verify --quiet "${SHA:-refs/heads/main}^{commit}")" \
+            || { echo "::error::$SHA is not a known commit"; exit 1; }
+          git checkout --quiet "$TARGET"
+          git --no-pager log --oneline -1
 
       - name: Build/push per ci/images.manifest
         # Hash-gated (ci/images.manifest): unchanged contexts cost ~nothing,
@@ -156,14 +170,48 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NODE: ${{ inputs.node }}
+          SHA: ${{ inputs.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          BODY="Promote of \`${NODE}\` to \`${SHA}\` failed (run: ${RUN_URL}).
-          The revert job re-pinned \`deploy/${NODE}\` and redeployed the previous peg.
-          Investigate before re-promoting; the lab is running the pre-promote state."
+          # Deliberately raw REST calls via python3 instead of `gh`: gh is not
+          # installed on the self-hosted shannon runner and that host has no
+          # package manager, so depending on it would make the failure leg
+          # itself fail (exit 127 — saw this on the first real revert).
+          python3 - <<'PY'
+          import json, os, urllib.request
+
+          tok = os.environ["GH_TOKEN"]
+          base = "https://api.github.com/repos/" + os.environ["REPO"]
+          node, sha, run_url = os.environ["NODE"], os.environ["SHA"], os.environ["RUN_URL"]
+
+          def post(path, payload):
+              req = urllib.request.Request(
+                  base + path, data=json.dumps(payload).encode(), method="POST",
+                  headers={"Authorization": "Bearer " + tok,
+                           "Accept": "application/vnd.github+json",
+                           "Content-Type": "application/json"})
+              try:
+                  with urllib.request.urlopen(req) as r:
+                      return json.load(r)
+              except Exception as e:
+                  print(f"::error::GitHub API call failed: {e}")
+                  return None
+
           # the ci-deployment label may not exist on a fresh repo — create it
-          gh label create ci-deployment --color D93F0B --description "CI deployment failures" 2>/dev/null || true
-          gh issue create \
-            --title "promote ${NODE} FAILED — peg reverted to previous state" \
-            --body "$BODY" \
-            --label ci-deployment
+          post("/labels", {"name": "ci-deployment", "color": "D93F0B",
+                           "description": "CI deployment failures"})
+          issue = post("/issues", {
+              "title": f"promote {node} FAILED — peg reverted to previous state",
+              "body": (f"Promote of `{node}` to `{sha}` failed (run: {run_url}).\n"
+                       f"The revert job re-pinned `deploy/{node}` and redeployed "
+                       "the previous peg.\n"
+                       "Investigate before re-promoting; the lab is running the "
+                       "pre-promote state."),
+              "labels": ["ci-deployment"],
+          })
+          if not issue:
+              raise SystemExit(1)
+          print("alert issue filed:", issue.get("html_url"))
+          PY
