@@ -219,4 +219,12 @@ Flags: `--dry-run`, `--no-deploy`, `--no-issue`, `--to <sha>`.
   for mode query/pin/unpin; `ci-rollback.sh` records pins ("pin override");
   shannon fleet guard added to the promote workflow; Ansible `mgmt-stack`
   resolves the node's mode at converge time instead of pinning a deploy
-  branch.
+  branch. All four nodes' records transitioned to `main` and verified live
+  (promotes + pin/unpin drills on spark; fleet-guard refusal drilled; all
+  deploys probe-green).
+
+## See also
+
+- [deploy-monitoring-integration.md](deploy-monitoring-integration.md) —
+  Phase 4 (proposed): deploy episode metrics, deploy-aware alerts, and
+  health-gated deploys on top of this contract.
