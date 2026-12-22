@@ -14,7 +14,7 @@ There are two independent layers; both must be satisfied in sequence for a tool 
 | Layer | What it checks | Where enforced |
 |---|---|---|
 | 1. Identity (who are you?) | A valid credential — either an authentik OAuth2 access token (machine client_credentials or human device_code; P1.1), a static bearer token, or a session minted via `POST /login` from real LDAP/authentik credentials | FastMCP's built-in auth middleware on the `/mcp` route + our custom `LabAuthProvider.verify_token()` |
-| 2. Authorization (what may you do?) | The caller's role tier (`mcp-user` ⊂ `mcp-operator` ⊂ `mcp-admin`) is sufficient for each specific tool being called | Per-tool gate: `@mcp.tool(auth=_gate(ROLE_X))`, backed by FastMCP's `require_roles(...)` helper |
+| Layer 2. Authorization (what may you do?) | The caller's role tier (`mcp-user` ⊂ `mcp-developer` ⊂ `mcp-operator` ⊂ `mcp-admin`) is sufficient for each specific tool being called | Per-tool gate: `@mcp.tool(auth=_gate(ROLE_X))`, backed by FastMCP's `require_roles(...)` helper |
 
 A request that fails Layer 1 gets HTTP **401** before any tool logic runs. A request that passes Layer 1 but whose token lacks a required role never even *sees* the tool — FastMCP hides tools gated above your tier from `tools/list` and returns **"Unknown tool"** if you try to call one directly (verified live). This means an operator-tier client cannot probe which admin-only tools exist, unlike a naive "forbidden" response.
 
@@ -22,29 +22,32 @@ A request that fails Layer 1 gets HTTP **401** before any tool logic runs. A req
 
 ## Roles matrix
 
-Roles are **cumulative**: every higher tier implicitly carries all lower tiers' permissions. The gate on each tool is set at exactly the highest tier it needs; there is no per-tool allowlist beyond that single check.
+Roles are **cumulative**: every higher tier implicitly carries all lower tiers' permissions (`mcp-admin` ⊃ `mcp-operator` ⊃ `mcp-developer` ⊃ `mcp-user`). The gate on each tool is set at exactly the highest tier it needs; there is no per-tool allowlist beyond that single check.
 
-| Tool | Gate | mcp-user | mcp-operator | mcp-admin |
-|---|---|:--:|:--:|:--:|
-| `whoami` | `ROLE_USER` | ✅ | ✅ | ✅ |
-| `vault_health`, `vault_list_secrets` | none (auth only, **intentionally** ungated so any authenticated caller can see what exists) | ✅ | ✅ | ✅ |
+| Tool | Gate | mcp-user | mcp-developer | mcp-operator | mcp-admin |
+|---|---|:--:|:--:|:--:|:--:|
+| `whoami` | `ROLE_USER` | ✅ | ✅ | ✅ | ✅ |
+| `deploy_promote(node, sha?, confirm)` | **ROLE_DEVELOPER** + confirm + writes flag + `MCP_GITHUB_DEPLOY_TOKEN` | ❌ hidden | ✅* | ✅* | ✅* |
+| `vault_health`, `vault_list_secrets` | none (auth only, **intentionally** ungated so any authenticated caller can see what exists) | ✅ | ✅ | ✅ | ✅ |
 
 > Note: listing secret *paths* at base tier is a deliberate design choice — it lets agents discover what's available while the actual values stay admin-only. If you'd rather hide paths from non-admins too, change both tools to `_gate(ROLE_ADMIN)`.
-| `portainer_endpoints`, `portainer_containers`, `portainer_container_logs` | none | ✅ | ✅ | ✅ |
-| `authentik_users/apps/outposts` | none | ✅ | ✅ | ✅ |
-| `upsnap_devices`, `upsnap_ports` | none | ✅ | ✅ | ✅ |
-| `promql_query(_range)`, `prometheus_targets/rules` | none | ✅ | ✅ | ✅ |
-| `lab_http_get` (escape hatch, read-only GETs) | none | ✅ | ✅ | ✅ |
-| `vault_read_secret(path)` | **ROLE_ADMIN** | ❌ hidden | ❌ hidden | ✅ |
-| `vault_write_secret(path, data_json)` | ROLE_ADMIN + writes flag | ❌ | ❌ | ✅* |
-| `portainer_container_action(...)` | **ROLE_OPERATOR** + confirm + writes flag | ❌ hidden | ✅* | ✅* |
-| `upsnap_power_action(device_id, action, ...)` | **ROLE_OPERATOR** + confirm + writes flag | ❌ hidden | ✅* | ✅* |
-| `npm_hosts`, `npm_proxies`, `npm_certificates`, `npm_redirections` | **ROLE_OPERATOR** (+ needs `NPM_API_TOKEN`) | ❌ hidden | ✅† | ✅† |
+| `portainer_endpoints`, `portainer_containers`, `portainer_container_logs` | none | ✅ | ✅ | ✅ | ✅ |
+| `authentik_users/apps/outposts` | none | ✅ | ✅ | ✅ | ✅ |
+| `upsnap_devices`, `upsnap_ports` | none | ✅ | ✅ | ✅ | ✅ |
+| `promql_query(_range)`, `prometheus_targets/rules` | none | ✅ | ✅ | ✅ | ✅ |
+| `lab_http_get` (escape hatch, read-only GETs) | none | ✅ | ✅ | ✅ | ✅ |
+| `vault_read_secret(path)` | **ROLE_ADMIN** | ❌ hidden | ❌ hidden | ❌ hidden | ✅ |
+| `vault_write_secret(path, data_json)` | ROLE_ADMIN + writes flag | ❌ | ❌ | ❌ | ✅* |
+| `portainer_container_action(...)` | **ROLE_OPERATOR** + confirm + writes flag | ❌ hidden | ❌ hidden | ✅* | ✅* |
+| `upsnap_power_action(device_id, action, ...)` | **ROLE_OPERATOR** + confirm + writes flag | ❌ hidden | ❌ hidden | ✅* | ✅* |
+| `npm_hosts`, `npm_proxies`, `npm_certificates`, `npm_redirections` | **ROLE_OPERATOR** (+ needs `NPM_API_TOKEN`) | ❌ hidden | ❌ hidden | ✅† | ✅† |
 
 \* "✅*" = passes the role gate; mutating tools are additionally subject to the server writes flag (`MCP_ALLOW_WRITES=1` in production) and/or a per-call `confirm=true`. See [Safety model](#safety-model).
 † "✅†" = passes the role gate **and returns live data on shannon** — `NPM_API_TOKEN` is configured in `.env` (365-day token minted 2026-09-18, valid until ~2027-09-18; re-mint procedure below if it ever expires). Until such a token exists, these tools return setup instructions instead of data. All four verified end-to-end via MCP on 2026-09-18.
 
-Role names are configurable via env vars (`MCP_ROLE_USER`, `MCP_ROLE_OPERATOR`, `MCP_ROLE_ADMIN`) with defaults `mcp-user` / `mcp-operator` / `mcp-admin`; changing them requires updating every client's expectations accordingly.
+Role names are configurable via env vars (`MCP_ROLE_USER`, `MCP_ROLE_DEVELOPER`, `MCP_ROLE_OPERATOR`, `MCP_ROLE_ADMIN`) with defaults `mcp-user` / `mcp-developer` / `mcp-operator` / `mcp-admin`; changing them requires updating every client's expectations accordingly.
+
+The **developer tier** (added 2026-12-19, the pilot for developer-only permissions) exists so a developer — human or agent — can *ship* (`deploy_promote`) without being able to touch Vault secrets, mutate containers, or cut over GitOps. It's exactly one tool today; new developer-appropriate tools (e.g. future `deploy_rollback` after the operator/agent split matures) hang off the same gate. Its deploy capability is bounded further by the GitHub credential it uses: `MCP_GITHUB_DEPLOY_TOKEN` is a fine-grained PAT scoped to this repo with **Actions: read/write only** — it can dispatch the Promote workflow and nothing else (no contents, no admin, no secrets).
 
 ---
 
@@ -78,14 +81,15 @@ Role assignment comes from **group membership**, not per-user config:
 | authentik group name (env-overridable) | Grants tier |
 |---|---|
 | `mcp-users` (`MCP_GROUP_USER`) | mcp-user |
-| `mcp-operators` (`MCP_GROUP_OPERATOR`) | mcp-operator (+ user) |
-| `lab-admins`, `mcp-admins` (`MCP_GROUP_ADMIN`) | mcp-admin (+ operator + user) |
+| `mcp-developers` (`MCP_GROUP_DEVELOPER`) | mcp-developer (+ user) — deploy-only tier |
+| `mcp-operators` (`MCP_GROUP_OPERATOR`) | mcp-operator (+ developer + user) |
+| `lab-admins`, `mcp-admins` (`MCP_GROUP_ADMIN`) | mcp-admin (+ operator + developer + user) |
 
-**Current real state of the directory (updated 2026-12-17, P1):** the MCP-relevant groups that exist in goauthentik are **`lab-admins`** (members `labadmin`, `matr`, `akadmin`), **`mcp-operators`** (member `mcp-tier-test2`), and the base/placeholder **`mcp-users`** (empty; reserved for base-tier users who need no elevated tools). `mcp-admins` is configured in `.env` (`MCP_GROUP_ADMIN=lab-admins,mcp-admins`) but is currently empty. So today the tier split is: `lab-admins` members → full `mcp-admin`; `mcp-operators` members → `mcp-operator`; everyone else who can bind → base `mcp-user` only. To grant an intermediate role to someone who should not read Vault secrets, add them to `mcp-operators` (Directory → Groups) — no code change or rebuild needed; if a new group name is preferred, append it to `MCP_GROUP_OPERATOR` in `~/gateway-stack/.env`.
+**Current real state of the directory (updated 2026-12-19, developer-role pilot):** MCP-relevant groups in goauthentik are **`lab-admins`** (members `labadmin`, `akadmin` — `matr` moved out to `mcp-developers` as the pilot developer), **`mcp-developers`** (member `matr`), **`mcp-operators`** (member `mcp-tier-test2`), and the base/placeholder **`mcp-users`** (empty). `mcp-admins` is configured in `.env` (`MCP_GROUP_ADMIN=lab-admins,mcp-admins`) but is currently empty. Tier split today: `lab-admins` → full `mcp-admin`; `mcp-operators` → `mcp-operator`; `mcp-developers` → `mcp-developer` (read + `deploy_promote` only); everyone else who can bind → base `mcp-user`. Grant deploy ability by adding a user to `mcp-developers` (Directory → Groups) — no code change or rebuild needed. `labadmin`/`akadmin` are deliberately NOT in developer groups (admin is cumulative and already covers deploy).
 
 > ⚠️ **LDAP outpost app-access gate (verified 2026-12-17, P1):** the goauthentik LDAP outpost does not just check the password — every bind is also gated on **access to the `ldap-service` application** (see the P1 section below). A user with a valid password but *no* `ldap-service` app access is denied with LDAP code 50 (`insufficientAccessRights`), which `lab_mcp` surfaces as a uniform 401 "LDAP bind failed". This is why "can log in but gets 50" is a *policy* problem, not a credential problem.
 
-> ⚠️ **LDAP cache gotcha (verified 2026-09-18):** goauthentik's LDAP provider runs with cached search mode; group memberships written directly into its Postgres database do NOT appear via LDAP until the server is restarted (`docker restart authentik_server`). A test account inserted at DB level initially logged in as base-tier only and showed all four `npm_*` tools hidden ("Unknown tool"); after restarting `authentik_server`, the same login returned full admin tier and live NPM data through MCP. If a user "can log in but has no roles", check this first before suspecting the mapping code.
+> ⚠️ **LDAP cache gotcha (verified 2026-09-18; superseded detail 2026-12):** goauthentik's LDAP provider runs with cached search mode; new group memberships do NOT appear via LDAP until the cache is refreshed. The fix that works is **`docker restart ldap_outpost`** — the Go outpost process holds the in-memory object cache, and restarting `authentik_server` alone does not clear it (the 2026-09-18 note suggesting `authentik_server` was the fix was wrong; restart the *outpost*). If a user "can log in but has no roles", check this first before suspecting the mapping code.
 
 A user who is a member of none of these groups still gets the base `mcp-user` tier on successful login — this keeps "can authenticate" and "has any MCP access at all" decoupled, so you can grant read-only visibility broadly without accidentally granting write capability. If group lookup itself fails (e.g., wrong search base DN), the server logs a warning but still grants base tier rather than denying outright.
 
@@ -486,3 +490,41 @@ Symptom: VS Code Copilot agents repeatedly failed against `lab-gateway` with aut
 **Known limitation — no refresh_token from device grants:** authentik 2026.8.2's device-code grant returns **no `refresh_token`** even when `offline_access` is requested — the scope is silently dropped (the granted JWT scope stays `profile openid`), and the property-mapping/flow internals that control this are not reachable via the internal API from LAN clients (would need the authentik admin UI to change). Consequence: when the 24h access token expires, the *next proxy start* shows one approval challenge (now auto-opened, and the approval code TTL is 24h so there is no more 60s race), rather than a fully silent refresh. The proxy's no-refresh-token WARNING makes this visible.
 
 **Identity note:** approvals during 2026-12-19 priming went through as `akadmin` (the browser's authenticated authentik session), not the intended lower-privilege account — fine for the operator's own machine, but remember the cached subject determines the visible tool tier.
+
+---
+
+## Deploy permissions for developers (2026-12-19 pilot)
+
+The first non-admin *capability* tier. Motivation: agents (OpenHands, Copilot) and human developers need to **ship** (`deploy_promote`) but must never touch Vault secret values, mutate containers, cut over GitOps, or power-cycle hardware.
+
+### The tool: `deploy_promote(node, sha?, confirm)`
+
+- **Gate:** `ROLE_DEVELOPER` + per-call `confirm=true` + server `MCP_ALLOW_WRITES=1` + `MCP_GITHUB_DEPLOY_TOKEN` configured. Four independent checks; any one failing denies.
+- **What it does:** POSTs `workflow_dispatch` to `.github/workflows/promote.yml` (`{ref: "main", inputs: {node, sha}}`). Empty `sha` = deploy the `main` tip per the node's mode (main-by-default or pinned — promote.yml resolves the sha). It **starts** a deploy; it does not wait for completion. Watch: `gh run list --workflow promote.yml` or the MCP gitops/portainer tools after the fact.
+- **Node allowlist:** `spark | fermi | oppy | shannon` — anything else is rejected before any network call. shannon gets a fleet-last warning in the response text.
+- **Audit:** every dispatch prints an `AUDIT` line (subject, node, sha, confirm) to the server log.
+
+### The credential: `MCP_GITHUB_DEPLOY_TOKEN` (least privilege)
+
+Fine-grained PAT scoped to **this repo only**, permissions **Actions: read/write — nothing else** (no contents, no metadata beyond required, no admin, no secrets). It can *start deploys* and cannot read or modify code. Storage: Vault `secret/lab-mcp-github-deploy` → rendered into `~/gateway-stack/.env` on shannon. Rotation: mint a new PAT, update Vault + `.env`, redeploy the mcp service. If the token leaks, the blast radius is "someone can kick off promotes" — annoying, not a compromise (promote itself validates and probes).
+
+### Per-user delegation (humans) — recommended pattern
+
+The machine token is *not* how developers should deploy. Each developer logs in as **themselves** so the AUDIT line names a person, not a service account:
+
+1. `POST http://shannon.local:9100/login` with LDAP credentials → short-lived session JWT carrying the user's tier (from `mcp-developers` membership).
+2. Call `deploy_promote` with that session token.
+
+Or, for interactive/agent clients already using the device flow: `scripts/lab-mcp-device-login.py` (authenticates as the logged-in user; tier = their groups). The device-flow proxy caches the subject for 24h — that cached subject is what `deploy_promote` audits as.
+
+### OpenHands machine token (service account)
+
+`lab-mcp-openhands` was **downgraded from admin to `mcp-developer` tier** as part of this pilot: the shared OpenHands sandbox token can read observability data and run `deploy_promote`, but Vault reads, container actions, UPS power, and npm config are all denied. Rationale: OpenHands sessions run unattended agent loops; a leaked sandbox token should not be an admin credential. Developers acting *through* OpenHands get personal attribution by using the login/device-flow path above rather than the mounted sandbox token.
+
+### Rollout / verification checklist
+
+- [ ] Fine-grained PAT minted (repo-scoped, Actions rw only) → Vault `secret/lab-mcp-github-deploy` → `~/gateway-stack/.env` (`MCP_GITHUB_DEPLOY_TOKEN=…`)
+- [ ] `MCP_GROUP_DEVELOPER=mcp-developers` added to `~/gateway-stack/.env`; group appended to the "MCP LDAP Access — Allow MCP Tier Groups" policy (uuid `38508275-cd3b-4b06-af2c-8cdc4430e5db`)
+- [ ] authentik group `mcp-developers` created; `matr` added (removed from `lab-admins`); `docker restart ldap_outpost`
+- [ ] `lab-mcp-openhands` OAuth client roles restricted to developer tier
+- [ ] Redeploy mcp (`hosts/shannon/deploy-mcp.sh`), then drills: `whoami` per tier; developer denied `vault_read_secret`/`portainer_container_action` (Unknown tool); `deploy_promote` on spark with `confirm=true` dispatches and the run goes green

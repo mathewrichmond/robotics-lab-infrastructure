@@ -28,14 +28,15 @@ Auth model (two layers):
          as LDAP logins); the branch is disabled unless client id/secret are configured.
   Layer 2 — WHAT you may do. Roles are carried in AccessToken.claims["roles"] and enforced
      per tool with FastMCP's require_roles(): mcp-user (read-only status + own info),
-     mcp-operator (+ NPM reads, container restarts, UPSNap power ops), mcp-admin (+ secret
-     values & config writes). Destructive tools additionally require confirm=true AND
+     mcp-developer (+ deploy_promote: trigger promote.yml deploys), mcp-operator (+ NPM
+     reads, container restarts, UPSNap power ops), mcp-admin (+ secret values & config
+     writes). Destructive tools additionally require confirm=true AND
      MCP_ALLOW_WRITES=1; otherwise they refuse with an explanatory error.
 
 Role groups come from authentik/LDAP group membership: a user whose LDAP entry is member
-of "mcp-users" gets the base role; "mcp-operators"/"mcp-admins" grant higher tiers.
-Group names are configurable via MCP_GROUP_* env vars so the lab can rename them without
-a code change.
+of "mcp-users" gets the base role; "mcp-developers"/"mcp-operators"/"mcp-admins" grant
+higher tiers. Group names are configurable via MCP_GROUP_* env vars so the lab can rename
+them without a code change.
 """
 
 from __future__ import annotations
@@ -118,6 +119,7 @@ TLS_VERIFY = _env("LAB_MCP_TLS_VERIFY", "false").strip().lower() in ("1", "true"
 
 # --- role / LDAP configuration -------------------------------------------------------
 ROLE_USER = _env("MCP_ROLE_USER", "mcp-user")          # base read-only tier (always granted)
+ROLE_DEVELOPER = _env("MCP_ROLE_DEVELOPER", "mcp-developer")  # + deploy_promote (trigger promote.yml)
 ROLE_OPERATOR = _env("MCP_ROLE_OPERATOR", "mcp-operator")  # + NPM reads, container ops, UPSNap power
 ROLE_ADMIN = _env("MCP_ROLE_ADMIN", "mcp-admin")        # + secret values & config writes
 
@@ -140,8 +142,21 @@ def _ldap_subtree_scope() -> int:
             return v
     return 2
 LDAP_GROUP_USER = _env("MCP_GROUP_USER", "mcp-users")
+LDAP_GROUP_DEVELOPER = _env("MCP_GROUP_DEVELOPER", "mcp-developers")
 LDAP_GROUP_OPERATOR = _env("MCP_GROUP_OPERATOR", "mcp-operators")
 LDAP_GROUP_ADMIN = _env("MCP_GROUP_ADMIN", "mcp-admins")
+
+# --- GitHub deploy dispatch (deploy_promote) ------------------------------------------
+# Fine-grained PAT scoped to the infra repo with Actions: read/write ONLY (no contents
+# write — the PAT can START a promote run, nothing else). Held server-side only; never
+# exposed to callers. promote.yml's own pushes use the runner's creds, so the developer
+# permission boundary holds even though the dispatch identity is this token.
+MCP_GITHUB_DEPLOY_TOKEN = _env("MCP_GITHUB_DEPLOY_TOKEN")
+GITHUB_DISPATCH_REPO = _env("LAB_MCP_GITHUB_REPO", "mathewrichmond/robotics-lab-infrastructure")
+GITHUB_DISPATCH_WORKFLOW = _env("LAB_MCP_GITHUB_WORKFLOW", "promote.yml")
+GITHUB_API_BASE = _env("LAB_MCP_GITHUB_API", "https://api.github.com").rstrip("/")
+# Nodes promotable via deploy_promote — must match promote.yml's `node` choice input.
+DEPLOY_NODES = ("spark", "fermi", "oppy", "shannon")
 
 SESSION_TTL_SECONDS = int(_env("LAB_MCP_SESSION_TTL", str(8 * 3600)))
 
@@ -221,9 +236,11 @@ def err(status: int, payload: Any) -> str:
 def _role_set(role: str) -> list[str]:
     """Cumulative role set for a tier (higher tiers include all lower ones)."""
     if role == ROLE_ADMIN:
-        return [ROLE_USER, ROLE_OPERATOR, ROLE_ADMIN]
+        return [ROLE_USER, ROLE_DEVELOPER, ROLE_OPERATOR, ROLE_ADMIN]
     if role == ROLE_OPERATOR:
-        return [ROLE_USER, ROLE_OPERATOR]
+        return [ROLE_USER, ROLE_DEVELOPER, ROLE_OPERATOR]
+    if role == ROLE_DEVELOPER:
+        return [ROLE_USER, ROLE_DEVELOPER]
     return [ROLE_USER]
 
 
@@ -249,7 +266,7 @@ def parse_static_tokens() -> dict[str, tuple[str, list[str]]]:
         role = (role.strip() or default_role).lower()
         if not token:
             continue
-        known_tiers = {t.lower(): t for t in (ROLE_USER, ROLE_OPERATOR, ROLE_ADMIN)}
+        known_tiers = {t.lower(): t for t in (ROLE_USER, ROLE_DEVELOPER, ROLE_OPERATOR, ROLE_ADMIN)}
         tier_name = next((v for k, v in known_tiers.items() if k == role), None)
         if tier_name is None:  # fail-closed on a typo'd role name rather than guessing admin
             print(f"[lab-mcp-server] WARNING: static token entry has unknown role {role!r} — granting base tier only.")
@@ -357,9 +374,11 @@ def ldap_verify(username: str, password: str) -> list[str] | None:
                 return False
 
             if _dn_has_group(lowered, LDAP_GROUP_ADMIN):
-                roles = [ROLE_USER, ROLE_OPERATOR, ROLE_ADMIN]
+                roles = _role_set(ROLE_ADMIN)
             elif _dn_has_group(lowered, LDAP_GROUP_OPERATOR):
-                roles = [ROLE_USER, ROLE_OPERATOR]
+                roles = _role_set(ROLE_OPERATOR)
+            elif _dn_has_group(lowered, LDAP_GROUP_DEVELOPER):
+                roles = _role_set(ROLE_DEVELOPER)
             break  # first base that resolved the user wins
     except Exception as exc:  # noqa: BLE001 - membership lookup is best-effort; bind already proved identity
         print(f"[lab-mcp-server] LDAP group search failed (granting base tier only): {exc}")
@@ -433,11 +452,13 @@ def _oauth_roles_from_groups(groups: Any) -> list[str] | None:
     def _hit(spec: str) -> bool:
         return any(s.strip().lower() in names for s in spec.split(",") if s.strip())
     if _hit(LDAP_GROUP_ADMIN):
-        return [ROLE_USER, ROLE_OPERATOR, ROLE_ADMIN]
+        return _role_set(ROLE_ADMIN)
     if _hit(LDAP_GROUP_OPERATOR):
-        return [ROLE_USER, ROLE_OPERATOR]
+        return _role_set(ROLE_OPERATOR)
+    if _hit(LDAP_GROUP_DEVELOPER):
+        return _role_set(ROLE_DEVELOPER)
     if _hit(LDAP_GROUP_USER):
-        return [ROLE_USER]
+        return _role_set(ROLE_USER)
     return None
 
 
@@ -1105,6 +1126,67 @@ async def portainer_container_logs(container_id: str, tail_lines: int = Field(de
     text = payload if isinstance(payload, str) else json.dumps(payload)[:20_000]
     text = _decode_docker_stream(text)
     return text[-40_000:]
+
+# ---------------------------------------------------------------------- deploy tools --
+
+
+@mcp.tool(auth=_gate(ROLE_DEVELOPER))
+async def deploy_promote(
+    node: str,
+    sha: str = Field(default="", description="Optional 40-char commit sha; empty = node mode (promotes the node's current tracking ref)."),
+    confirm: bool = False,
+) -> str:
+    """Trigger a deploy promote for one node — the ONLY way code reaches a host (peg-model v2).
+
+    Dispatches the `promote.yml` workflow (validate → build → repin deploy/<node> → forced
+    GitOps redeploy → probe suite). DESTRUCTIVE — requires mcp-developer role,
+    confirm=true, AND MCP_ALLOW_WRITES=1 (server-side). A run takes ~8-10 minutes; watch it
+    with `gh run list --workflow promote.yml` or the gitops_workflows() target layer.
+    A FAILED promote files a ci-deployment alert issue — roll back with
+    scripts/ci-rollback.sh (operator) before retrying. Shannon deploys LAST fleet-wide:
+    a shannon promote refuses while any other node's promote is in flight (the workflow
+    guard, not this tool). Cutover and rollback scripts remain operator-only.
+    """
+    blocked = require_writes(f"deploy promote {node}")
+    if blocked or not confirm:
+        raise PermissionError(blocked or f"confirm=true required to promote node {node!r}.")
+    node_l = node.strip().lower()
+    if node_l not in DEPLOY_NODES:
+        raise ValueError(f"unknown node {node!r}; valid nodes: {', '.join(DEPLOY_NODES)}")
+    sha = sha.strip()
+    if sha and not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError(f"sha must be empty or a full 40-char commit sha, got {sha!r}")
+    if not MCP_GITHUB_DEPLOY_TOKEN:
+        raise RuntimeError(
+            "server has no MCP_GITHUB_DEPLOY_TOKEN — an operator must configure a fine-grained PAT "
+            "(repo-scoped, Actions: read/write only) on the mcp container env before deploys can dispatch."
+        )
+    inputs: dict[str, str] = {"node": node_l}
+    if sha:
+        inputs["sha"] = sha
+    code, payload = await request(
+        "POST", GITHUB_API_BASE,
+        f"repos/{GITHUB_DISPATCH_REPO}/actions/workflows/{GITHUB_DISPATCH_WORKFLOW}/dispatches",
+        headers={
+            "Authorization": f"Bearer {MCP_GITHUB_DEPLOY_TOKEN}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+        json_body={"ref": "main", "inputs": inputs},
+    )
+    if code not in (200, 201, 204):
+        return err(code, payload)
+    # Audit line on the server log: who dispatched, at what target (token identity is
+    # the PAT — the caller identity lives in the auth logs / lab_mcp_auth_total).
+    print(f"[lab-mcp-server] AUDIT deploy_promote: node={node_l} sha={sha or '(node mode)'} dispatch={code}")
+    out = (
+        f"promote dispatched: node={node_l} sha={sha or '(node mode)'} ref=main. "
+        f"The run takes ~8-10 min — watch it with `gh run list --workflow promote.yml` "
+        f"or gitops_workflows(name=\"{node_l}-stack\") (target layer)."
+    )
+    if node_l == "shannon":
+        out += " NOTE: shannon is the fleet's last deploy target — a forced redeploy bounces the gateway ~30-60s and Vault returns sealed (auto-unsealed by the pipeline)."
+    return out
 
 
 @mcp.tool(auth=_gate(ROLE_OPERATOR))

@@ -63,7 +63,10 @@ class MockBackend:
 
     async def _fake_request(self, method, base_url, path, *, headers=None, json_body=None, params=None):
         self.calls.append((method.upper(), base_url, path))
+        # Match against the full URL the real httpx client would build, so a caller
+        # passing a prefixed base (e.g. https://api.github.com) still routes on path.
+        full_url = base_url.rstrip("/") + "/" + path.lstrip("/")
         for (m, sub), resp in self.routes.items():
-            if m == method.upper() and sub in path:
+            if m == method.upper() and (sub in path or sub in full_url):
                 return resp
-        raise AssertionError(f"unexpected request {method} {base_url}{path}")
+        raise AssertionError(f"unexpected request {method} {full_url}")
