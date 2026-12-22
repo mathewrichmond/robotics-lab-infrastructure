@@ -15,9 +15,9 @@
 # What it does (fast, quiet, every 30 min via com.shannon.diskguard):
 #   1. docker builder prune -f   -> keeps the build cache at ~0
 #   2. docker system prune -f    -> removes dangling images/networks (cache growth)
-#   3. fstrim inside the VM      -> returns unallocated blocks to APFS (only
-#      on mounts that exist; the rebuilt single-disk VM has no /mnt/lima-colima
-#      datadisk, so the old trim path is dead code as of 2026-12-22)
+#   3. fstrim / inside the VM    -> returns unallocated blocks to APFS (the
+#      rebuilt single-disk VM has no /mnt/lima-colima datadisk; / is the only
+#      trimmable mount as of 2026-12-22)
 #   4. reports VM image/APFS sizes to the log
 #   5. loud log + macOS notification when APFS free < 5Gi (warn) / < 1Gi (emerg)
 #
@@ -62,12 +62,13 @@ mkdir -p "$LOGDIR"
       echo "system prune: failed"
     fi
 
-    # 2) fstrim every real mount inside the VM (via the proven tee-script
-    #    pattern; colima ssh swallows inline multi-commands). Mounts are
-    #    discovered from /proc/mounts so this works on both the old
-    #    datadisk layout and the rebuilt single-disk VM.
+    # 2) fstrim the VM's root filesystem (via the proven tee-script pattern;
+    #    colima ssh swallows inline multi-commands). The rebuilt single-disk
+    #    VM stores everything on /, so / is the only mount worth trimming —
+    #    the overlayfs/tmpfs/cidata mounts either don't support discard or
+    #    back onto it. Verified live 2026-12-21: / trims ~1.7GiB.
     if printf '%s\n' '#!/bin/sh' \
-         'for m in $(awk "{print \$2}" /proc/mounts | grep -E "^/(mnt|var|home)" | sort -u); do fstrim -v "$m" 2>/dev/null; done' \
+         'fstrim -v / 2>/dev/null || echo "/: discard unsupported"' \
          'sync' \
          | colima ssh sudo tee /tmp/dg-trim.sh >/dev/null 2>&1; then
       colima ssh sudo sh /tmp/dg-trim.sh 2>&1 | sed 's/^/fstrim: /' || echo "fstrim: (no output)"
