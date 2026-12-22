@@ -51,7 +51,7 @@ python3 mcp.py gitops_workflow '{"id":10}'               # spark workflow status
 python3 mcp.py promql_query '{"promql":"count(up)"}'     # scrape target health
 python3 mcp.py portainer_containers '{"endpoint_id":4}'  # containers on spark
 ```
-Auth: the `lab-mcp` OpenHands service bearer token (admin tier; writes are enabled server-side but destructive actions still need `confirm=true` per call — see `docs/mcp-auth-model.md`). GitOps deploys flow through Portainer → the workflows, not through this token.
+Auth: the `lab-mcp-openhands` OpenHands service bearer token. **Token tier (since the developer-role pilot, 2026-12-19): `mcp-developer`** — the OpenHands machine token can read everything and run deploys (`deploy_promote`) but NOT operator/admin mutations (Vault writes, container actions, UPS power). Developers deploy with their **own** identity: log in via `POST /login` (username/password → short-lived JWT carrying the tier groups from LDAP/authentik), then call `deploy_promote(node, confirm=true)` — see `docs/mcp-auth-model.md` (roles matrix + per-user delegation). Per-call safety: destructive actions still need `confirm=true`, and the server-side `MCP_ALLOW_WRITES` flag must be set for any write tool. GitOps deploys flow through the Promote workflow → Portainer → the workflows, not through the token itself.
 
 > **2026-12-17 incident (access unification P0):** the previous admin MCP token was **leaked publicly** — OpenHands' unauthenticated `GET /api/settings` echoed the MCP `api_key` (the token was mounted into every agent session and registered as an SHTTP server). The token was rotated on 2026-12-17 (old value now 401s), OpenHands re-pointed at a **dedicated service token** (separate from the break-glass admin token in `.env`), and all consumer files updated (`agent-tools/mcp-token`, `mcpconfig/config.toml`, `home/config.toml`, `state/settings.json`). Closing the leak vector (authentik OIDC login gate in front of OpenHands) was delivered and verified on 2026-12-17 — see [OpenHands SSO gate — troubleshooting](#openhands-sso-gateauth-2026-12-17).
 
@@ -69,14 +69,14 @@ Changes go through a **pull request**: open a PR against `robotics-lab-infrastru
 
 ## GitOps deploys via OpenHands (agent loop)
 
-The OpenHands agent can edit the repo and open PRs (the merge half of the loop). **It does not deploy** — deploys are deliberate promotes by an operator (or an explicit promote request from the user), because merge ≠ deploy since the peg-model cutover (2026-12).
+The OpenHands agent can edit the repo, open PRs (the merge half of the loop), **and trigger deploys** via the MCP `deploy_promote` tool (the developer-role pilot, 2026-12-19). Merge still deploys nothing by itself — shipping requires an explicit promote.
 
 **The loop:**
 1. **Edit** — the infra repo is mounted read-write in the sandbox at `/home/user/lab-repo` (live virtiofs bind of the Mac clone). Target files: `hosts/spark-902f/docker-compose.yml`, `hosts/oppy/docker-compose.yml`, `hosts/fermi/docker-compose.yml` (+ `agent-compose.yml`, per-service `env_file:` targets).
 2. **Commit + push a branch, open a PR** — `git -C /home/user/lab-repo checkout -b <topic> && git commit -am "…" && git push -u origin <topic> && gh pr create …`. Credentials: repo-local helper (`/home/user/lab-repo/.git/gw-credentials`, PAT) + identity from OpenHands settings (`git_user_name` / `git_user_email`).
 3. **Merge** (once `CI PR Validate` is green) — code lands on `main`; **nothing deploys yet**. Telling the user "deployed" at this point is wrong.
-4. **Promote** — an operator runs the **Promote** workflow (Actions → Promote: node + sha) or `scripts/ci-promote.sh <node> <sha>`. The agent may run it only when the user explicitly asks; verify with `gh run list --workflow promote.yml` and `scripts/ci-postdeploy-tests.sh --node <node>`, then spot-check `mcp.py portainer_containers '{"endpoint_id":4}'` (4=spark, 5=fermi, 6=oppy) to confirm the container set on the host.
-5. **Roll back** — `scripts/ci-rollback.sh <node>` (previous peg; `--to <sha>` for an exact target). An alert issue fires first; read it for the current incident state.
+4. **Deploy (promote)** — preferred path for agents: `python3 mcp.py deploy_promote '{"node":"spark","confirm":true}'` (or `sha` for an exact target). This dispatches the Promote workflow with a least-privilege GitHub token that can only start deploys. Watch with `gh run list --workflow promote.yml`, then `scripts/ci-postdeploy-tests.sh --node <node>`, then spot-check `mcp.py portainer_containers '{"endpoint_id":4}'` (4=spark, 5=fermi, 6=oppy). The GitHub Action "Promote" (Actions → Promote) and `scripts/ci-promote.sh <node> <sha>` remain the operator/manual equivalents.
+5. **Roll back** — `scripts/ci-rollback.sh <node>` (previous peg; `--to <sha>` for an exact target). An alert issue fires first; read it for the current incident state. Rollback stays an **operator** action (not exposed over MCP).
 
 **Gotchas:**
 - Removing a service from a host compose → the workflow's `up` stops+removes its container. Dynamically-spawned containers (OpenHands runtime sandboxes, ad-hoc `docker run`s) are NOT compose services — remove those over the mounted ssh key instead (`ssh -o BatchMode=yes spark-labadmin 'docker rm …'`).
