@@ -48,6 +48,7 @@ groups:
           or absent(up{job="gateway"})
           or absent(up{job="prometheus"})
           or absent(up{job="lab-mcp"})
+          or absent(up{job="litellm"})
         for: 5m
         labels:
           severity: critical
@@ -56,8 +57,8 @@ groups:
           summary: "Prometheus scrape job vanished"
           description: >-
             A stable lab scrape job (vllm/fermi/gateway/lab-mcp/oppy/
-            prometheus/spark) has no series at all — its scrape config or
-            target set disappeared. Diff the rendered prometheus-config
+            prometheus/spark/litellm) has no series at all — its scrape config
+            or target set disappeared. Diff the rendered prometheus-config
             against hosts/shannon and check for a recent bad deploy.
 
   - name: lab-targets-vllm

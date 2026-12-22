@@ -102,9 +102,26 @@ litellm_settings:
   # max_tokens so prompt+completion fits the SMALLEST window in the group
   # (oppy's 98304), making every request valid on both nodes. Prompt-side
   # overflow stays the pre-call context check's job (routes those to spark).
+  #
+  # Inference telemetry (added 2026-12-22, Phase 1 metadata-only): this
+  # callback (plugins/inference_telemetry.py) captures per-query METADATA
+  # (no prompt/response text) into fermi's nas_postgres — db `litellm`,
+  # day-partitioned `inference_telemetry` table — for the lab's first
+  # in-house datasets. Async + batched + fail-open (DB outage = telemetry
+  # gap, never an inference outage). Credentials: DATABASE_URL comes from
+  # /var/lab/gitops/shannon.env (node + gateway mirror copies); the logger
+  # stays inert when it is unset. Full design: docs/inference-telemetry.md.
   callbacks:
     - qwen_reasoning_effort_map.reasoning_effort_remapper
     - completion_window_guard.completion_window_guard
+    - inference_telemetry.inference_telemetry_logger
+  # Metrics endpoint auth (added 2026-12-22): /metrics was master-key-gated
+  # (401), which Prometheus cannot scrape without the secret templated into
+  # its config. Disable the gate so the gateway Prometheus scrapes litellm_*
+  # (job "litellm" in provisioning/ansible/templates/prometheus.yml.j2). The
+  # endpoint stays LAN-internal (:4000 is not proxied through NPM) and
+  # exposes counters only — no request content.
+  require_auth_for_metrics_endpoint: false
 
 router_settings:
   # Smart single-interface routing across the two nodes (reworked 2026-12-18
