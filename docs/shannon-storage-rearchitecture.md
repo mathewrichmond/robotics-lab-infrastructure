@@ -1,6 +1,6 @@
 # Shannon Storage & Deployment Re-Architecture
 
-**Status**: PROPOSED — design document for discussion
+**Status**: IN PROGRESS — Change 1 ✅ implemented 2026-12-21 (`feat/shannon-durable-volumes`); remainder proposed
 **Origin**: 2026-12-21 lab checkup; triggered by three incidents:
 1. **2026-10-04**: Colima VM disk filled → corruption → 1.5-day rebuild
 2. **2026-12-20**: Disk-full cleanup wiped Portainer CE GitOps control plane
@@ -66,6 +66,14 @@ volumes:
 | `gateway-stack_portainer_edge_data` | `~/gateway-data/portainer-edge/` | ~5 MB | Edge agent state |
 
 **Migration path**: For each volume, `docker run --rm -v <volume>:/src -v ~/gateway-data/<dest>:/dst alpine cp -a /src/. /dst/` while the service is stopped, then update the compose and redeploy.
+
+> **✅ IMPLEMENTED 2026-12-21** (branch `feat/shannon-durable-volumes`): all five
+> live volumes (portainer, npm-db, prometheus, upsnap, upsnap-keys) migrated to
+> `~/gateway-data/` host binds; `portainer_edge_data` did not survive the
+> 2026-12-20 wipe (the controller re-registered the agent) and was not migrated.
+> `hosts/shannon/docker-compose.yml` + `controller-compose.yml` carry absolute
+> paths; `backup-gateway.sh` skips the volume tar when no `gateway-stack_*`
+> volumes remain and the empty-run canary moved to the macstate step.
 
 **Benefit**: A `colima delete && colima start` becomes a 10-minute recovery instead of a 1.5-day rebuild. The VM disk can fill without destroying state.
 

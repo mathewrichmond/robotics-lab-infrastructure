@@ -55,7 +55,11 @@ services:
     volumes:
       # Docker socket — inside Colima's Linux VM, dockerd listens at /var/run/docker.sock.
       - /var/run/docker.sock:/var/run/docker.sock
-      - portainer_data:/data
+      # Durable host bind (2026-12-21 re-architecture): migrated off the
+      # in-VM named volume gateway-stack_portainer_data via cp-while-live into
+      # ~/gateway-data/portainer. GitOps config (endpoints, stacks, users,
+      # deploy history) now survives `colima delete`.
+      - /Users/labadmin/gateway-data/portainer:/data   # durable host bind (2026-12-21 re-architecture): migrated off the in-VM named volume gateway-stack_portainer_data via cp-while-live. GitOps config (endpoints, stacks, users, deploy history) now survives `colima delete`.
       # GitOps env-file mount (D3, 2026-10-06): Portainer executes compose
       # projects for GitOps edge deploys IN THIS CONTAINER (docker CLI over
       # the edge docker proxy), so per-host env_file host paths
@@ -86,12 +90,10 @@ networks:
     external: true
     name: shannon-stack_lab_network
 
-volumes:
-  # Pinned LIVE names (pre-GitOps project "gateway-stack") — see the big
-  # comment in docker-compose.yml's volumes section. Never unpin.
-  portainer_data:
-    name: gateway-stack_portainer_data
-  # portainer_edge_data intentionally dropped 2026-12-21 with the retired
-  # gateway edge agent; the old volume is gone from the daemon (it was a
-  # restart-loop source after retirement). Never recreate this service without
-  # re-reading the retirement note above.
+volumes: {}
+  # (2026-12-21 re-architecture) portainer_data migrated to the durable host
+  # bind /Users/labadmin/gateway-data/portainer (see the service volumes above).
+  # The named volume gateway-stack_portainer_data is retired; keep it on the
+  # daemon until a backup run confirms the new path. portainer_edge_data was
+  # dropped 2026-12-21 with the retired gateway edge agent — never recreate
+  # that service without re-reading the retirement note above.
