@@ -22,7 +22,7 @@ in 3 months, all rooted in the same design flaw:
 |---|---|
 | **Named volumes inside VM** | Portainer DB, NPM DB, Prometheus TSDB, UPSnap data — all lost on VM corruption or recreation. No host-side durable copy. |
 | **Single 100 GB disk for everything** | Images (16 GB), build cache, container layers, AND persistent data compete for the same space. A single large file (like a 100 GB disk stash) fills it. |
-| **No write-ahead or snapshot protection** | Database volumes (MariaDB, Postgres) have no logical backup running automatically. The LaunchDaemon backup exists but was never loaded. |
+| **No write-ahead or snapshot protection** | Database volumes (MariaDB, Postgres) have no logical backup running automatically. The LaunchDaemon backup (`com.shannon.gateway-backup.plist` at `/Library/LaunchDaemons/`) was installed but **never bootstrapped** — backups had not run since 2026-10-05 until the manual run on 2026-12-21 (run `20261221-194051`). |
 | **Colima VM = single point of failure** | VM process corruption kills all 19 services simultaneously. No graceful degradation. |
 | **GitOps deploy = full stack bounce** | Every redeploy force-recreates all containers → 30–60 s outage + Vault reseal. No zero-downtime path. |
 
@@ -69,29 +69,43 @@ volumes:
 
 **Benefit**: A `colima delete && colima start` becomes a 10-minute recovery instead of a 1.5-day rebuild. The VM disk can fill without destroying state.
 
-### Change 2: Separate the registry onto its own disk (or keep as-is)
+### Change 2: Registry already off-VM; VM-disk shrink is NOT applicable
 
 The registry (16 GB of images) is already on a host bind (`~/gateway-data/registry`).
 This is correct. The VM disk only holds the *running* container layers + overlayfs
 upper dirs, which are ~2 GB for 19 containers. With volumes moved out, the VM disk
-usage drops from ~20 GB to ~5 GB, leaving 95 GB headroom.
+usage drops further, leaving headroom.
 
-**Optional**: Reduce the VM disk from 100 GB to 40 GB. This makes "disk full"
-incidents much less likely (a 40 GB disk fills faster with obvious signals, and
-the host has 330 GB free to grow it back).
+**Note (corrected 2026-12-21):** an earlier draft of this section proposed
+shrinking the VM disk from 100 GB to 40 GB. That premise is invalid — the
+rebuilt VM (post 2026-12-20 wipe) is a **single 100 GB vda** with no separate
+datadisk to shrink, and Colima disk resizing requires VM recreation anyway.
+The real levers are Change 1 (volumes to host paths) plus diskguard's
+`docker system prune` + `fstrim /` (both fixed and verified live 2026-12-21).
 
-### Change 3: Automated logical backups (reload the LaunchDaemon)
+### Change 3: Automated logical backups (bootstrap the LaunchDaemon)
 
-The backup LaunchDaemon (`com.shannon.gateway-stack.backup.plist`) exists but is
-**not loaded**. Fix:
+The backup daemon plist lives at `/Library/LaunchDaemons/com.shannon.gateway-backup.plist`
+(wrong name aside, it runs `scripts/backup-gateway.sh` daily at 03:30) but was
+**never bootstrapped into launchd** — the last backup before the manual run of
+2026-12-21 was 2026-10-05. Fix (requires operator sudo):
 
 ```bash
-launchctl load ~/Library/LaunchAgents/com.shannon.gateway-stack.backup.plist
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.shannon.gateway-backup.plist
 ```
 
-With volumes moved to host paths, the backup becomes even simpler — it's just
-`rsync ~/gateway-data/ /Volumes/shannon-backup/shannon/gateway-data/` plus the
-logical dumps. No more `docker run` tar of volumes.
+`backup-gateway.sh` already covers everything needed today: volume tar (docker
+volumes), `pg_dump` (authentik), `mariadb-dump` (NPM), Vault operator snapshot,
+rsync of the mac-state trees, SHA256SUMS + retention (KEEP_RUNS=5). It skips
+cleanly (exit 0) when `/Volumes/shannon-backup` is not mounted. When Change 1
+(volumes to host paths) lands, the volume-tar step can be simplified away —
+everything is already rsynced.
+
+**Pre-deploy snapshot gotcha (verified 2026-12-21):** `backup-gateway.sh` starts
+with `FATAL: docker CLI not found` when run without `/usr/local/bin` on PATH
+(docker lives there, not in the default non-login PATH). The LaunchDaemon plist
+sets the correct PATH; any manual/CI invocation must `export PATH=/usr/local/bin:$PATH`
+first.
 
 **Add a pre-deploy snapshot hook**: Before any GitOps promote, run a quick
 `vault operator snapshot` + `pg_dump` + `mariadb-dump` to a staging dir. If the
@@ -168,7 +182,10 @@ Already partially implemented in PR #25 (`ci-announce.sh`). Enhancements:
 2. **Move portainer_data volume to host** BEFORE reprovisioning, so the new
    Portainer config survives future VM issues.
 
-3. **Load the backup LaunchDaemon** and verify a backup run succeeds.
+3. **Bootstrap the backup LaunchDaemon** (`sudo launchctl bootstrap system
+   /Library/LaunchDaemons/com.shannon.gateway-backup.plist` — see Change 3) and
+   verify the next scheduled run succeeds. A manual run already succeeded
+   2026-12-21 (run `20261221-194051`, 105 s, ~8.3 GB to /Volumes/shannon-backup).
 
 4. **Verify the stashed datadisk** on the backup drive is readable (it contains
    the pre-wipe Portainer DB from Dec 20 23:25 — might have edge endpoint keys
