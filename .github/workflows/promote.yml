@@ -1,22 +1,28 @@
 name: "Promote node"
 
 # =============================================================================
-# promote.yml — the ONLY path that puts code onto a host (deploy-branch model)
+# promote.yml — the ONLY path that puts code onto a host (peg-model v2)
 # -----------------------------------------------------------------------------
 # Merging to main deploys nothing (see docs/ci-dag-deployment.md). A promote is
-# a human action: dispatch this workflow with node + sha, and it will
+# a human action: dispatch this workflow with node (+ optional sha) and it will
 #   validate -> build (hash-gated) -> repin deploy/<node> + redeploy -> probe
-#   -> record peg -> revert peg on failure
+#   -> record mode -> pin back on failure
+#
+# Under v2 the `sha` input is OPTIONAL: empty means "deploy the node's
+# recorded mode" — mode=main resolves the main tip AT DEPLOY TIME (not at
+# dispatch), mode=<sha> deploys the pin. An explicit sha pins the node there.
 #
 # Design contract:
 #   * One promote = ONE node. Different nodes may promote in parallel; the
 #     concurrency group is per-node and never cancels an in-flight promote.
+#     A shannon promote additionally REFUSES to run while any other node's
+#     promote is in flight (gateway bounce would corrupt the other deploy).
 #   * ci-promote.sh owns the repin + pegs.env commit (pushed straight to main;
 #     deployments/pegs.env is paths-ignored from every trigger so recording
 #     never re-enters a pipeline).
-#   * On a deploy/probe failure ci-promote.sh leaves the peg visible and the
-#     revert job below moves deploy/<node> back to the previous peg and
-#     redeploys, then files an alert issue.
+#   * On a deploy/probe failure ci-promote.sh leaves the record visible and the
+#     revert job below pins the node back to the previous peg and redeploys,
+#     then files an alert issue.
 #   * All lab-touching legs run on the shannon-ci self-hosted runner (only
 #     shannon can reach Portainer, the registry, and every endpoint).
 # =============================================================================
@@ -30,10 +36,10 @@ on:
         type: choice
         options: [spark, fermi, oppy, shannon]
       sha:
-        description: "Commit or ref to promote (default: current main head)"
+        description: "Commit, ref, or empty. Empty = deploy the node's recorded mode (pegs.env): mode=main resolves the main tip at deploy time; mode=<sha> deploys that pin."
         required: false
         type: string
-        default: "refs/heads/main"
+        default: ""
 
 concurrency:
   group: promote-${{ inputs.node }}
@@ -42,6 +48,7 @@ concurrency:
 permissions:
   contents: write
   issues: write
+  actions: read
 
 env:
   NODE: ${{ inputs.node }}
@@ -81,11 +88,47 @@ jobs:
             docker compose -f "$f" config -q || { echo "::error::$f invalid"; exit 1; }
           done
 
-      - name: Target sha resolves on origin
+      # Shannon is the gateway host — a shannon deploy bounces everything that
+      # depends on it (Portainer, registry, probes). Refuse a shannon promote
+      # while another node's promote run is still in flight; those two
+      # redeploys must not interleave. Best-effort: a GitHub API hiccup must
+      # not block a shannon-only moment, so warn and continue on query failure.
+      - name: Shannon fleet guard (no concurrent node deploys)
+        if: inputs.node == 'shannon'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          TARGET="$(git rev-parse --verify --quiet "${SHA:-refs/heads/main}^{commit}")" \
-            || { echo "::error::$SHA is not a known commit"; exit 1; }
-          echo "promoting $TARGET"
+          INFLIGHT="$(gh run list --workflow promote.yml \
+            --json databaseId,headBranch,status,name \
+            --jq '.[] | select(.status=="in_progress") | "\(.databaseId) \(.name)"' || true)"
+          OTHER="$(echo "$INFLIGHT" | grep -vi "promote shannon" || true)"
+          if [ -n "$OTHER" ]; then
+            echo "::error::a shannon promote cannot run while another promote is in flight:"
+            echo "$OTHER" | while read -r id name; do echo "::error::  run $id — $name"; done
+            echo "::error::wait for it to finish, then re-dispatch (run: ${RUN_URL})"
+            exit 1
+          fi
+          echo "no other promote runs in flight — ok"
+
+      - name: Target sha resolves on origin (or node mode exists)
+        run: |
+          if [ -z "${SHA:-}" ]; then
+            # empty sha: ci-promote.sh resolves the node's recorded mode from
+            # deployments/pegs.env on origin/main. Fail here (cheaply) when the
+            # node has no mode recorded rather than after the build leg.
+            MODE="$(git show origin/main:deployments/pegs.env 2>/dev/null \
+                    | { grep -E "^${NODE}=" || true; } | cut -d= -f2 | tr -d '[:space:]')"
+            if [ -z "$MODE" ]; then
+              echo "::error::no deployment mode recorded for $NODE on main — dispatch with an explicit sha first (bootstraps the mode)"
+              exit 1
+            fi
+            echo "no sha given — node mode is '${MODE:0:12}' (resolved at deploy time by ci-promote.sh)"
+          else
+            TARGET="$(git rev-parse --verify --quiet "${SHA}^{commit}")" \
+              || { echo "::error::$SHA is not a known commit"; exit 1; }
+            echo "promoting $TARGET"
+          fi
 
   # -------------------------------------------------------------------------
   build:
@@ -103,8 +146,17 @@ jobs:
 
       - name: Checkout promoted sha
         run: |
-          TARGET="$(git rev-parse --verify --quiet "${SHA:-refs/heads/main}^{commit}")" \
-            || { echo "::error::$SHA is not a known commit"; exit 1; }
+          if [ -z "${SHA:-}" ]; then
+            # empty sha: build whatever main points at now — the promote leg
+            # re-resolves the node's mode at deploy time, and images are
+            # hash-gated, so a mode=<older pin> just means those layers are
+            # already built/cached.
+            TARGET="$(git rev-parse origin/main)"
+            echo "no sha given — building main tip $TARGET (layers are hash-gated)"
+          else
+            TARGET="$(git rev-parse --verify --quiet "${SHA}^{commit}")" \
+              || { echo "::error::$SHA is not a known commit"; exit 1; }
+          fi
           git checkout --quiet "$TARGET"
           git --no-pager log --oneline -1
 
@@ -143,14 +195,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: bash scripts/ci-announce.sh open "$NODE" "promote to ${SHA} (run ${RUN_URL})"
+        run: |
+          bash scripts/ci-announce.sh open "$NODE" "promote (sha: ${SHA:-node-mode-at-deploy-time}; run ${RUN_URL})"
         continue-on-error: true
 
       # ci-promote.sh repins deploy/<node>, commits pegs.env, force-redeploys
       # via ci-redeploy.sh (shannon: waits for Vault unsealed), and probes the
-      # node via ci-postdeploy-tests.sh --node.
+      # node via ci-postdeploy-tests.sh --node. With SHA empty it resolves the
+      # node's recorded mode (deploy-time main tip, or the pin).
       - name: Promote (repin + redeploy + probe)
-        run: bash scripts/ci-promote.sh "$NODE" "$SHA"
+        run: bash scripts/ci-promote.sh "$NODE" ${SHA:+"$SHA"}
 
       # Recovery closes the outage issue, but ONLY on success: if the promote
       # failed, the revert job below redeploys the previous state (another
@@ -188,32 +242,39 @@ jobs:
           # failing sha (grepping pegs.env post-pull re-pins the bad peg — saw
           # this on the first real revert). Walk pegs.env history backwards,
           # like ci-rollback.sh, and take the newest value that is neither the
-          # sha this run promoted nor the current recorded peg.
+          # sha this run deployed nor the current recorded peg.
           git fetch -q origin
-          # inputs.sha may be "refs/heads/main" or a short sha. A bare sha is
-          # never a branch on origin, so resolve against local HEAD (the
-          # dispatch sha, checked out by the revert job) first. If the input
-          # names a branch that has since MOVED, main is stale — resolve
-          # against origin/<branch> so we exclude what the branch pointed at
-          # when the run started, not its current tip.
-          PROMOTED="$(git rev-parse --verify --quiet "${{ inputs.sha }}^{commit}" || true)"
-          if [ -z "$PROMOTED" ]; then
-            BR="${{ inputs.sha }}"
-            if git rev-parse --verify --quiet "origin/${BR}" >/dev/null; then
-              # the branch moved after dispatch; exclude both old and new tips
-              PROMOTED="$(git rev-parse --verify --quiet "${BR}^{commit}" || true)"
+          # Determine what this run actually deployed:
+          #   - SHA given: it may be "refs/heads/main" or a short sha. A bare
+          #     sha is never a branch on origin, so resolve against local HEAD
+          #     first; if it names a branch that has since MOVED, resolve
+          #     against origin/<branch> so we exclude the tip it pointed at
+          #     when the run started.
+          #   - SHA empty: ci-promote.sh resolved the node's mode at deploy
+          #     time; the value it pushed to pegs.env is the deployed record.
+          PROMOTED=""
+          if [ -n "${{ inputs.sha }}" ]; then
+            PROMOTED="$(git rev-parse --verify --quiet "${{ inputs.sha }}^{commit}" || true)"
+            if [ -z "$PROMOTED" ]; then
+              BR="${{ inputs.sha }}"
+              if git rev-parse --verify --quiet "origin/${BR}" >/dev/null; then
+                PROMOTED="$(git rev-parse --verify --quiet "${BR}^{commit}" || true)"
+              fi
             fi
           fi
           CURRENT=""
           if [ -f deployments/pegs.env ]; then
             CURRENT="$(grep -E "^${NODE}=" deployments/pegs.env | cut -d= -f2 | tr -d '[:space:]' || true)"
           fi
+          # SHA empty (or unresolvable): the deploy-time resolution ci-promote.sh
+          # pushed is authoritative — anything on main other than that record
+          # that differs from it is a candidate previous state.
           if [ -z "$PROMOTED" ]; then PROMOTED="$CURRENT"; fi
           PREV=""
           while read -r c; do
             val="$(git show "$c:deployments/pegs.env" 2>/dev/null \
-                   | grep -E "^${NODE}=" | cut -d= -f2 | tr -d '[:space:]' || true)"
-            if [ -n "$val" ] && [ "$val" != "$PROMOTED" ] && [ "$val" != "$CURRENT" ]; then
+                   | { grep -E "^${NODE}=" || true; } | cut -d= -f2 | tr -d '[:space:]' || true)"
+            if [ -n "$val" ] && [ "$val" != "$PROMOTED" ] && [ "$val" != "$CURRENT" ] && [ "$val" != "main" ]; then
               PREV="$val"; break
             fi
           done < <(git log --format=%H -n 30 origin/main -- deployments/pegs.env)
@@ -221,13 +282,15 @@ jobs:
             echo "::error::no previous peg recorded for $NODE — manual intervention needed"
             exit 1
           fi
-          echo "re-pinning deploy/$NODE back to $PREV"
+          echo "re-pinning deploy/$NODE back to $PREV (pin override)"
           git push -q --force origin "${PREV}:refs/heads/deploy/${NODE}"
           # Keep the record of truth consistent with the branch: without this,
-          # pegs.env still reads the failed sha after a revert (seen in run
+          # pegs.env still reads the failed state after a revert (seen in run
           # 50734494551 — deploy/shannon reverted, record left stale). Record
-          # BEFORE the long redeploy leg to shrink the main-moves window.
-          echo "recording $NODE=$PREV in deployments/pegs.env"
+          # the revert as a PIN (sha), which under peg-model v2 also freezes
+          # the node off main until the pin is cleared (ci-node-mode.sh).
+          # Record BEFORE the long redeploy leg to shrink the main-moves window.
+          echo "recording $NODE=$PREV in deployments/pegs.env (pin override)"
           mkdir -p deployments
           if grep -qE "^${NODE}=" deployments/pegs.env 2>/dev/null; then
             tmp="$(mktemp)"
@@ -288,7 +351,8 @@ jobs:
 
           tok = os.environ["GH_TOKEN"]
           base = "https://api.github.com/repos/" + os.environ["REPO"]
-          node, sha, run_url = os.environ["NODE"], os.environ["SHA"], os.environ["RUN_URL"]
+          node, run_url = os.environ["NODE"], os.environ["RUN_URL"]
+          sha = os.environ.get("SHA") or "(node mode, resolved at deploy time)"
 
           def post(path, payload):
               req = urllib.request.Request(
@@ -313,17 +377,19 @@ jobs:
           except SystemExit:
               pass
           issue = post("/issues", {
-              "title": f"promote {node} FAILED — peg reverted to previous state",
-              "body": (f"Promote of `{node}` to `{sha}` failed (run: {run_url}).\n"
-                       f"The revert job re-pinned `deploy/{node}`, rewrote "
-                       "`deployments/pegs.env` back to the previous peg, and "
-                       "redeployed it.\n"
+              "title": f"promote {node} FAILED — reverted to previous state (pin override)",
+              "body": (f"Promote of `{node}` ({sha}) failed (run: {run_url}).\n"
+                       f"The revert job re-pinned `deploy/{node}`, recorded "
+                       "`deployments/pegs.env` back to the previous peg as a "
+                       "PIN, and redeployed it.\n"
                        "Check the run log for whether the revert redeploy and "
                        "the pegs.env record push succeeded — if either failed, "
                        "branch and record may be out of sync "
                        "(`scripts/ci-rollback.sh " + node + "` fixes both).\n"
                        "Investigate before re-promoting; the lab is running the "
-                       "pre-promote state."),
+                       "pre-promote state. The node is pinned off main — clear "
+                       "with `scripts/ci-node-mode.sh " + node + " --mode main` "
+                       "once the fix has landed."),
               "labels": ["ci-deployment"],
           })
           if not issue:

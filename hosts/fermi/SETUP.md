@@ -169,14 +169,17 @@ docker exec -it shannon_portainer portainer edge nodes ls  # if using CLI
 > `sudo scripts/fermi-agent-boot-guard.sh --install` (verify anytime with
 > `--check`).
 
-> **Deploy peg — what the repo checkout tracks:** the clone on Fermi tracks the
-> **`deploy/fermi`** branch (its deploy peg), not `main`. `deploy/fermi` only
-> moves when a promote runs (`scripts/ci-rollback.sh`/`ci-promote.sh` or the
-> Promote workflow — see [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md)),
-> so merges to `main` never change what a Fermi reboot runs. Stack deploys are
-> Portainer-driven (edge stack 21 tracks `deploy/fermi`); `./scripts/manage.sh
-> converge` from the workstation resets the clone to `origin/deploy/fermi` and
-> only re-runs compose when the compose file actually changed.
+> **Deploy mode — what the repo checkout tracks:** the clone on Fermi follows the
+> node's **mode** from `deployments/pegs.env` (peg model v2): `main` (main tip
+> at deploy time) or a sha pin for rollback/recovery. Only a **promote** deploys
+> (`scripts/ci-promote.sh fermi`/`ci-rollback.sh` or the Promote workflow — see
+> [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md)), so merges to
+> `main` never change what a Fermi reboot runs. Stack deploys are
+> Portainer-driven (the `fermi-stack` workflow tracks the promote-written
+> `deploy/fermi` bookkeeping branch); `./scripts/manage.sh
+> converge` from the workstation resolves the mode and resets the clone,
+> re-running compose only when the compose file actually changed. Check/switch
+> the mode with `scripts/ci-node-mode.sh fermi`.
 
 ## Dev Host Connection
 

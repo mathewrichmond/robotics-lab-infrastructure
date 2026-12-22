@@ -1,25 +1,33 @@
 ---
 name: lab-gitops
-description: Use when a robotics-lab deployment didn't happen, a host's stack looks out of sync, or you need to verify/rollback what was deployed. Covers the deploy-branch peg model (merge to main deploys NOTHING; deploys are deliberate promotes via the Promote workflow or scripts/ci-promote.sh), the Portainer GitOps sources/workflows and their status model (source/artifact/target), debugging failed deploys without SSH, and the promote/rollback contract from docs/ci-dag-deployment.md.
+description: Use when a robotics-lab deployment didn't happen, a host's stack looks out of sync, or you need to verify/rollback what was deployed. Covers the peg model v2 (merge to main deploys NOTHING; nodes follow main by default or are sha-pinned for rollback; deploys are deliberate promotes via the Promote workflow or scripts/ci-promote.sh), the Portainer GitOps sources/workflows and their status model (source/artifact/target), debugging failed deploys without SSH, and the promote/rollback contract from docs/ci-dag-deployment.md.
 ---
 
 # Lab GitOps (Portainer) — Deploy Pipeline Onboarding
 
-**Merging to `main` deploys nothing.** The lab uses the **deploy-branch peg
-model**: each node tracks a deploy branch (`deploy/spark` / `deploy/fermi` /
-`deploy/oppy` / `deploy/shannon`); the branch tip *is* that host's deployed
-state, and only a **promote** moves a peg:
+**Merging to `main` deploys nothing.** The lab uses **peg model v2**
+(main-by-default): `deployments/pegs.env` on `main` records each node's
+**mode** — `NODE=main` (follow main, deploying the main tip **at deploy
+time**) or `NODE=<sha>` (pinned, for rollback/recovery). Only a **promote**
+deploys; `deploy/<node>` branches are promote-written bookkeeping (tip =
+last deployed state), not the deployment target:
 
 - **Promote (GitHub):** Action **Promote** (`.github/workflows/promote.yml`,
-  workflow_dispatch — pick node + sha, default `refs/heads/main`) →
-  validate → build (hash-gated) → repin `deploy/<node>` → record
-  `deployments/pegs.env` → forced redeploy → probe suite; failure files a
-  `ci-deployment`-labeled alert issue.
+  workflow_dispatch — pick node; `sha` input OPTIONAL, empty = node mode) →
+  validate → build (hash-gated) → force-push deployed sha onto
+  `deploy/<node>` → record mode in `deployments/pegs.env` → forced redeploy →
+  probe suite; failure files a `ci-deployment`-labeled alert issue. A
+  **shannon fleet guard** refuses a shannon promote while another promote run
+  is in progress.
 - **Promote (script):** `scripts/ci-promote.sh <node> [<sha>]` from any
-  checkout (`--dry-run` / `--no-deploy` / `--any-sha`).
-- **Rollback:** `scripts/ci-rollback.sh <node>` — moves the peg back to its
-  previous `pegs.env` value (`--to <sha>` overrides), redeploys, alert issue
-  FIRST. Never rewrites `main` history.
+  checkout (`--dry-run` / `--no-deploy` / `--any-sha`). No sha → node's mode
+  decides (main tip or pin).
+- **Modes:** `scripts/ci-node-mode.sh --all | <node> | <node> --pin <sha> |
+  <node> --mode main` — query, pin (with deploy), unpin back to main.
+- **Rollback:** `scripts/ci-rollback.sh <node>` — pins the node at its
+  previous `pegs.env` recorded state ("pin override", `--to <sha>` overrides),
+  redeploys, alert issue FIRST. Never rewrites `main` history. The node stays
+  pinned until `ci-node-mode.sh <node> --mode main` clears the pin.
 
 Changes to code still go through a PR (`ci-pr-validate.yml` gates every PR);
 merging lands the code, and a promote ships it to whichever nodes you choose
@@ -34,15 +42,16 @@ redeploys issued by a promote. Do NOT resume the poll. Manual escape hatch:
 [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md);
 original design + cutover history: [docs/gitops-central-ops-plan.md](../../docs/gitops-central-ops-plan.md).
 
-**Live state (2026-12-18):** all five workflows LIVE: `spark-stack`
-(endpoint 4), `fermi-stack` (endpoint 5), `oppy-stack` (endpoint 6),
-`shannon-stack` (local endpoint 3, control plane split out to
-`shannon-controller` — see below) + canary `gitops-selftest` (endpoint 3).
-All four node stacks track `deploy/<node>` branches (peg model since
-2026-12-18); all four pegs are currently at the seed sha.
-Workflow ids: `gitops-selftest`=8, `spark-stack`=10, `oppy-stack`=11,
-`fermi-stack`=12, `shannon-stack`=13 (ids change if Portainer
-data is wiped — re-list via `gitops_workflows()`). Fermi specifics: the edge
+**Live state:** all five workflows LIVE: `spark-stack`, `fermi-stack`,
+`oppy-stack`, `shannon-stack` (local endpoint, control plane split out to
+`shannon-controller` — see below) + canary `gitops-selftest`. All four node
+stacks track `deploy/<node>` branches (promote-written bookkeeping; the
+record of truth is the mode in `pegs.env`). **Resolve stacks/endpoints by
+NAME, not id** — ids changed after the 2026-12-21 Portainer data wipe
+(current: shannon-stack id=4, endpoint 6) and change again on any wipe;
+re-list via `gitops_workflows()` / `portainer_endpoints()`. Endpoint names:
+`spark-edge-node-01`, `fermi-edge-node-01`, `oppy-edge-node-01`,
+`shannon-local`. Fermi specifics: the edge
 agent runs on host networking (AGENT_PORT 29001) because Asustor's bridge NAT
 is broken; all 8 compose image refs are served by the gateway lab registry
 `192.168.0.15:5000` (node daemon has `insecure-registries`); Asustor's embedded
@@ -79,10 +88,10 @@ loopback/bridge access works; GitOps is unaffected — the agent is outbound).
 - **No relative binds in node composes.** GitOps staging places only the compose file, so `./file` bind sources resolve against nonexistent paths: each 60 s sync then tears down the running project and fails to recreate it (2026-10-06 oppy incident: vLLM down for hours). Node composes use absolute `${LAB_REPO_DIR:-<host clone>}/hosts/<hostdir>/...` sources instead.
 - **Every image ref must be pullable from the lab registry (D11).** Each auto-redeploy force-pulls every ref (`compose pull` is hard-coded into the deploy), so no GitOps compose may point at Docker Hub/quay.io — unauthenticated Hub quota (`toomanyrequests`) and the quay.io minio delisting both break deploys. The gateway `registry:2` container (`lab_registry`, `192.168.0.15:5000`, storage `/Users/labadmin/gateway-data/registry`) fronts them; node daemons carry `insecure-registries: ["192.168.0.15:5000"]` (HTTP, trusted LAN). Contract: build workload images on the host FIRST, tag+push to `192.168.0.15:5000/lab/*` (`scripts/fermi-gitops-cutover.sh` step 3, or `scripts/registry-push.py` as a one-shot over the edge API), and re-push after ANY Dockerfile change — before the next GitOps deploy. Verify the catalog with `curl http://127.0.0.1:5000/v2/_catalog` on shannon. An image-pull `target: error` mentioning `toomanyrequests`/registry = a ref escaped the lab registry.
 - **Asustor (fermi) host deviations — read the compose header before debugging fermi.** Embedded bridge DNS (127.0.0.11:53) is non-functional: inter-container service names do NOT resolve, so `hosts/fermi/docker-compose.yml` pins fixed `ipv4_address` per service and maps names→IP via `extra_hosts` on the consuming services (this is intentional, not a bug — don't "fix" it away without re-verifying). The ADM firewall blocks LAN inbound to published ports (probe from the host itself, not across the LAN). Daemon restart is `/usr/local/AppCentral/docker-ce/CONTROL/start-stop.sh reload` — there is no systemctl/service on this OS. `nc -z`/`/dev/tcp` probes are unreliable on its busybox; use `wget`/`curl` from the host.
-- **Boot-unit consistency.** Each node's boot systemd unit force-recreates its stack from the local clone. Keep that clone's compose in step with git (the clone should track the node's `deploy/<node>` branch) so the boot unit converges the SAME pinned project GitOps owns — a stale clone starting a different project name-conflicts the GitOps deploy after every reboot (oppy clone synced 2026-10-06; spark host file already equals git; fermi clone pending).
+- **Boot-unit consistency.** Each node's boot systemd unit force-recreates its stack from the local clone. Keep that clone's compose in step with git (the clone tracks the node's mode — main tip or pin, resolved from `origin/main:pegs.env` by the `mgmt-stack` role at converge time) so the boot unit converges the SAME project GitOps owns — a stale clone starting a different project name-conflicts the GitOps deploy after every reboot (oppy clone synced 2026-10-06; spark host file already equals git; fermi clone pending).
 - **The edge agent is never in a workload stack** (D4). It lives in `agent-compose.yml`, managed by Ansible (`roles/mgmt-stack`). If the agent is down, the endpoint shows disconnected and the workflow's `target` layer degrades.
 - **Canary:** workflow `gitops-selftest` → alpine container on shannon's local endpoint. It's the always-on end-to-end probe (git → portainer → deploy). If the real workflows are healthy but the canary is not, suspect Portainer itself.
-- **Gateway (shannon) IS a GitOps workflow since 2026-12-17** — `shannon-stack` (stack 22, local endpoint 3, workflow 13), 16 services from `hosts/shannon/docker-compose.yml`. The cutover ran via `scripts/shannon-gitops-cutover.sh` + `scripts/gitops-setup.sh shannon`; shannon is macOS + Colima (labadmin, no host root). **Control-plane split:** `portainer` + `portainer_edge_agent` do NOT live in the stack — they run as standalone project `shannon-controller` from `hosts/shannon/controller-compose.yml` (pinned `gateway-stack_portainer_*` volumes, host-side env_file at `~/gateway-stack/gitops`, external network `shannon-stack_lab_network`, started by `boot-bringup.sh` at boot). **Why (2026-12-17 incident):** with portainer inside the deployed stack, its in-process compose engine stopped + removed its own container mid-deploy ("Deployment interrupted by server restart"), taking most of the gateway down — reproduced 3x even after labels/image IDs were converged. Never add portainer back to the workload stack.
+- **Gateway (shannon) IS a GitOps workflow since 2026-12-17** — `shannon-stack` (local endpoint `shannon-local`; ids change post-wipe, resolve by name), 16 services from `hosts/shannon/docker-compose.yml`. The cutover ran via `scripts/shannon-gitops-cutover.sh` + `scripts/gitops-setup.sh shannon`; shannon is macOS + Colima (labadmin, no host root). **Control-plane split:** `portainer` + `portainer_edge_agent` do NOT live in the stack — they run as standalone project `shannon-controller` from `hosts/shannon/controller-compose.yml` (pinned `gateway-stack_portainer_*` volumes, host-side env_file at `~/gateway-stack/gitops`, external network `shannon-stack_lab_network`, started by `boot-bringup.sh` at boot). **Why (2026-12-17 incident):** with portainer inside the deployed stack, its in-process compose engine stopped + removed its own container mid-deploy ("Deployment interrupted by server restart"), taking most of the gateway down — reproduced 3x even after labels/image IDs were converged. Never add portainer back to the workload stack.
 - **Shannon deploy semantics:** a FORCED redeploy (`PUT /api/stacks/22/git/redeploy`, or `scripts/ci-redeploy.sh shannon` — what the DAG runs) force-recreates the whole stack: ~30–60 s full gateway bounce and **Vault comes back sealed** — `ci-redeploy.sh` runs `python3 ~/gateway-stack/auto_unseal.py` and waits for unsealed (budget up to 600 s, then the leg FAILS LOUD — a sealed gateway must stop the promote, not probe a zombie); run it by hand after any forced redeploy outside CI (boot-bringup unseals at boot).
 
 ## Creating / operating workflows (operator, on shannon)
@@ -92,4 +101,4 @@ loopback/bridge access works; GitOps is unaffected — the agent is outbound).
 
 ## Cutover / rollback contract (operator actions — agents should NOT run these)
 
-Cutover order matters (a workflow, once created, is live): refresh agent key → seed env file → stop the old project → let GitOps deploy. Rollback of a bad deploy: `scripts/ci-rollback.sh <node>` moves that node's `deploy/<node>` peg back to its previous `deployments/pegs.env` value (`--to <sha>` to pick a specific one), redeploys from the peg, runs the probe suite, and files an alert issue FIRST — `main` history is never rewritten, and a `git revert` on `main` does NOT undeploy anything. Full runbook: [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md). Write-path tools for cutover are deliberately absent from the MCP server — humans do cutover; promote/rollback are scripted.
+Cutover order matters (a workflow, once created, is live): refresh agent key → seed env file → stop the old project → let GitOps deploy. Rollback of a bad deploy: `scripts/ci-rollback.sh <node>` pins that node at its previous `deployments/pegs.env` recorded state (`--to <sha>` to pick a specific one), redeploys, runs the probe suite, and files an alert issue FIRST — `main` history is never rewritten, and a `git revert` on `main` does NOT undeploy anything. The node stays pinned until `scripts/ci-node-mode.sh <node> --mode main` clears the pin. Full runbook: [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md). Write-path tools for cutover are deliberately absent from the MCP server — humans do cutover; promote/rollback are scripted.

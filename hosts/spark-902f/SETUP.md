@@ -311,7 +311,7 @@ docker ps --format 'table {{.Names}}\t{{.Status}}'
 >
 > **If the unit is stuck `failed` after a NAS outage:** `sudo systemctl reset-failed spark-stack.service && sudo systemctl start spark-stack.service` — it re-runs mounts, the image guard, and force-recreate.
 
-> **Deploy peg — what the repo checkout tracks:** the clone on Spark tracks the **`deploy/spark`** branch (its deploy peg), not `main`. `main` is the merge stream; `deploy/spark` only moves when a promote runs (`scripts/ci-promote.sh spark <sha>` or the Promote workflow — see [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md)). Merging to `main` therefore never changes what a Spark reboot runs. `./scripts/manage.sh converge` from the workstation resets the clone to `origin/deploy/spark` and only re-runs compose when the compose file actually changed.
+> **Deploy mode — what the repo checkout tracks:** the clone on Spark follows the node's **mode** from `deployments/pegs.env` (peg model v2): `main` (main tip at deploy time) or a sha pin for rollback/recovery. `main` is the merge stream; merging to `main` never changes what a Spark reboot runs — only a **promote** deploys (`scripts/ci-promote.sh spark` or the Promote workflow — see [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md)). `./scripts/manage.sh converge` from the workstation resolves the mode and resets the clone accordingly, re-running compose only when the compose file actually changed. Check/switch the mode with `scripts/ci-node-mode.sh spark`.
 
 ## Dev Host Connection
 
