@@ -1,6 +1,6 @@
 ---
 name: lab-gitops
-description: Use when a robotics-lab deployment didn't happen, a host's stack looks out of sync, or you need to verify/rollback what was deployed. Covers the peg model v2 (merge to main deploys NOTHING; nodes follow main by default or are sha-pinned for rollback; deploys are deliberate promotes via the Promote workflow or scripts/ci-promote.sh), the Portainer GitOps sources/workflows and their status model (source/artifact/target), debugging failed deploys without SSH, and the promote/rollback contract from docs/ci-dag-deployment.md.
+description: Use when a robotics-lab deployment didn't happen, a host's stack looks out of sync, or you need to verify/rollback what was deployed. Covers the peg model v2 (merge to main deploys NOTHING; nodes follow main by default or are sha-pinned for rollback; deploys are deliberate promotes via the Promote workflow, scripts/ci-promote.sh, or the MCP `deploy_promote` tool for developer-tier callers), the Portainer GitOps sources/workflows and their status model (source/artifact/target), debugging failed deploys without SSH, and the promote/rollback contract from docs/ci-dag-deployment.md.
 ---
 
 # Lab GitOps (Portainer) — Deploy Pipeline Onboarding
@@ -22,6 +22,11 @@ last deployed state), not the deployment target:
 - **Promote (script):** `scripts/ci-promote.sh <node> [<sha>]` from any
   checkout (`--dry-run` / `--no-deploy` / `--any-sha`). No sha → node's mode
   decides (main tip or pin).
+- **Promote (agent/MCP):** `deploy_promote(node, sha?, confirm=true)` on the
+  lab MCP server — dispatches the same Promote workflow via a least-privilege
+  GitHub token (Actions-write-only). Requires the `mcp-developer` tier; this
+  is the sanctioned agent deploy path (2026-12-19 developer-role pilot).
+  Rollback stays operator-only — not exposed over MCP.
 - **Modes:** `scripts/ci-node-mode.sh --all | <node> | <node> --pin <sha> |
   <node> --mode main` — query, pin (with deploy), unpin back to main.
 - **Rollback:** `scripts/ci-rollback.sh <node>` — pins the node at its
@@ -101,4 +106,4 @@ loopback/bridge access works; GitOps is unaffected — the agent is outbound).
 
 ## Cutover / rollback contract (operator actions — agents should NOT run these)
 
-Cutover order matters (a workflow, once created, is live): refresh agent key → seed env file → stop the old project → let GitOps deploy. Rollback of a bad deploy: `scripts/ci-rollback.sh <node>` pins that node at its previous `deployments/pegs.env` recorded state (`--to <sha>` to pick a specific one), redeploys, runs the probe suite, and files an alert issue FIRST — `main` history is never rewritten, and a `git revert` on `main` does NOT undeploy anything. The node stays pinned until `scripts/ci-node-mode.sh <node> --mode main` clears the pin. Full runbook: [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md). Write-path tools for cutover are deliberately absent from the MCP server — humans do cutover; promote/rollback are scripted.
+Cutover order matters (a workflow, once created, is live): refresh agent key → seed env file → stop the old project → let GitOps deploy. Rollback of a bad deploy: `scripts/ci-rollback.sh <node>` pins that node at its previous `deployments/pegs.env` recorded state (`--to <sha>` to pick a specific one), redeploys, runs the probe suite, and files an alert issue FIRST — `main` history is never rewritten, and a `git revert` on `main` does NOT undeploy anything. The node stays pinned until `scripts/ci-node-mode.sh <node> --mode main` clears the pin. Full runbook: [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md). Write-path tools for cutover are deliberately absent from the MCP server — humans do cutover; promote/rollback are scripted. **The one exception (2026-12-19):** *promote* is available to developer-tier agents via the MCP `deploy_promote` tool (least-privilege Actions-only GitHub token, `confirm=true` per call) — agents may deploy, but rollback, cutover, and mode changes remain operator-only.
