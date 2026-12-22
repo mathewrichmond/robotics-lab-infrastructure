@@ -42,7 +42,10 @@ services:
     env_file:
       - /var/lab/gitops/shannon.env
     volumes:
-      - npm_db_data:/var/lib/mysql   # Named volume — local to Shannon, no longer depends on Fermi NAS availability
+      # Durable host bind (2026-12-21 re-architecture, "VM is cattle, state is
+      # sacred"): migrated off the in-VM named volume gateway-stack_npm_db_data
+      # via cp-while-live into ~/gateway-data/npm-db. Survives colima delete.
+      - /Users/labadmin/gateway-data/npm-db:/var/lib/mysql
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
       start_period: 30s
@@ -112,18 +115,18 @@ services:
     image: 192.168.0.15:5000/lab/prometheus:v3.12.0
     container_name: core_prometheus
     restart: unless-stopped
-    # Required: the prometheus_data volume's blocks are owned by uid 65534
-    # inside the colima VM (virtiofs root-uid remap), so the image's default
-    # nobody user cannot rewrite them ("rename ... permission denied" on TSDB
-    # block reload, 2026-12-18). Running as root matches how the volume was
-    # populated and is the same rationale as npm_db's user: "0" below.
+    # Required: the TSDB blocks under ~/gateway-data/prometheus are owned by
+    # uid 65534 (copied out of the old in-VM volume, which was populated by
+    # the nobody-uid container). Running as root lets Prometheus rewrite them
+    # ("rename ... permission denied" on block reload, 2026-12-18); same
+    # rationale as npm_db's user: "0" below.
     user: "0"
     ports:
       - "9090:9090"
     volumes:
       - /Users/labadmin/gateway-stack/prometheus-config/prometheus.yml:/etc/prometheus/prometheus.yml:ro   # host-managed (Ansible-rendered); absolute path required for GitOps
       - /Users/labadmin/gateway-stack/prometheus-config/rules:/etc/prometheus/rules:ro   # alert rules (Ansible-rendered from hosts/shannon/services/prometheus/); absolute path required for GitOps
-      - prometheus_data:/prometheus
+      - /Users/labadmin/gateway-data/prometheus:/prometheus   # durable host bind (2026-12-21); was named volume gateway-stack_prometheus_data
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'
       - '--storage.tsdb.path=/prometheus'
@@ -298,8 +301,8 @@ services:
         limits:
           pids: 4096
     volumes:
-      - upsnap_data:/app/pb_data  # Named volume — bind mount to /var/gateway-data was desynced on Colima SSHFS (host dir stayed empty, data only visible inside VM); reconciled to single canonical store 2026-09-13
-      - upsnap_keys:/keys:ro   # Break-glass SSH key (/keys/maint) for remote poweroff of Spark/Fermi. Reseed the named volume after swapping the key with `docker run --rm -v gateway-stack_upsnap_keys:/k -v ~/.ssh/labadmin-maintenance:/local:ro alpine sh -c 'cp /local /k/maint && chmod 600 /k/maint'` (file mount = the key file itself; verified 2026-10-05)
+      - /Users/labadmin/gateway-data/upsnap:/app/pb_data  # durable host bind (2026-12-21); was named volume gateway-stack_upsnap_data. An earlier /var/gateway-data bind desynced on Colima SSHFS (2026-09-13) — ~/gateway-data is the virtiofs tree that has stayed durable since.
+      - /Users/labadmin/gateway-data/upsnap-keys:/keys:ro   # Break-glass SSH key (/keys/maint) for remote poweroff of Spark/Fermi (2026-12-21: durable host bind; was named volume gateway-stack_upsnap_keys). Reseed after swapping the key with `docker run --rm -v gateway-stack_upsnap_keys:/k -v ~/.ssh/labadmin-maintenance:/local:ro alpine sh -c 'cp /local /k/maint && chmod 600 /k/maint'` then `cp -a /Users/labadmin/gateway-data/upsnap-keys/. <volume-mount>` — or simpler: place the key directly at ~/gateway-data/upsnap-keys/maint mode 600.
     environment:
       - TZ=America/Los_Angeles
 
@@ -558,25 +561,17 @@ services:
     networks:
       - lab_network
 
-volumes:
-  # Named volumes managed by Docker internally — avoids Colima SSHFS permission issues.
-  # Each volume pins its LIVE name (project "gateway-stack", the pre-GitOps
-  # project directory name) so the rename to shannon-stack REUSES the existing
-  # data instead of creating empty volumes (NPM DB, Prometheus TSDB, UPSNap
-  # state would all be lost). Verified live names e.g. gateway-stack_upsnap_keys
-  # (see the reseed command in the upsnap volume comment). NEVER remove these
-  # name: pins; scripts/shannon-gitops-cutover.sh verifies every pinned volume
-  # exists before the swap. The portainer_data / portainer_edge_data pins moved
-  # to controller-compose.yml (control-plane split, 2026-12-17) — they stay
-  # pinned to the same live names there.
-  npm_db_data:       # Nginx Proxy Manager MariaDB — local to Shannon, moved off Fermi NAS 2026-09-12 so gateway doesn't depend on storage node availability
-    name: gateway-stack_npm_db_data
-  prometheus_data:
-    name: gateway-stack_prometheus_data
-  upsnap_data:       # Upsnap/PocketBase data dir (was bind-mounted to /var/gateway-data/upsnap; seeded from live container backup on 2026-08-29, reconciled single-store 2026-09-13)
-    name: gateway-stack_upsnap_data
-  upsnap_keys:       # Break-glass SSH key (/keys/maint, mode 600) for UPSnap remote poweroff of Spark/Fermi — named volume avoids Colima SSHFS permission issues
-    name: gateway-stack_upsnap_keys
+# volumes: (none since 2026-12-21 — all state is durable host bind mounts
+# under ~/gateway-data/, see the migration note in the service definitions)
+  # (2026-12-21 re-architecture) All formerly-pinned named volumes
+  # (gateway-stack_npm_db_data / _prometheus_data / _upsnap_data /
+  # _upsnap_keys) migrated to durable host bind mounts under
+  # ~/gateway-data/ — "VM is cattle, state is sacred". The old pinned-name
+  # declarations lived here to make the gateway-stack → shannon-stack project
+  # rename reuse live data; that migration is complete and the volumes are
+  # retired (kept on the daemon as a fallback until the next full backup run
+  # confirms the new paths). If you re-add any named volume here, pin its
+  # LIVE name — scripts/shannon-gitops-cutover.sh verifies pins before swaps.
 
 networks:
   lab_network:
