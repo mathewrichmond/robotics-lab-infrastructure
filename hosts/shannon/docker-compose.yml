@@ -561,6 +561,73 @@ services:
     networks:
       - lab_network
 
+  # --- ADMIN-PLANE SSO GATE (authentik proxy outpost, wave 1) ---
+  # Serves the browser-facing admin UIs that have no native OIDC: Portainer CE
+  # (portainer.robotics-lab.org), Dockge (docker.robotics-lab.org) and Prometheus
+  # (prometheus.robotics-lab.org). Same mechanism as core_openhands_outpost, so
+  # every proxied app shares ONE authentik_session cookie — a single login covers
+  # all of them (native-OIDC apps like Open WebUI do not; see
+  # docs/security-auth.md "Single Sign-On Application Matrix").
+  #
+  # WHY A SEPARATE CONTAINER instead of adding these apps to
+  # core_openhands_outpost: a proxy outpost delivers config for every provider
+  # bound to its service connection, so one broken provider (wrong external_host,
+  # missing policy) can fail the whole outpost. OpenHands is the lab's remote
+  # ops agent — it must not be taken down by an admin-plane SSO experiment (the
+  # 2026-12-21 re-home off shannon exists for exactly that reason). Separate
+  # container = separate blast radius; a restart here leaves `hands` untouched.
+  #
+  # The three applications/providers/policies live in authentik (internal API
+  # /api/v3/core/applications/ + /api/v3/providers/proxy/, bound to this outpost
+  # via a service connection) — NOT in this file. This file only owns the
+  # container. NPM routes the three domains to 192.168.0.15:9302 instead of to
+  # the apps directly; the outpost then forwards to each provider's
+  # internal_host.
+  #
+  # BREAK-GLASS: the raw ports (9443/5001/9090) stay reachable on the LAN, so a
+  # broken outpost rule can never lock you out of the plane you would use to fix
+  # it. Do not firewall them as part of this work.
+  #
+  # Token: AUTHENTIK_TOKEN comes from a DEDICATED env file
+  # (/var/lab/gitops/shannon-sso-outpost.env) — each outpost instance mints its
+  # own service-account token, which is why the LDAP outpost and the OpenHands
+  # outpost already use separate files. Seed it the same way as the OpenHands
+  # outpost (whose file is written from AK_OUTPOST_TOKEN in shannon.env):
+  #   on shannon: install -m 600 /dev/null /var/lab/gitops/shannon-sso-outpost.env
+  #   echo 'AUTHENTIK_TOKEN=<token>' | install -m 600 /dev/stdin /var/lab/gitops/shannon-sso-outpost.env
+  # (the token is minted from the outpost's service account after step 2 of
+  #  docs/remote-ops-runbook.md "Admin-plane SSO (wave 1)" creates the instance).
+  sso_outpost:
+    image: 192.168.0.15:5000/lab/authentik-proxy:2026.8.2   # mirrored from ghcr.io/goauthentik/proxy; VERSION-LOCKED to the authentik server
+    container_name: core_sso_outpost
+    restart: unless-stopped
+    ports:
+      - "9302:9000"          # 9301 stays OpenHands; 9302 = admin plane
+    environment:
+      TZ: America/Los_Angeles
+      # 2026.x Rust outpost: AUTHENTIK_HOST is used for BOTH the backend API and
+      # the base of the browser-facing login redirect, so it must be reachable
+      # from the container AND from user browsers. Domain form only — the raw IP
+      # triggers a "Not secure" warning in the OAuth redirect (see
+      # docs/security-auth.md "Browser-facing authority").
+      # GOTCHA: the 2026.8.2 outpost validates the OAuth token's `iss` claim
+      # against the *server-side* instance config `authentik_host`. After
+      # creating this outpost instance, PATCH it into lockstep:
+      #   PATCH /api/v3/outposts/instances/<uuid>/ \
+      #     {"config":{"authentik_host":"https://authentik.robotics-lab.org/"}}
+      # Mismatch => InvalidIssuer at token.rs:22 => ERR_TOO_MANY_REDIRECTS.
+      AUTHENTIK_HOST: ${SSO_OUTPOST_AUTHENTIK_HOST:-https://authentik.robotics-lab.org}
+    extra_hosts:
+      # Split-horizon DNS pin (REQUIRED, same as openhands_outpost): robotics-
+      # lab.org has a public DNS record and the public IP does not hairpin from
+      # inside the Colima VM, so without this the outpost times out reaching its
+      # own AUTHENTIK_HOST. Keep in sync with AUTHENTIK_HOST above.
+      - "authentik.robotics-lab.org:192.168.0.15"
+    env_file:
+      - /var/lab/gitops/shannon-sso-outpost.env
+    networks:
+      - lab_network
+
 # volumes: (none since 2026-12-21 — all state is durable host bind mounts
 # under ~/gateway-data/, see the migration note in the service definitions)
   # (2026-12-21 re-architecture) All formerly-pinned named volumes
