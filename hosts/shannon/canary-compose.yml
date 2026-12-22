@@ -1,0 +1,24 @@
+# =============================================================================
+# canary-compose.yml — gitops-selftest: the always-on end-to-end probe of the
+# GitOps pipeline (git -> source sync -> Portainer -> deploy on a local
+# endpoint). Deliberately trivial: one alpine container, no ports, no volumes,
+# no secrets. Image lives in the lab registry (D11).
+#
+# This file IS tracked on the deploy branches (added to each deploy/<node>
+# branch's gitops dir); it is deployed only as the `gitops-selftest` workflow
+# on shannon's local endpoint. It stays poll-driven on purpose while the node
+# stacks deploy via forced redeploys (docs/ci-dag-deployment.md).
+# =============================================================================
+name: gitops-selftest
+
+services:
+  selftest:
+    image: 192.168.0.15:5000/lab/alpine:3.20
+    container_name: gitops-selftest
+    restart: always
+    command: sh -c 'while true; do echo "selftest $(date -u +%Y-%m-%dT%H:%M:%SZ) ok"; sleep 3600; done'
+    healthcheck:
+      test: ["CMD-SHELL", "ps | grep -v grep | grep -q sleep"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
