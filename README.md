@@ -211,12 +211,19 @@ separate, deliberate steps:
    its previous value (from `pegs.env` history) and redeploys; alert issue
    first, escalation comments after.
 
-Each node tracks exactly one deploy branch — the branch tip *is* the deployed
-state for that host — so nodes deploy independently and `main` stays the merge
-stream only. Portainer's GitOps source poll stays **paused** (the deploy
-engine is forced redeploys, not timer syncs). Full contract, operator runbook,
-stack/endpoint mapping, and failure semantics:
+Each node is **main-by-default**: a sha-less promote deploys the `main` tip at
+deploy time; a node can instead be **pinned** to a specific sha as a rollback
+recovery escape hatch (`scripts/ci-node-mode.sh`). Nodes deploy independently
+and `main` stays the merge stream only. Portainer's GitOps source poll stays
+**paused** (the deploy engine is forced redeploys, not timer syncs). Full
+contract, operator runbook, stack/endpoint mapping, and failure semantics:
 [docs/ci-dag-deployment.md](docs/ci-dag-deployment.md).
+
+Agents (OpenHands, Copilot) deploy the same way: the lab MCP server exposes a
+`deploy_promote(node, sha?, confirm)` tool gated to the **mcp-developer** role
+(+ `confirm=true` + server-side writes flag) — it dispatches the same Promote
+workflow via a least-privilege GitHub token that can *start* deploys and
+nothing else. See [docs/mcp-auth-model.md](docs/mcp-auth-model.md).
 
 Deployment internals (unchanged from before, now driven by promote only):
 
