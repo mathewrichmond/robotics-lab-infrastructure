@@ -254,31 +254,27 @@ the LAN throughout — never firewall them as part of this work.
    - Applications → Service connections → Create: link the instance; provider
      type Proxy.
    - On the instance's service account: Tokens → Create (`AK_OUTPOST_TOKEN`).
-2. **Seed the env file on shannon — BOTH copies (D3)** (same pattern as the
-   OpenHands outpost):
-   Write the token to a temp file first, then install it (shannon is macOS —
-   BSD `install` rejects `/dev/stdin` as a source with "Inappropriate file
-   type or format"; the `echo … | sudo install /dev/stdin …` form only works
-   on GNU/Linux):
+2. **Seed the env file on shannon — ONE copy on the Mac host** (shannon is the
+   exception to the D3 dual-copy rule): the canonical `/var/lab/gitops/` path
+   does NOT exist on the macOS host — it only exists INSIDE the portainer
+   container, via the `~/gateway-stack/gitops:/var/lab/gitops:ro` bind mount
+   (`hosts/shannon/controller-compose.yml`). Since Portainer resolves the
+   compose's `env_file:` through that mount, the single copy at
+   `~/gateway-stack/gitops/shannon-sso-outpost.env` is what the deploy reads:
 
    ```bash
    printf 'AUTHENTIK_TOKEN=<token>\n' > /tmp/sso-outpost.env
-   sudo install -m 600 -o root -g wheel /tmp/sso-outpost.env \
-     /var/lab/gitops/shannon-sso-outpost.env
-   sudo chown labadmin /var/lab/gitops/shannon-sso-outpost.env
+   install -m 600 /tmp/sso-outpost.env \
+     ~/gateway-stack/gitops/shannon-sso-outpost.env
    rm -f /tmp/sso-outpost.env
    ```
 
-   (`<token>` is the value minted in step 1 — substitute the real token, not
-   the literal `<token>`.) Alternatively use the lab's canonical seeder from
-   the repo clone: `sudo ./scripts/gitops-env-seed.sh /tmp/sso-outpost.env
-   /var/lab/gitops/shannon-sso-outpost.env` (plain cp + chmod 600, never
-   overwrites an existing file). **A gateway mirror IS required**: Portainer runs the
-   shannon compose inside its own container, which bind-mounts
-   `~/gateway-stack/gitops` as `/var/lab/gitops:ro`
-   (`hosts/shannon/controller-compose.yml`), so place a byte-identical copy at
-   `~/gateway-stack/gitops/shannon-sso-outpost.env` (labadmin-owned) too —
-   same dual-copy rule as `shannon-outpost.env`.
+   No `sudo` needed (labadmin owns the directory). Two gotchas that bit the
+   2026-12-22 operator: BSD `install` on macOS rejects `/dev/stdin` as a
+   source ("Inappropriate file type or format"), and `sudo install` to
+   `/var/lab/gitops/…` fails because the directory doesn't exist on the host.
+   `<token>` is the value minted in step 1 — substitute the real token, not
+   the literal `<token>`.
 3. **Fix the `iss` lockstep BEFORE first start** (the known redirect-loop
    trap from 2026-12-17, same fix as the OpenHands outpost):
    `PATCH /api/v3/outposts/instances/<uuid>/ {"config":{"authentik_host":"https://authentik.robotics-lab.org/"}}`
