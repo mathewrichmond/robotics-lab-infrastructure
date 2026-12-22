@@ -447,11 +447,21 @@ services:
       # this file's dir; added 2026-12-18 to clamp oversized
       # max_completion_tokens before mixed-window routing).
       - /Users/labadmin/gateway-stack/services/litellm/plugins/completion_window_guard.py:/app/config/completion_window_guard.py:ro
+      # inference telemetry callback (metadata-only per-query capture into
+      # fermi's nas_postgres, db `litellm`, table inference_telemetry —
+      # docs/inference-telemetry.md; added 2026-12-22. Same wiring: resolves
+      # relative to this file's dir; fail-open, so a DB outage costs telemetry
+      # rows, never inference). Delivered by router-sync.sh alongside config.yaml.
+      - /Users/labadmin/gateway-stack/services/litellm/plugins/inference_telemetry.py:/app/config/inference_telemetry.py:ro
     environment:
       - LITELLM_CONFIG_FILE=/app/config/litellm-config.yaml
       - DETAILED_DEBUG=${LITELLM_DETAILED_DEBUG:-false}
       - LITELLM_WORKERS=1   # single gunicorn worker: the 20 GiB VM can't afford the default multi-worker footprint
       # D3: LITELLM_MASTER_KEY comes from the shared env file (native .env key).
+      # D3: DATABASE_URL + POSTGRES_PASSWORD (telemetry creds for the
+      # inference_telemetry callback) come from the same env file — secrets
+      # never interpolate through this compose file.
+      - LITELLM_DATABASE_URL=${DATABASE_URL:-}
     env_file:
       - /var/lab/gitops/shannon.env
     command: ["--config", "/app/config/litellm-config.yaml"]
@@ -591,12 +601,13 @@ services:
   # Token: AUTHENTIK_TOKEN comes from a DEDICATED env file
   # (/var/lab/gitops/shannon-sso-outpost.env) — each outpost instance mints its
   # own service-account token, which is why the LDAP outpost and the OpenHands
-  # outpost already use separate files. Seed it the same way as the OpenHands
-  # outpost (whose file is written from AK_OUTPOST_TOKEN in shannon.env):
-  #   on shannon: printf 'AUTHENTIK_TOKEN=<token>\n' > /tmp/sso-outpost.env
-  #   sudo install -m 600 /tmp/sso-outpost.env /var/lab/gitops/shannon-sso-outpost.env
-  # (BSD install on macOS rejects /dev/stdin as a source — use a temp file;
-  #  or scripts/gitops-env-seed.sh. See docs/remote-ops-runbook.md step 2.)
+  # outpost already use separate files. On shannon the canonical
+  # /var/lab/gitops path exists ONLY inside the portainer container (bind
+  # mount), so the seedable host copy is the gateway mirror:
+  #   on shannon (no sudo): printf 'AUTHENTIK_TOKEN=<token>\n' > /tmp/sso-outpost.env
+  #   install -m 600 /tmp/sso-outpost.env ~/gateway-stack/gitops/shannon-sso-outpost.env
+  # (BSD install on macOS rejects /dev/stdin as a source — use a temp file.
+  #  See docs/remote-ops-runbook.md step 2 for the full operator procedure.)
   # (the token is minted from the outpost's service account after step 2 of
   #  docs/remote-ops-runbook.md "Admin-plane SSO (wave 1)" creates the instance).
   sso_outpost:
