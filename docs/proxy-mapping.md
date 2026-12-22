@@ -47,7 +47,9 @@ flowchart TB
 | Authentik | 192.168.0.15 | 9000 | `authentik.robotics-lab.org` | HTTP proxy | SSO login portal, backed by local PostgreSQL. **Per-app SSO matrix** (which apps use outpost cookie SSO vs. native OIDC vs. OAuth2 tokens): see [`docs/security-auth.md`](./security-auth.md#single-sign-on-application-matrix) |
 | Vault | 192.168.0.15 | 8200 | `vault.robotics-lab.org` | HTTP proxy | KV secret store, requires token auth after initial setup |
 <!-- code-server (Web IDE) row removed 2026-12-18: RETIRED — NPM proxy host deleted, superseded by OpenHands. -->
-| Dockge (stack UI) | 192.168.0.15 | 5001 | `docker.robotics-lab.org` | HTTP proxy | Mobile-friendly compose stack manager (iPad PWA); Portainer stays at `portainer.robotics-lab.org` (9443) |
+| Dockge (stack UI) | 192.168.0.15 | 5001 | `docker.robotics-lab.org` | HTTP proxy (**SSO wave 1: outpost-gated**, forward → :9302) | Mobile-friendly compose stack manager (iPad PWA); Portainer stays at `portainer.robotics-lab.org` (9443). Post-reroute target is `core_sso_outpost` (:9302); raw :5001 = break-glass |
+| Portainer CE | 192.168.0.15 | 9443 | `portainer.robotics-lab.org` | HTTP proxy (**SSO wave 1: outpost-gated**, forward → :9302) | Container cluster controller; post-reroute target is `core_sso_outpost` (:9302, scheme http); raw :9443 (self-signed) = break-glass. Websocket upgrade ON (exec) |
+| Prometheus | 192.168.0.15 | 9090 | `prometheus.robotics-lab.org` | HTTP proxy (**SSO wave 1: outpost-gated**, forward → :9302) | Dashboards only — Prometheus scrape targets all use raw IPs, never this domain. Post-reroute target is `core_sso_outpost` (:9302); raw :9090 = break-glass. Live state: see [`docs/remote-ops-runbook.md`](remote-ops-runbook.md) §"Admin-plane SSO — wave 1" |
 
 ## Internal-Only Services (No Proxy Rule Needed)
 

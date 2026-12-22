@@ -23,6 +23,7 @@ def backend(monkeypatch: pytest.MonkeyPatch) -> MockBackend:
     m._portainer_jwt_cache = None
     m._local_endpoint_id = None
     m._AUTHENTIK_API = None
+    m._AUTHENTIK_APPS_PATH = None
     m._upsnap_state.token = None
     # Simulate a production-ish env (writes disabled by default per-tool checks below)
     monkeypatch.setattr(m, "ALLOW_WRITES", False)
@@ -189,6 +190,118 @@ async def test_authentik_legacy_fallback(backend):
     ]})
     out = await m.authentik_users(limit=50)
     assert out[0]["username"] == "bob"
+
+
+# ----------------------------------------------------------------- sso_status --
+
+
+def _sso_backend(backend: MockBackend, *, provider_props=None, external_host=None,
+                 service_connection="svc1", npm_hosts=None):
+    """Wire a wave-1-shaped mock: v3 applications endpoint, one proxy provider, NPM.
+
+    The MockBackend returns the FIRST registered matching route, so the
+    ?limit=100 list route must be registered BEFORE the ?limit=1 probe
+    route whose substring it contains (otherwise the probe swallows the
+    list call). Dockge/prometheus get real, correctly-shaped entries here —
+    the all-ok test asserts the FULL wave-1 report, not just portainer.
+    Each provider gets its correct external host by default; pass
+    external_host to override it on all providers (for the misconfig test).
+    """
+    apps = [
+        {"pk": "app1", "slug": "portainer", "name": "Portainer"},
+        {"pk": "app2", "slug": "dockge", "name": "Dockge"},
+        {"pk": "app3", "slug": "prometheus", "name": "Prometheus"},
+    ]
+    domains = {
+        "portainer": "portainer.robotics-lab.org",
+        "dockge": "docker.robotics-lab.org",
+        "prometheus": "prometheus.robotics-lab.org",
+    }
+    providers = [
+        {"pk": f"prov{i}", "application": f"app{i}",
+         "external_host": external_host if external_host else f"https://{domains[slug]}",
+         "service_connection": service_connection,
+         "properties": provider_props if provider_props is not None else {"signing_key": m._SSO_SIGNING_KEY}}
+        for i, slug in enumerate(("portainer", "dockge", "prometheus"), 1)
+    ]
+    # _authentik_api probes core/users for layout, then the apps-path probe runs
+    backend.on("GET", "api/v3/core/users/?limit=1", 200, {"results": []})
+    backend.on("GET", "roots/partner/application/?limit=100", 200, {"results": apps})
+    backend.on("GET", "api/v3/roots/partner/application/?limit=1", 200, {"results": []})
+    backend.on("GET", "providers/proxy/", 200, {"results": providers})
+    backend.on("GET", "api/nginx/proxy-hosts", 200, npm_hosts if npm_hosts is not None else [
+        {"id": 1, "domain_names": ["portainer.robotics-lab.org"], "forward_host": "192.168.0.15",
+         "forward_port": 9302, "forward_scheme": "http"},
+        {"id": 2, "domain_names": ["docker.robotics-lab.org"], "forward_host": "192.168.0.15",
+         "forward_port": 9302, "forward_scheme": "http"},
+        {"id": 3, "domain_names": ["prometheus.robotics-lab.org"], "forward_host": "192.168.0.15",
+         "forward_port": 9302, "forward_scheme": "http"},
+    ])
+
+
+async def test_sso_status_all_ok(backend):
+    _sso_backend(backend)
+    # FastMCP hands FieldInfo objects through for defaults; tests pass values explicitly
+    out = await m.sso_status(app="")
+    assert out["all_ok"] is True
+    assert out["apps"]["portainer"]["ok"] is True
+    assert set(out["apps"]) == {"portainer", "dockge", "prometheus"}
+
+
+async def test_sso_status_flags_bad_signing_key_and_raw_port(backend):
+    _sso_backend(
+        backend,
+        provider_props={"signing_key": ""},
+        external_host="https://portainer.robotics-lab.org/",
+        service_connection=None,
+        npm_hosts=[
+            {"id": 1, "domain_names": ["portainer.robotics-lab.org"], "forward_host": "192.168.0.15",
+             "forward_port": 9443, "forward_scheme": "https"},
+            {"id": 2, "domain_names": ["docker.robotics-lab.org"], "forward_host": "192.168.0.15",
+             "forward_port": 9302, "forward_scheme": "http"},
+            {"id": 3, "domain_names": ["prometheus.robotics-lab.org"], "forward_host": "192.168.0.15",
+             "forward_port": 9302, "forward_scheme": "http"},
+        ],
+    )
+    out = await m.sso_status(app="portainer")
+    assert out["all_ok"] is False
+    issues = out["apps"]["portainer"]["issues"]
+    # trailing-slash external_host must normalize, not false-fail
+    assert not any("external_host" in i for i in issues)
+    assert any("signing_key" in i for i in issues)
+    assert any("service connection" in i for i in issues)
+    assert any("reroute pending" in i for i in issues)
+
+
+async def test_sso_status_missing_app_and_npm_rule(backend):
+    # empty authentik directory + no NPM rules: every wave-1 app reports both gaps
+    backend.on("GET", "api/v3/core/users/?limit=1", 200, {"results": []})
+    backend.on("GET", "roots/partner/application/?limit=100", 200, {"results": []})
+    backend.on("GET", "api/v3/roots/partner/application/?limit=1", 200, {"results": []})
+    backend.on("GET", "providers/proxy/", 200, {"results": []})
+    backend.on("GET", "api/nginx/proxy-hosts", 200, [])
+    out = await m.sso_status(app="")
+    for slug in ("portainer", "dockge", "prometheus"):
+        issues = out["apps"][slug]["issues"]
+        assert any("no authentik application" in i for i in issues), slug
+        assert any("no NPM proxy host" in i for i in issues), slug
+    assert out["all_ok"] is False
+
+
+async def test_sso_status_npm_skipped_without_token(backend, monkeypatch):
+    monkeypatch.setattr(m, "NPM_API_TOKEN", "")
+    _sso_backend(backend)
+    out = await m.sso_status(app="portainer")
+    # NPM cross-check degrades to a note instead of failing the whole report
+    assert "npm_note" in out
+    assert all("NPM" not in i for i in out["apps"]["portainer"]["issues"])
+    assert out["apps"]["portainer"]["ok"] is True
+
+
+async def test_sso_status_unknown_slug_raises(backend):
+    # Guard runs before any backend calls — no mock wiring needed
+    with pytest.raises(RuntimeError, match="unknown app slug"):
+        await m.sso_status(app="grafana")
 
 
 # ------------------------------------------------------------------- upsnap --
