@@ -160,11 +160,12 @@ tail /Users/labadmin/gateway-stack/logs/diskguard.log
 ## After any gateway recovery
 
 1. `df -h /System/Volumes/Data` — confirm headroom.
-2. `docker ps` — 18 containers up (16 shannon-stack GitOps services + 2 shannon-controller: portainer, edge agent; since the 2026-12-17 control-plane split).
+2. `docker ps` — 19 containers up (17 shannon-stack GitOps services incl. `core_sso_outpost` since SSO wave 1 + 2 shannon-controller: portainer, edge agent; since the 2026-12-17 control-plane split).
 3. Router: `curl :4000/v1/chat/completions` with `LITELLM_MASTER_KEY`, `model:qwen3.8`, `max_tokens:200`, `reasoning_effort:low` → expect `content:"…ROUTER-OK"`.
 4. OpenHands: `curl :3001/api/settings` → `llm_model=openai/qwen3.8`; if empty, re-POST the 3 LLM fields (env vars are the durable fallback).
 5. lab_mcp: if `gitops_*` tools 401, `docker compose up -d --force-recreate lab_mcp`.
 6. SSO gate: `curl -D - http://192.168.0.15:9301/outpost.goauthentik.io/start | grep -i location` → must be a 302 to the configured authentik authority (`https://authentik.robotics-lab.org/` since the 2026-12-17 domain cutover; formerly `http://192.168.0.15:9002/`).
+7. Admin-plane SSO outpost (wave 1, landed in git; live once the operator runbook below completes): `curl -D - http://192.168.0.15:9302/ | grep -i location` → 302; and MCP `sso_status(app="")` → `all_ok: true` (reports the wave-1 apps as missing until the authentik objects + NPM reroute are done — expected).
 
 ## NPM 2.15 (cutover 2026-12-17) — operational notes
 
@@ -175,6 +176,125 @@ Nginx Proxy Manager was upgraded to **v2.15.1** on 2026-12-17. Deltas that matte
 - **Plain-443 (SNI-less) connections are rejected by design:** NPM 2.15's default server has `ssl_reject_handshake on`, so `openssl s_client -connect ip:443` without SNI fails with TLS alert 112. Test a host with SNI: `curl --resolve host:443:192.168.0.15 https://host/`.
 - **The "hosts 12 & 19 vanished" incident (2026-12-17):** two proxy hosts' `advanced_config` had duplicated the shared `/data/nginx/custom/server_proxy.conf` timeout block → `nginx -t` emerg inside `gateway_proxy` → NPM discarded the regenerated site configs and the hosts looked "deleted" (they weren't — the DB was fine). **Never duplicate the shared custom-conf contents into a host's `advanced_config`; clear it via `PUT` with `advanced_config: ""` if it drifted.** `advanced_config` appends *after* the shared conf, so any overlap breaks the build.
 - ak-router quirk (same generation of incident): requests whose `Host` header equals a docker-network sibling service name (e.g. `authentik_server:9000`) 404 with an empty body before reaching Django — use the LAN IP / `localhost` forms for direct probes.
+
+## NPM API outage — every DB-backed endpoint failing (diagnosed 2026-12-22, recovery pending operator)
+
+**Symptom:** all four `npm_*` MCP tools and direct `curl` calls to
+`/api/nginx/proxy-hosts/`, `/api/nginx/certificates/`, etc. fail — `500` with a
+*validly signed* token (and `404`/`Permission Denied` without one) — while
+`/api/`, `/api/version/check`, and `POST /api/tokens` answer fine. The NPM UI
+and live proxy traffic are unaffected: the boot log shows all 20
+`/data/nginx/proxy_host/*.conf` loaded and serving.
+
+**Root cause (verified 2026-12-22 from `gateway_proxy` logs + NPM 2.15.1
+source):** NPM's MySQL `user` table is missing its admin user row — collateral
+from the 2026-12-21 control-plane wipe. The pieces that survived
+(`~/gateway-data/nginx/data/keys.json`, the MariaDB volume) still hold the
+proxy-host/certificate rows and the signing keypair, so:
+
+- `backend/models/token.js` `load()` is pure `jwt.verify` — tokens verify ✔.
+- `backend/lib/access.js` then looks up the user row for the token's
+  `attrs.id` and throws `AuthError("User cannot be loaded for Token")` when it
+  is missing/disabled/deleted → the repeated
+  `[Access] error proxy_hosts:list undefined User cannot be loaded for Token`
+  lines in the container log.
+- `POST /api/tokens` login attempts fail with 400 "Invalid email or password"
+  because there is no matching user row to authenticate against.
+- `/api/` reporting `setup:false` is misleading — `setup.js isSetup()` only
+  checks that *some* user row exists, which apparently no longer gates the
+  routes we care about.
+
+This is the same failure class as the 2026-10-05 incident (see
+[`backup-restore.md`](backup-restore.md) §5.3a), but inverted: then,
+`keys.json` died while the user row survived; now the user row died while
+`keys.json` survived.
+
+**Operator recovery (SSH to shannon required — agents must not run these):**
+
+1. Read the NPM DB credentials from `~/gateway-stack/.env`
+   (`DB_MYSQL_HOST/PORT/NAME/USER/PASSWORD`; host is `gateway_npm_db`).
+2. Inspect: `SELECT id, email, is_deleted, disabled FROM user;` inside the
+   `gateway_npm_db` container (`docker exec -it gateway_npm_db mariadb …`).
+3. If the admin row is absent (or `is_deleted=1`): either un-delete it, or
+   recreate it following the 2026-10-05 procedure — insert a row with
+   `level=255` (admin), `is_deleted=0`, `disabled=0`, `email` =
+   `labadmin@robotics-lab.org`, and an argon2 password hash matching the
+   password in `~/gateway-data/npm-admin-pw.txt` (or reset the password the
+   same way §5.3a did and save the plaintext to the 0600 file).
+4. If step 3 restores the *same* user id the old tokens reference, the
+   existing `NPM_API_TOKEN` in `~/gateway-stack/.env` may start working
+   immediately (`keys.json` survived). Verify with
+   `curl -H "Authorization: Bearer $NPM_API_TOKEN" http://localhost:81/api/nginx/proxy-hosts/`.
+5. If the user id changed (or is unknown), re-mint a token with the
+   two-call flow from [`mcp-auth-model.md`](mcp-auth-model.md) §NPM API &
+   token setup and replace `NPM_API_TOKEN` in `.env` +
+   `~/gateway-data/npm-api-token.txt`, then `docker compose up -d --force-recreate lab_mcp`.
+6. Re-verify the MCP tools: `npm_hosts()` should return the proxy-host list.
+
+**Until recovered:** the `npm_*` MCP tools degrade to error strings; nothing
+else in the wave-1 SSO work depends on them (the `sso_outpost` cutover uses
+NPM UI edits, not the API).
+
+## Admin-plane SSO — wave 1 (cutover runbook, pending operator)
+
+**Goal:** authentik proxy SSO in front of Portainer, Dockge, and Prometheus
+(`portainer.robotics-lab.org`, `docker.robotics-lab.org`,
+`prometheus.robotics-lab.org`), gated to the `lab-admins` group via a binding
+policy. Repo side is done (`sso_outpost` service in
+`hosts/shannon/docker-compose.yml` — published port **9302**; the `sso_status`
+MCP tool; CI probes). Everything below is operator-only (agents must not run
+these steps). Design rationale: [security-auth.md](security-auth.md) §SSO
+matrix. **Break-glass invariant:** raw ports (9443/5001/9090) stay reachable on
+the LAN throughout — never firewall them as part of this work.
+
+1. **Create the outpost instance + service connection + token** (authentik UI
+   or API as akadmin):
+   - Outposts → Instances → Create: name `Admin Plane Outpost`, type
+     **Proxy** (embedded). Note the instance UUID.
+   - Applications → Service connections → Create: link the instance; provider
+     type Proxy.
+   - On the instance's service account: Tokens → Create (`AK_OUTPOST_TOKEN`).
+2. **Seed the env file on shannon** (same pattern as the OpenHands outpost —
+   see the compose comments):
+   `echo 'AUTHENTIK_TOKEN=<token>' | sudo install -m 600 /dev/stdin /var/lab/gitops/shannon-sso-outpost.env`
+   (chown to labadmin). No gateway mirror needed — the shannon stack reads the
+   file directly.
+3. **Fix the `iss` lockstep BEFORE first start** (the known redirect-loop
+   trap from 2026-12-17, same fix as the OpenHands outpost):
+   `PATCH /api/v3/outposts/instances/<uuid>/ {"config":{"authentik_host":"https://authentik.robotics-lab.org/"}}`
+4. **Promote shannon** — merge to `main`, then the Promote workflow (or
+   `scripts/ci-promote.sh shannon <sha>`). Verify from shannon:
+   `curl -D - http://localhost:9302/ | grep -i location` → 302 (any HTTP
+   reply = outpost proxy live; refused connection = container didn't start).
+5. **Create the three applications + proxy providers in authentik** (UI is
+   fine): for each of portainer / dockge / prometheus — application with the
+   exact slug `portainer` / `dockge` / `prometheus` (the `sso_status` tool
+   matches on slug), a Proxy provider bound to it, `external_host` = the
+   domain, internal host per app: `https://192.168.0.15:9443` (Portainer,
+   self-signed — check "Verify upstream" OFF), `http://192.168.0.15:5001`,
+   `http://192.168.0.15:9090`; **signing key = `authentik Internal JWT
+   Certificate`**; launch URL = the domain. Bind all three providers to the
+   Admin Plane Outpost service connection.
+6. **Add the access gate** — a Bindings policy (`lab-admins` group → allow,
+   everything else → deny) bound to each of the three providers. Do NOT rely
+   on the outpost alone being "admin-only": every future provider must carry
+   the same binding.
+7. **Reroute NPM** (GET/PUT-only API, Bearer token; full object required —
+   see the NPM 2.15 notes above; do NOT duplicate `server_proxy.conf` into
+   `advanced_config`): for each domain's proxy host, change the forward target
+   to `192.168.0.15` port `9302`, scheme **http** (the outpost speaks plain
+   HTTP; TLS terminates at NPM). Keep websocket upgrade ON (Portainer exec).
+   Test before trusting the UI:
+   `curl --resolve portainer.robotics-lab.org:443:192.168.0.15 https://portainer.robotics-lab.org/`
+   → 302 to `authentik.robotics-lab.org`.
+8. **Verify**: MCP `sso_status(app="")` → `all_ok: true` for all three apps
+   (app exists, provider bound, external_host matches, signing key, service
+   connection, NPM port 9302). Browser: each domain → authentik login as a
+   non-lab-admin member → denied; as akadmin → app loads.
+9. **Rollback** if anything misbehaves: revert the three NPM PUTs to the raw
+   targets (9443/5001/9090 — raw ports were never touched). The
+   `sso_outpost` container can stay up harmlessly; delete it only with
+   `docker compose` semantics (a promote), never an ad-hoc `docker rm`.
 
 ## OpenHands SSO gate (auth, 2026-12-17)
 

@@ -111,6 +111,27 @@ probes:
     kind: container
     retries: 10
     container: core_vault
+  # SSO wave 1: the proxy outpost fronts portainer/docker/prometheus domains
+  # through NPM on published port 9302. Two probes: the container must run,
+  # and the outpost proxy must answer. The Go/Rust outpost answers `GET /`
+  # with a 302 to the app's /outpost.goauthentik.io/start even with no
+  # session (verified 2026-12-22 on the OpenHands outpost, port 9301), so
+  # `/` is the health path — expect_any keeps the probe valid across code
+  # changes (302 now; 200 if a future version answers in place).
+  - name: gateway-container-sso-outpost
+    host: gateway
+    kind: container
+    retries: 10
+    container: core_sso_outpost
+  - name: gateway-sso-outpost-http
+    host: gateway
+    kind: http
+    url: http://localhost:9302/
+    # Any HTTP answer (200/302/401/403/404) means the outpost proxy is live;
+    # a refused connection or timeout means the container is down or the
+    # backend API registration failed.
+    expect_body: "-"
+    expect_any: "200,302,401,403,404"
 
   # --- fermi (endpoint fermi-edge-node-01) ------------------------------------
   - name: fermi-nas-mlflow

@@ -1277,6 +1277,127 @@ async def authentik_outposts() -> list[dict[str, Any]]:
         for o in (payload.get("results") or [])
     ]
 
+
+_AUTHENTIK_APPS_PATH: tuple[str, str] | None = None
+
+
+async def _authentik_apps_path() -> tuple[str, str]:
+    """Discover (api-base, applications-endpoint-path) for the 2026.x layout.
+
+    Prefer the live-adapted base from _authentik_api; probe the new
+    `roots/partner/application` path first and fall back to
+    `core/applications` (same adaptation dance as _authentik_api).
+    """
+    global _AUTHENTIK_APPS_PATH
+    if _AUTHENTIK_APPS_PATH:
+        return _AUTHENTIK_APPS_PATH
+    base, _ = await _authentik_api()
+    headers = await _authentik_headers()
+    code, payload = await request("GET", AUTHENTIK_BASE_URL, f"{base}/roots/partner/application/?limit=1", headers=headers)
+    if code == 200 and isinstance(payload, dict):
+        _AUTHENTIK_APPS_PATH = (base, "roots/partner/application")
+        return _AUTHENTIK_APPS_PATH
+    _AUTHENTIK_APPS_PATH = (base, "core/applications")
+    return _AUTHENTIK_APPS_PATH
+
+# Wave-1 admin-plane SSO apps: slug -> (expected NPM domain, internal target).
+# Keep in sync with docs/security-auth.md §SSO matrix and the NPM reroute
+# runbook (docs/remote-ops-runbook.md §SSO wave 1).
+# target_scheme: the port-9302 outpost tunnels to the app over the scheme the
+# app itself speaks — https for Portainer's self-signed :9443, http for the
+# plain-HC apps. Provider external_host is always the NPM domain.
+_SSO_APPS = {
+    "portainer": ("portainer.robotics-lab.org", "https://192.168.0.15:9443"),
+    "dockge": ("docker.robotics-lab.org", "http://192.168.0.15:5001"),
+    "prometheus": ("prometheus.robotics-lab.org", "http://192.168.0.15:9090"),
+}
+
+# Every proxy provider must sign with this cert, else token validation fails
+# with a 401/loop after login. Literal name from the authentik UI.
+_SSO_SIGNING_KEY = "authentik Internal JWT Certificate"
+
+# After the wave-1 reroute, NPM fronts each app domain with the proxy outpost,
+# so the forward port must be the outpost's published port (9302:9000 in
+# hosts/shannon/docker-compose.yml), NOT the app's raw internal port.
+_SSO_OUTPOST_NPM_PORT = "9302"
+
+
+@mcp.tool
+async def sso_status(app: str = Field(default="", description="Filter by app slug (portainer/dockge/prometheus); empty = all wave-1 apps")) -> dict[str, Any]:
+    """Unified-auth health for the SSO proxy apps: per app, whether the authentik
+    application + proxy provider exist, the provider is bound to the proxy outpost,
+    signs with the internal JWT certificate, points at the right external host, and
+    whether NPM has a proxy rule routing the domain to the outpost port."""
+    if app and app not in _SSO_APPS:
+        raise RuntimeError(f"unknown app slug '{app}' — known wave-1 apps: {', '.join(sorted(_SSO_APPS))}")
+    slugs, apps_path = await _authentik_apps_path()
+    headers = await _authentik_headers()
+    wanted = {s: v for s, v in _SSO_APPS.items() if not app or s == app}
+
+    code, payload = await request("GET", AUTHENTIK_BASE_URL, f"{slugs}/{apps_path}/?limit=100", headers=headers)
+    if code != 200 or not isinstance(payload, dict):
+        raise RuntimeError(err(code, payload))
+    apps = {}
+    for a in payload.get("results") or []:
+        if not isinstance(a, dict):
+            continue
+        # 2026.x roots/partner/application may render slug nested under
+        # attributes; check both shapes.
+        slug = a.get("slug") or (a.get("attributes") or {}).get("slug")
+        apps[slug] = a
+
+    code, payload = await request("GET", AUTHENTIK_BASE_URL, f"{slugs}/providers/proxy/?limit=100", headers=headers)
+    if code != 200 or not isinstance(payload, dict):
+        raise RuntimeError(err(code, payload))
+    providers = [p for p in (payload.get("results") or []) if isinstance(p, dict)]
+
+    # NPM cross-check needs the operator-tier token; skip gracefully otherwise.
+    npm_by_domain: dict[str, dict[str, Any]] = {}
+    npm_note = ""
+    try:
+        code, payload = await request("GET", NPM_BASE_URL, "api/nginx/proxy-hosts/", headers=_npm_headers())
+        if code != 200 or not isinstance(payload, list):
+            npm_note = f"NPM check failed: {err(code, payload)}"
+        else:
+            for h in payload:
+                if not isinstance(h, dict):
+                    continue
+                for name in h.get("domain_names") or []:
+                    npm_by_domain[str(name)] = h
+    except (PermissionError, RuntimeError) as e:
+        npm_note = str(e)
+
+    report: dict[str, Any] = {}
+    for slug, (domain, target) in wanted.items():
+        issues: list[str] = []
+        a = apps.get(slug)
+        if a is None:
+            issues.append(f"no authentik application with slug '{slug}'")
+        else:
+            prov = next((p for p in providers if a.get("pk") in [str(x) for x in (p.get("application") if isinstance(p.get("application"), list) else [p.get("application")])]), None)
+            if prov is None:
+                issues.append("application has no proxy provider")
+            else:
+                if (prov.get("external_host") or "").rstrip("/") != f"https://{domain}":
+                    issues.append(f"provider external_host is '{prov.get('external_host')}', expected https://{domain}")
+                props = prov.get("properties") or {}
+                if props.get("signing_key") != _SSO_SIGNING_KEY:
+                    issues.append(f"provider signing_key is '{props.get('signing_key')}', expected '{_SSO_SIGNING_KEY}'")
+                svc = prov.get("service_connection")
+                if not svc:
+                    issues.append("provider is not bound to a service connection (proxy outpost)")
+        h = npm_by_domain.get(domain)
+        if h is None:
+            if not npm_note:
+                issues.append(f"no NPM proxy host for {domain}")
+        elif str(h.get("forward_port")) != _SSO_OUTPOST_NPM_PORT:
+            issues.append(f"NPM {domain} forwards to port {h.get('forward_port')}, expected the SSO outpost port {_SSO_OUTPOST_NPM_PORT} (still on raw internal port — reroute pending)")
+        report[slug] = {"npm_domain": domain, "internal_target": target, "npm_rule": h, "ok": not issues, "issues": issues}
+    out: dict[str, Any] = {"apps": report, "all_ok": all(r["ok"] for r in report.values())}
+    if npm_note:
+        out["npm_note"] = npm_note
+    return out
+
 # ---------------------------------------------------------------------- upsnap tools --
 
 
@@ -1445,7 +1566,12 @@ async def npm_hosts() -> list[dict[str, Any]]:
     """List proxy hosts (domain names + forward target) configured in Nginx Proxy Manager."""
     headers = _npm_headers()
     # NB: NPM's REST API lives under /api/... — without the prefix it falls through to the SPA.
-    code, payload = await request("GET", NPM_BASE_URL, "api/nginx/proxy-hosts", headers=headers)
+    # As of 2026-12-22 these endpoints fail while NPM's MySQL `user` table is
+    # missing its admin row (2026-12-21 control-plane wipe collateral): token
+    # verification succeeds but access.js can't load the user, so every
+    # authed call 500s with "User cannot be loaded for Token". See
+    # docs/remote-ops-runbook.md § "NPM API outage" for diagnosis + recovery.
+    code, payload = await request("GET", NPM_BASE_URL, "api/nginx/proxy-hosts/", headers=headers)
     out = []
     for h in _npm_list(code, payload):
         out.append({
@@ -1465,7 +1591,8 @@ async def npm_proxies() -> list[dict[str, Any]]:
     """List all proxy hosts with their location rules — the full routing table of the lab gateway."""
     headers = _npm_headers()
     # NB: NPM's REST API lives under /api/... — without the prefix it falls through to the SPA.
-    code, payload = await request("GET", NPM_BASE_URL, "api/nginx/proxy-hosts", headers=headers)
+    # (For current outage caveats, see the note in npm_hosts.)
+    code, payload = await request("GET", NPM_BASE_URL, "api/nginx/proxy-hosts/", headers=headers)
     out = []
     for p in _npm_list(code, payload):
         locations = [
@@ -1491,7 +1618,7 @@ async def npm_certificates() -> list[dict[str, Any]]:
     """List SSL certificates managed by NPM with their expiry dates."""
     headers = _npm_headers()
     # NB: NPM's REST API lives under /api/... — without the prefix it falls through to the SPA.
-    code, payload = await request("GET", NPM_BASE_URL, "api/nginx/certificates", headers=headers)
+    code, payload = await request("GET", NPM_BASE_URL, "api/nginx/certificates/", headers=headers)
     out = []
     for c in _npm_list(code, payload):
         out.append({
@@ -1509,7 +1636,7 @@ async def npm_redirections() -> list[dict[str, Any]]:
     """List HTTP→HTTPS / domain redirection rules in NPM."""
     headers = _npm_headers()
     # NB: NPM's REST API lives under /api/... — without the prefix it falls through to the SPA.
-    code, payload = await request("GET", NPM_BASE_URL, "api/nginx/redirection-hosts", headers=headers)
+    code, payload = await request("GET", NPM_BASE_URL, "api/nginx/redirection-hosts/", headers=headers)
     out = []
     for r in _npm_list(code, payload):
         target_host = r.get("target_host")

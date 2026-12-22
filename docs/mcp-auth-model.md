@@ -110,6 +110,14 @@ The four `npm_*` tools call Nginx Proxy Manager's REST API (`NPM_BASE_URL`, defa
 
 ### Re-minting a token when it expires (~2027-09-18)
 
+> ⚠️ **As of 2026-12-22 the API is returning errors again** — but this time the
+> cause is NOT an expired token: NPM's MySQL `user` table lost its admin row in
+> the 2026-12-21 control-plane wipe, so login and every authed read fail until
+> the operator restores the row. Full diagnosis + recovery:
+> [`remote-ops-runbook.md`](remote-ops-runbook.md) §"NPM API outage". The
+> re-mint flow below only works once that's fixed (and if the restored user id
+> matches, the existing token may simply start working again).
+
 NPM has **no "Settings → Tokens" UI section** — tokens are minted via two API calls with your NPM account password (a separate credential store from authentik/LDAP):
 
 ```bash

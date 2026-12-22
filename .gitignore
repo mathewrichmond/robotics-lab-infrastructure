@@ -40,3 +40,6 @@ provisioning/ansible/static/
 **/prometheus/data/*
 .aider*
 __pycache__/
+
+# python build artifacts (mcp editable installs)
+*.egg-info/
