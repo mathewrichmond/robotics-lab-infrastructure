@@ -102,7 +102,11 @@ jobs:
           INFLIGHT="$(gh run list --workflow promote.yml \
             --json databaseId,headBranch,status,name \
             --jq '.[] | select(.status=="in_progress") | "\(.databaseId) \(.name)"' || true)"
-          OTHER="$(echo "$INFLIGHT" | grep -vi "promote shannon" || true)"
+          # Exclude THIS run: every promote run shares the generic name
+          # "Promote node", so a name-based filter can't self-identify. The
+          # guard's real job is to block a shannon deploy while a DIFFERENT
+          # node's promote is in flight, so drop our own run_id before testing.
+          OTHER="$(echo "$INFLIGHT" | grep -v "^${GITHUB_RUN_ID} " || true)"
           if [ -n "$OTHER" ]; then
             echo "::error::a shannon promote cannot run while another promote is in flight:"
             echo "$OTHER" | while read -r id name; do echo "::error::  run $id — $name"; done
