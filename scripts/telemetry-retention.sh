@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# =============================================================================
+# telemetry-retention.sh — LRU retention for the inference-telemetry store
+# (run ON FERMI as root to install the hourly cron; safe to run by hand):
+#   sudo /home/LabAdmin/robotics-lab-infrastructure/scripts/telemetry-retention.sh --install
+#
+# Policy (docs/inference-telemetry.md):
+#   * HARD EXPIRATION: day-partitions older than 90 days are DETACH+DROPed.
+#   * BUDGET (LRU): if the table still exceeds the budget after expiration,
+#     the OLDEST partitions are dropped until under budget (newer data rolls
+#     in, older sessions roll off — the lab's LRU storage contract).
+#   * GUARANTEE: the current day and tomorrow's partition always exist
+#     (the litellm callback also creates days lazily, but retention keeps the
+#     future partition in place across midnight without depending on traffic).
+#   * Every run records a row in telemetry_retention_log for usage monitoring;
+#     non-zero exit on failure so cron mail / alerting can catch it.
+#
+# Defaults (override via env or the installed crontab line):
+#   BUDGET_BYTES  = 50 GiB  (42949672960*... see below; 53687091200)
+#   MAX_AGE_DAYS  = 90
+#
+# Credentials: reads POSTGRES_PASSWORD from the env file at
+# /var/lab/gitops/fermi.env (same file the compose services use). psql runs
+# over host loopback (127.0.0.1) so the ADM firewall is not involved.
+#
+# Modes: --install | --run | --check   (default: --check)
+# =============================================================================
+set -eu
+
+SBIN=/usr/local/sbin/telemetry-retention.sh
+LOG=/var/log/telemetry-retention.log
+CLONE=/home/LabAdmin/robotics-lab-infrastructure
+ENV_FILE=/var/lab/gitops/fermi.env
+DB_HOST=127.0.0.1
+DB_NAME=litellm
+BUDGET_BYTES="${TELEMETRY_BUDGET_BYTES:-53687091200}"   # 50 GiB
+MAX_AGE_DAYS="${TELEMETRY_MAX_AGE_DAYS:-90}"
+
+psql_q() { # psql_q <sql> [db] — run with trust-free password from env file
+  local db="${2:-$DB_NAME}"
+  # shellcheck disable=SC1090
+  PGPASSWORD="$(grep -E '^POSTGRES_PASSWORD=' "$ENV_FILE" | head -1 | cut -d= -f2- | tr -d '"')" \
+    psql -h "$DB_HOST" -U "${TELEMETRY_DB_USER:-labadmin}" -d "$db" \
+      -v ON_ERROR_STOP=1 -tA -c "$1"
+}
+
+ensure_partitions() {
+  local today next tomorrow
+  today=$(date -u +%F)
+  tomorrow=$(python3 - "$today" <<'EOF'
+import datetime,sys
+print((datetime.date.fromisoformat(sys.argv[1])+datetime.timedelta(days=1)).isoformat())
+EOF
+)
+  for day in "$today" "$tomorrow"; do
+    next=$(python3 - "$day" <<'EOF'
+import datetime,sys
+print((datetime.date.fromisoformat(sys.argv[1])+datetime.timedelta(days=1)).isoformat())
+EOF
+)
+    psql_q "CREATE TABLE IF NOT EXISTS inference_telemetry_p_${day} PARTITION OF inference_telemetry FOR VALUES FROM ('${day}') TO ('${next}')" >/dev/null
+  done
+}
+
+enforce() {
+  # 1) expire by age --------------------------------------------------------
+  local cutoff expired
+  cutoff=$(python3 - "$MAX_AGE_DAYS" <<'EOF'
+import datetime,sys
+print((datetime.date.today()-datetime.timedelta(days=int(sys.argv[1]))).isoformat())
+EOF
+)
+  local parts dropped=0
+  parts=$(psql_q "SELECT tablename FROM pg_tables WHERE tablename LIKE 'inference_telemetry_p_%' ORDER BY tablename")
+  local p from to
+  for p in $parts; do
+    [[ "$p" == "inference_telemetry_p_default" ]] && continue
+    # partition child holds rows whose ts falls in its range; compare range start
+    from=$(psql_q "SELECT pg_get_expr(c.relpartbound, c.oid) FROM pg_class c JOIN pg_inherits i ON i.inhrelid=c.oid JOIN pg_class t ON t.oid=i.inhparent WHERE t.relname='inference_telemetry' AND c.relname='$p'")
+    # relpartbound text looks like: FOR VALUES FROM ('2026-12-20') TO ('2026-12-21')
+    to=$(echo "$from" | sed -n "s/.*TO ('\([^']*\)').*/\1/p")
+    if [[ -n "$to" && "$to" < "$cutoff" ]]; then
+      psql_q "ALTER TABLE inference_telemetry DETACH PARTITION $p" >/dev/null
+      psql_q "DROP TABLE $p" >/dev/null
+      dropped=$((dropped+1))
+    fi
+  done
+
+  # 2) budget LRU ------------------------------------------------------------
+  local total_kb oldest parts_now
+  parts_now=$(psql_q "SELECT count(*) FROM pg_tables WHERE tablename LIKE 'inference_telemetry_p_%'")
+  total_kb=$(psql_q "SELECT COALESCE(SUM(pg_total_relation_size(c.oid))/1024,0) FROM pg_class c WHERE c.relname LIKE 'inference_telemetry_p_%'")
+  while (( total_kb * 1024 > BUDGET_BYTES )); do
+    oldest=$(psql_q "SELECT c.relname FROM pg_class c WHERE c.relname LIKE 'inference_telemetry_p_%' AND c.relname <> 'inference_telemetry_p_default' ORDER BY c.relname LIMIT 1")
+    [[ -z "$oldest" ]] && break
+    psql_q "ALTER TABLE inference_telemetry DETACH PARTITION $oldest" >/dev/null
+    psql_q "DROP TABLE $oldest" >/dev/null
+    dropped=$((dropped+1))
+    total_kb=$(psql_q "SELECT COALESCE(SUM(pg_total_relation_size(c.oid))/1024,0) FROM pg_class c WHERE c.relname LIKE 'inference_telemetry_p_%'")
+  done
+  parts_now=$(psql_q "SELECT count(*) FROM pg_tables WHERE tablename LIKE 'inference_telemetry_p_%'")
+
+  # 3) retention log ---------------------------------------------------------
+  local note="ok"
+  psql_q "INSERT INTO telemetry_retention_log (ts, dropped_partitions, expired_partitions, partitions_total, size_bytes, budget_bytes, note) VALUES (now(), $dropped, 0, $parts_now, $((total_kb*1024)), $BUDGET_BYTES, '$note')" >/dev/null
+  echo "$(date -u +%FT%TZ) retention ok: dropped=$dropped partitions=$parts_now size=$((total_kb/1024/1024))MiB budget=$((BUDGET_BYTES/1024/1024/1024))GiB"
+}
+
+run() {
+  ensure_partitions
+  enforce
+}
+
+check() {
+  [[ -f "$ENV_FILE" ]] || { echo "missing $ENV_FILE"; return 1; }
+  psql_q "SELECT 1" postgres >/dev/null && echo "db reachable"
+  psql_q "SELECT count(*) FROM inference_telemetry" >/dev/null && echo "schema present"
+}
+
+install_cron() {
+  cp "$0" "$SBIN" && chmod 755 "$SBIN"
+  local line="7 * * * * $SBIN --run >> $LOG 2>&1"
+  ( crontab -l 2>/dev/null | grep -v telemetry-retention.sh; echo "$line" ) | crontab -
+  echo "installed: hourly cron -> $SBIN --run (log: $LOG)"
+}
+
+case "${1:---check}" in
+  --install) install_cron ;;
+  --run) run ;;
+  --check) check ;;
+  *) echo "usage: $0 --install|--run|--check"; exit 2 ;;
+esac
