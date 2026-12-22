@@ -14,9 +14,12 @@
 #
 # What it does (fast, quiet, every 30 min via com.shannon.diskguard):
 #   1. docker builder prune -f   -> keeps the build cache at ~0
-#   2. fstrim /mnt/lima-colima   -> returns unallocated ext4 blocks to APFS
-#   3. reports datadisk/APFS sizes to the log
-#   4. loud log + macOS notification when APFS free < 5Gi (warn) / < 1Gi (emerg)
+#   2. docker system prune -f    -> removes dangling images/networks (cache growth)
+#   3. fstrim inside the VM      -> returns unallocated blocks to APFS (only
+#      on mounts that exist; the rebuilt single-disk VM has no /mnt/lima-colima
+#      datadisk, so the old trim path is dead code as of 2026-12-22)
+#   4. reports VM image/APFS sizes to the log
+#   5. loud log + macOS notification when APFS free < 5Gi (warn) / < 1Gi (emerg)
 #
 # It does NOT try to run e2fsck unattended (too destructive for an unmonitored
 # job); if docker is EIO-broken it logs the recovery pointer instead.
@@ -24,7 +27,10 @@
 set -u
 LOGDIR="${HOME}/gateway-stack/logs"
 LOG="${LOGDIR}/diskguard.log"
+# Legacy pre-rebuild datadisk path (removed with the 2026-12-20 VM wipe; the
+# current VM is a single 100G vda with no separate datadisk).
 DATADISK="${HOME}/.colima/_lima/_disks/colima/datadisk"
+VMIMG="${HOME}/.colima/_lima/colima/basedisk"
 mkdir -p "$LOGDIR"
 
 {
@@ -34,6 +40,7 @@ mkdir -p "$LOGDIR"
   free_gi=$((free_kb / 1048576))
   echo "APFS Data free: ${free_gi}Gi"
   du -sh "$DATADISK" 2>/dev/null | sed 's/^/datadisk: /' || echo "datadisk: (not present)"
+  du -sh "$VMIMG" 2>/dev/null | sed 's/^/vm-image: /' || echo "vm-image: (not present)"
 
   vm_up=0
   if colima status >/dev/null 2>&1; then
@@ -41,17 +48,27 @@ mkdir -p "$LOGDIR"
   fi
 
   if [ "$vm_up" = "1" ]; then
-    # 1) Reclaim Docker build cache (the main consumer; no-op when ~0).
+    # 1) Reclaim Docker build cache + dangling artifacts (the main consumer;
+    #    no-op when already clean).
     export DOCKER_HOST="unix://${HOME}/.colima/default/docker.sock"
     if timeout 90 docker builder prune -f >/dev/null 2>&1; then
       echo "builder prune: ok"
     else
       echo "builder prune: failed (daemon EIO-broken? see runbook recovery recipe)"
     fi
+    if timeout 90 docker system prune -f >/dev/null 2>&1; then
+      echo "system prune: ok"
+    else
+      echo "system prune: failed"
+    fi
 
-    # 2) fstrim the datadisk (via the proven tee-script pattern; colima ssh
-    #    swallows inline multi-commands).
-    if printf '%s\n' '#!/bin/sh' 'fstrim -v /mnt/lima-colima' 'sync' \
+    # 2) fstrim every real mount inside the VM (via the proven tee-script
+    #    pattern; colima ssh swallows inline multi-commands). Mounts are
+    #    discovered from /proc/mounts so this works on both the old
+    #    datadisk layout and the rebuilt single-disk VM.
+    if printf '%s\n' '#!/bin/sh' \
+         'for m in $(awk "{print \$2}" /proc/mounts | grep -E "^/(mnt|var|home)" | sort -u); do fstrim -v "$m" 2>/dev/null; done' \
+         'sync' \
          | colima ssh sudo tee /tmp/dg-trim.sh >/dev/null 2>&1; then
       colima ssh sudo sh /tmp/dg-trim.sh 2>&1 | sed 's/^/fstrim: /' || echo "fstrim: (no output)"
     else
