@@ -203,6 +203,35 @@ Flags: `--dry-run`, `--no-deploy`, `--no-issue`, `--to <sha>`.
 - **`deployments/last-good.sha`** — deleted. `pegs.env` replaced it: it is
   per-node (the DAG recorded one fleet-wide sha) and is the rollback locator.
 
+- 2026-12: **developer-role pilot / agent deploys.** `mcp-developer` tier +
+  `deploy_promote` MCP tool (least-privilege Actions-only PAT dispatches this
+  workflow); OpenHands machine token downgraded to developer; `mcp-developers`
+  authentik group created with `matr` as pilot developer.
+
+## Agent deploys (MCP `deploy_promote`, 2026-12-19)
+
+Deploys are no longer operator-only. The lab MCP server exposes a
+`deploy_promote(node, sha?, confirm)` tool that dispatches this exact promote
+workflow via GitHub `workflow_dispatch`:
+
+- **Who:** any caller with the `mcp-developer` tier (cumulative ladder:
+  developer ⊂ operator ⊂ admin), plus per-call `confirm=true`, plus
+  `MCP_ALLOW_WRITES=1`, plus `MCP_GITHUB_DEPLOY_TOKEN` configured.
+- **Credential:** a fine-grained GitHub PAT scoped to this repo with
+  **Actions: read/write only** — it can start promotes and nothing else
+  (cannot read/modify code). Stored in Vault `secret/lab-mcp-github-deploy`
+  and rendered into `~/gateway-stack/.env` on shannon.
+- **Attribution:** humans deploy with their own login (`POST /login` or the
+  device flow), so every dispatch audits to a person; the shared OpenHands
+  machine token is downgraded to developer tier and remains the fallback for
+  unattended agent loops.
+- **What agents may NOT do over MCP:** cutover, rollback (`ci-rollback.sh`
+  stays operator-side), workflow (re)creation, or anything touching Vault
+  secret values. `deploy_promote` starts a deploy; it cannot alter what
+  ships (code moves only via PRs) or bypass validation.
+
+Full gate/credential/delegation details: [mcp-auth-model.md](mcp-auth-model.md).
+
 ## History
 
 - 2026-12: CI DAG pipeline built + live-drilled (validate/build/redeploy/test
