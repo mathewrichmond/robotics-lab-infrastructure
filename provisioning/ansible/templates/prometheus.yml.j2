@@ -63,3 +63,13 @@ scrape_configs:
     static_configs:
       - targets: ["192.168.0.15:9100"]
         labels: { host: "shannon" }
+  # LiteLLM gateway proxy (added 2026-12-22, inference-telemetry phase 1):
+  # request counters + key/team usage for litellm_* series. Auth gate on
+  # /metrics is disabled via litellm_settings.require_auth_for_metrics_endpoint
+  # (hosts/shannon/services/litellm/config.yaml) so no secret is templated
+  # here; :4000 stays LAN-internal (not proxied through NPM).
+  - job_name: "litellm"
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["192.168.0.15:4000"]
+        labels: { host: "shannon" }

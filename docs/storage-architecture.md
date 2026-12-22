@@ -22,8 +22,8 @@ The default system folders (Admin, Public, Web) remain untouched to ensure firmw
 
 ### SSD vs HDD Volume Paths
 
-- **SSD volumes** (`/volume2/`): `docker-stacks/ml-storage`, `postgres-data` — CoW disabled (`+C`) for database performance
-- **HDD volumes** (`/volume1/`): `dataset-library`, `model-registry`, `model-mgr/weights`, `dataset-mgr/s3_data`, `dataset-mgr/master` — CoW enabled for data integrity
+- **SSD volumes** (`/volume2/`): `docker-stacks/ml-storage`, `postgres-data` — CoW disabled (`+C`) for database performance. `postgres-data` also hosts the `litellm` database (inference telemetry, day-partitioned, 50 GiB LRU budget — [inference-telemetry.md](inference-telemetry.md)), added 2026-12-22.
+- **HDD volumes** (`/volume1/`): `dataset-library`, `model-registry`, `model-mgr/weights`, `dataset-mgr/s3_data`, `dataset-mgr/master` — CoW enabled for data integrity. Reserved for phase-2 inference-telemetry raw artifacts (prompt/response bodies) so bulk dataset I/O stays off the SSD tier.
 
 ### Btrfs Safety Settings
 

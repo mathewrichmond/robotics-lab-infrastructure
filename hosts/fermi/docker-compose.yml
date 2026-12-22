@@ -43,7 +43,7 @@
 #     Asustor bridge containers). If Docker ever fixes the embedded DNS here,
 #     the extra_hosts + ipam pins can be dropped (they are harmless if kept).
 #     Pinned map: db=.3 npm_db=.4 minio=.5 netdata=.6 pgadmin=.7
-#     mlflow=.8 model-dispatcher=.2 minio-init=.10
+#     mlflow=.8 model-dispatcher=.2 minio-init=.10 telemetry-init=.11
 #   - VERIFIED 2026-10-06 (post-cutover): all 8 services up and stable;
 #     mlflow serves on :5000 (gunicorn workers booted, S3 artifact path
 #     verified via boto3 against the minio buckets), minio-init creates the
@@ -228,6 +228,36 @@ services:
       - "minio:172.21.0.5"
     depends_on:
       minio:
+        condition: service_healthy
+
+  # =========================================================================
+  # INFERENCE TELEMETRY SCHEMA INIT (one-shot, added 2026-12-22)
+  # =========================================================================
+  telemetry-init:
+    # Creates the `litellm` database + day-partitioned `inference_telemetry`
+    # table (inference-telemetry phase 1) in the nas_postgres `db` service.
+    # Idempotent: every statement is IF NOT EXISTS, so redeploys are no-ops.
+    # Image is the already-mirrored postgres:16-alpine (psql + pg_isready
+    # included) — no new lab-registry push needed.
+    # D3/D4: the DDL is INLINE in the entrypoint because GitOps stages only
+    # this compose file (a separate .sql bind source would not exist on the
+    # deploy path). Schema shape + policy: docs/inference-telemetry.md.
+    # $${POSTGRES_USER}/$${POSTGRES_PASSWORD} are shell-expanded at container
+    # runtime from /var/lab/gitops/fermi.env (compose cannot interpolate
+    # env_file values at parse time).
+    image: 192.168.0.15:5000/lab/postgres:16-alpine
+    container_name: nas_telemetry_init
+    restart: "no"
+    env_file:
+      - /var/lab/gitops/fermi.env
+    entrypoint: ["/bin/sh", "-c", "set -e; for i in $$(seq 1 15); do pg_isready -h db -U \"${POSTGRES_USER:-labadmin}\" >/dev/null 2>&1 && break; sleep 2; done; U=\"${POSTGRES_USER:-labadmin}\"; if ! psql -h db -U \"$$U\" -d postgres -tAc \"SELECT 1 FROM pg_database WHERE datname='litellm'\" | grep -q 1; then createdb -h db -U \"$$U\" litellm; fi; PGPASSWORD=\"$$POSTGRES_PASSWORD\" psql -h db -U \"$$U\" -d litellm -v ON_ERROR_STOP=1 -c \"CREATE TABLE IF NOT EXISTS inference_telemetry (ts TIMESTAMPTZ NOT NULL, request_id TEXT, call_id TEXT, session_id TEXT, model_name TEXT, deployment_id TEXT, upstream_model TEXT, upstream_node TEXT, api_key_alias TEXT, prompt_tokens INTEGER, completion_tokens INTEGER, total_tokens INTEGER, latency_ms INTEGER, ttft_ms INTEGER, finish_reason TEXT, success BOOLEAN, status_code INTEGER, error_class TEXT, prompt_ref TEXT, response_ref TEXT) PARTITION BY RANGE (ts); CREATE TABLE IF NOT EXISTS inference_telemetry_p_default PARTITION OF inference_telemetry DEFAULT; CREATE INDEX IF NOT EXISTS inference_telemetry_ts_idx ON inference_telemetry (ts); CREATE TABLE IF NOT EXISTS telemetry_retention_log (ts TIMESTAMPTZ NOT NULL DEFAULT now(), dropped_partitions INTEGER NOT NULL DEFAULT 0, expired_partitions INTEGER NOT NULL DEFAULT 0, partitions_total INTEGER NOT NULL DEFAULT 0, size_bytes BIGINT NOT NULL DEFAULT 0, budget_bytes BIGINT NOT NULL DEFAULT 0, note TEXT);\" && echo TELEMETRY_SCHEMA_OK"]
+    networks:
+      lab_network:
+        ipv4_address: 172.21.0.11  # Asustor DNS mitigation — see header
+    extra_hosts:
+      - "db:172.21.0.3"
+    depends_on:
+      db:
         condition: service_healthy
 
   # =========================================================================
