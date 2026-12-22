@@ -256,8 +256,24 @@ the LAN throughout — never firewall them as part of this work.
    - On the instance's service account: Tokens → Create (`AK_OUTPOST_TOKEN`).
 2. **Seed the env file on shannon — BOTH copies (D3)** (same pattern as the
    OpenHands outpost):
-   `echo 'AUTHENTIK_TOKEN=<token>' | sudo install -m 600 /dev/stdin /var/lab/gitops/shannon-sso-outpost.env`
-   (chown to labadmin). **A gateway mirror IS required**: Portainer runs the
+   Write the token to a temp file first, then install it (shannon is macOS —
+   BSD `install` rejects `/dev/stdin` as a source with "Inappropriate file
+   type or format"; the `echo … | sudo install /dev/stdin …` form only works
+   on GNU/Linux):
+
+   ```bash
+   printf 'AUTHENTIK_TOKEN=<token>\n' > /tmp/sso-outpost.env
+   sudo install -m 600 -o root -g wheel /tmp/sso-outpost.env \
+     /var/lab/gitops/shannon-sso-outpost.env
+   sudo chown labadmin /var/lab/gitops/shannon-sso-outpost.env
+   rm -f /tmp/sso-outpost.env
+   ```
+
+   (`<token>` is the value minted in step 1 — substitute the real token, not
+   the literal `<token>`.) Alternatively use the lab's canonical seeder from
+   the repo clone: `sudo ./scripts/gitops-env-seed.sh /tmp/sso-outpost.env
+   /var/lab/gitops/shannon-sso-outpost.env` (plain cp + chmod 600, never
+   overwrites an existing file). **A gateway mirror IS required**: Portainer runs the
    shannon compose inside its own container, which bind-mounts
    `~/gateway-stack/gitops` as `/var/lab/gitops:ro`
    (`hosts/shannon/controller-compose.yml`), so place a byte-identical copy at
