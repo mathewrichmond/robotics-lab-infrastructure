@@ -14,9 +14,11 @@
 #               the container defines a docker healthcheck (a bare running
 #               check waves crash loops through: oppy_vllm read as running
 #               between restart attempts while down for two days, 2026-12)
-# `host: gateway` probes run on this machine; `host: <endpoint-id>` container
-# probes list the node's containers through the Portainer edge API (proven
-# path: GET /api/endpoints/<id>/docker/containers/json). Node HTTP probes run
+# `host: gateway` probes run on this machine; `host: <endpoint-name>` probes
+# list the node's containers through the Portainer edge API (proven path:
+# GET /api/endpoints/<id>/docker/containers/json). Endpoint NAMES are resolved
+# to live ids via /api/endpoints — ids are not stable across Portainer
+# rebuilds (the 2026-12-20 wipe re-id'd every endpoint). Node HTTP probes run
 # via `docker exec` in an existing container on that node (create at
 # /api/endpoints/<id>/docker/containers/<name>/exec, start at
 # /docker/exec/<id>/start) — fermi's firewall blocks LAN-inbound, so
@@ -49,6 +51,16 @@ fail() { echo "::error::ci-test: $*" >&2; FAILED=1; }
 command -v curl >/dev/null || { echo "curl required" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "python3 required" >&2; exit 1; }
 [[ -f "$PROBES" ]] || { echo "missing probes file $PROBES" >&2; exit 1; }
+
+# gateway-container probes inspect containers via the local docker CLI. When
+# this script runs on a REMOTE host (workstation-driven recovery, or any
+# runner that is not shannon), the local docker is the wrong daemon — the
+# gateway's containers are visible through the Portainer API instead.
+GATEWAY_LOCAL=1
+if ! command -v docker >/dev/null 2>&1 || \
+   ! docker info >/dev/null 2>&1; then
+    GATEWAY_LOCAL=0
+fi
 
 # --- Portainer credentials + API (same pattern as ci-redeploy.sh) ------------
 if [[ -f "$GATEWAY_ENV" ]]; then
@@ -139,6 +151,43 @@ node_exec() { # <endpoint-id> <container> <command>
         "$(python3 -c 'import json,sys; print(json.dumps({"Detach":False,"Tty":False}))')"
 }
 
+# --- endpoint name -> id resolution --------------------------------------------
+# Endpoint ids are NOT stable across Portainer rebuilds: the 2026-12-20 data
+# wipe re-assigned every id (spark 4->1, fermi 5->2, oppy 6->4) and probes
+# pinning numeric ids silently stopped matching their nodes. probes.yml
+# therefore carries endpoint NAMES; resolve them to live ids via the API
+# (cached per run). Numeric host values pass through unchanged (compat).
+node_endpoint_name() { # node -> Portainer endpoint name
+    case "$1" in
+        spark)   echo "spark-edge-node-01" ;;
+        fermi)   echo "fermi-edge-node-01" ;;
+        oppy)    echo "oppy-edge-node-01" ;;
+        shannon) echo "shannon-local" ;;
+        *) return 1 ;;
+    esac
+}
+
+resolve_endpoint_id() { # <endpoint-name | numeric-id> -> endpoint id on stdout
+    local want="$1" cache_var id
+    [[ "$want" =~ ^[0-9]+$ ]] && { echo "$want"; return 0; }
+    cache_var="__EPCACHE_${want//[!a-zA-Z0-9]/_}"
+    [[ -n "${!cache_var:-}" ]] && { echo "${!cache_var}"; return 0; }
+    id=$(portainer_api GET "/api/endpoints?unrestricted=true" \
+        | EPNAME="$want" python3 -c 'import json, os, sys
+want = os.environ["EPNAME"]
+try:
+    eps = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+for e in eps:
+    if e.get("Name") == want:
+        print(e["Id"]); sys.exit(0)
+sys.exit(1)' 2>/dev/null) || {
+        echo "resolve: endpoint '$want' not found on this Portainer" >&2; return 1; }
+    export "${cache_var}=$id"
+    echo "$id"
+}
+
 # --- probe implementations -----------------------------------------------------
 probe_http_gateway() { # <url> <expect_body> <timeout> <retries> <fail_on_status> <expect_any> <forbid_body> [interval_s]
     local url="$1" expect="$2" t="${3:-10}" n="${4:-3}" fos="${5:-true}" any="${6:--}" forbid="${7:--}" iv="${8:-5}" i code body
@@ -183,14 +232,15 @@ FAILED=0
 PASSED=0
 QUICK=0
 NODE_FILTER=""
+NODE_PROBE_HOSTS=""   # must be initialized: set -u + full-suite runs never set it
 [[ "${1:-}" == "--quick" ]] && QUICK=1
 if [[ "${1:-}" == "--node" ]]; then
     NODE_FILTER="${2:-}"
     [[ -n "$NODE_FILTER" ]] || { echo "usage: $0 --node <spark|fermi|oppy|shannon>" >&2; exit 1; }
     case "$NODE_FILTER" in
-        spark)  NODE_PROBE_HOSTS="4" ;;
-        fermi)  NODE_PROBE_HOSTS="5" ;;
-        oppy)   NODE_PROBE_HOSTS="6" ;;
+        spark)  NODE_PROBE_HOSTS="$(node_endpoint_name spark)" ;;
+        fermi)  NODE_PROBE_HOSTS="$(node_endpoint_name fermi)" ;;
+        oppy)   NODE_PROBE_HOSTS="$(node_endpoint_name oppy)" ;;
         shannon) NODE_PROBE_HOSTS="gateway" ;;
         *) echo "unknown node '$NODE_FILTER' (spark fermi oppy shannon)" >&2; exit 1 ;;
     esac
@@ -204,10 +254,32 @@ export QUICK NODE_FILTER NODE_PROBE_HOSTS
 # produces confusing secondary failures; gate on the root cause first and
 # report it as ONE clear failure. Runs for gateway-scoped probe sets: no
 # --node filter (all probes), --quick, or --node shannon.
+vault_health_body() { # -> vault /v1/sys/health JSON body, or "" if unreachable
+    # Vault's port is published by the gateway's Colima VM. On shannon's
+    # gateway host that's localhost; from any remote runner (e.g. this
+    # workstation driving the 2026-12-21 recovery) the LAN IP is the only
+    # path. VAULT_URL overrides; localhost is tried first only when the
+    # default is in play, so a remote runner doesn't waste a timeout per
+    # poll.
+    local body url="${VAULT_URL:-}"
+    if [[ -z "$url" ]]; then
+        body=$(curl -s -m 3 http://localhost:8200/v1/sys/health 2>/dev/null) || body=""
+        [[ -n "$body" ]] && { printf '%s' "$body"; return 0; }
+        url="http://192.168.0.15:8200"
+    fi
+    curl -s -m 5 "$url/v1/sys/health" 2>/dev/null || true
+}
+
 wait_vault_unsealed() { # [retries] [interval_s]
-    local n="${VAULT_GATE_RETRIES:-36}" iv="${VAULT_GATE_INTERVAL:-5}" i sealed
+    # Poll /v1/sys/health (public), NOT /v1/seal-status: on Vault 2.x an
+    # unauthenticated seal-status answers 403 "permission denied" with NO
+    # "sealed" key, which false-failed this gate against an unsealed Vault
+    # (2026-12-21). While sealed, health answers 503 but the body still
+    # carries sealed:true.
+    local n="${VAULT_GATE_RETRIES:-36}" iv="${VAULT_GATE_INTERVAL:-5}" i sealed body
     for i in $(seq 1 "$n"); do
-        sealed=$(curl -s -m 5 http://localhost:8200/v1/seal-status 2>/dev/null \
+        body=$(vault_health_body)
+        sealed=$(printf '%s' "$body" \
             | python3 -c 'import sys,json;print(json.load(sys.stdin).get("sealed"))' 2>/dev/null || echo "?")
         if [[ "$sealed" == "False" ]]; then
             log "vault is unsealed — running probes"
@@ -258,7 +330,14 @@ except ImportError:
             continue
         if ":" in stripped:
             k, _, v = stripped.partition(":")
-            v = v.strip().strip('"')
+            v = v.strip()
+            # strip ONE matched pair of surrounding quotes (single or double).
+            # The old strip('"') left YAML single quotes intact, so quoted
+            # values like expect_body: '"status":"ok"' kept their ' delimiters
+            # and never matched — gateway-mcp-health false-failed every run
+            # (2026-12-21) and vault's forbid_body was silently inert.
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+                v = v[1:-1]
             cur[k.strip()] = v
 for p in probes:
     if quick and p.get("host") != "gateway":
@@ -273,12 +352,14 @@ for p in probes:
         h = str(p.get("host", "gateway"))
         nm = str(p.get("name", ""))
         if h != "gateway":
-            if h not in node_hosts:
+            if h != node_hosts:
                 continue
         elif node_hosts != "gateway":
             node_prefix = ""
-            for npfx, nhosts in (("spark", "4"), ("fermi", "5"), ("oppy", "6")):
-                if nhosts in node_hosts:
+            for npfx, nhosts in (("spark", "spark-edge-node-01"),
+                                 ("fermi", "fermi-edge-node-01"),
+                                 ("oppy", "oppy-edge-node-01")):
+                if nhosts == node_hosts:
                     node_prefix = npfx
             if node_prefix and not nm.startswith(node_prefix + "-"):
                 continue
@@ -311,7 +392,8 @@ while IFS='|' read -r name host kind url container expect t n fos any forbid ive
                 fi
             else
                 # node-local http probe via docker exec in an existing container
-                out=$(node_exec "$host" "$container" "curl -s -o /dev/null -w '%{http_code}' --max-time $t '$url'" 2>/dev/null)
+                ep_id=$(resolve_endpoint_id "$host") || { fail "$name: endpoint '$host' not found"; continue; }
+                out=$(node_exec "$ep_id" "$container" "curl -s -o /dev/null -w '%{http_code}' --max-time $t '$url'" 2>/dev/null)
                 if [[ "$out" =~ ^[23] ]]; then
                     log "PASS $name (node $host: $url)"
                     PASSED=$((PASSED+1))
@@ -339,9 +421,10 @@ while IFS='|' read -r name host kind url container expect t n fos any forbid ive
                 fi
             else
                 # health-gated listing, retrying through edge-tunnel flakes
+                ep_id=$(resolve_endpoint_id "$host") || { fail "$name: endpoint '$host' not found"; continue; }
                 ok=0; reason=""
                 for i in $(seq 1 "${n:-3}"); do
-                    reason=$(node_container_health "$host" "$container") && { ok=1; break; }
+                    reason=$(node_container_health "$ep_id" "$container") && { ok=1; break; }
                     [[ $i -lt "${n:-3}" ]] && sleep "${iverval:-10}"
                 done
                 if [[ $ok -eq 1 ]]; then
@@ -357,6 +440,14 @@ while IFS='|' read -r name host kind url container expect t n fos any forbid ive
             ;;
     esac
 done < <(parse_probes)
+
+# A parse failure (or an empty probes.yml) used to exit 0 having probed
+# NOTHING — silent success (hit for real on 2026-12-21: an unbound
+# NODE_PROBE_HOSTS killed parse_probes under set -u and the suite "passed"
+# with zero probes). Any run that executed no probes at all is a failure.
+if (( PASSED + FAILED == 0 )); then
+    fail "no probes ran — parse_probes produced no probes (check ci/probes.yml and the script above)"
+fi
 
 log "done: passed=$PASSED failed=$FAILED"
 exit "$FAILED"

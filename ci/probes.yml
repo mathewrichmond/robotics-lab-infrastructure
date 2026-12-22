@@ -6,8 +6,15 @@
 # Fields per probe:
 #   name        unique label
 #   host        gateway  = probe runs on the runner host (shannon) directly
-#               <id>     = Portainer endpoint id; probe runs ON that node via
-#                          the edge API (docker exec / node-local curl)
+#               <name>   = Portainer endpoint NAME (e.g. oppy-edge-node-01);
+#                          probe runs ON that node via the edge API (docker
+#                          exec / node-local curl). ci-postdeploy-tests.sh
+#                          resolves names to live ids via /api/endpoints —
+#                          endpoint IDS are not stable across Portainer
+#                          rebuilds (the 2026-12-20 data wipe re-id'd every
+#                          endpoint and silently broke these probes), so
+#                          probes must never pin numeric ids. Numeric host
+#                          values still work, for compat.
 #   kind        http | container
 #   url         (http) URL to probe; 2xx/3xx = pass
 #   container   (container) container that must be Running — and HEALTHY when
@@ -105,26 +112,26 @@ probes:
     retries: 10
     container: core_vault
 
-  # --- fermi (endpoint 5) -----------------------------------------------------
+  # --- fermi (endpoint fermi-edge-node-01) ------------------------------------
   - name: fermi-nas-mlflow
-    host: "5"
+    host: fermi-edge-node-01
     kind: container
     retries: 5
     container: nas_mlflow
   - name: fermi-nas-model-dispatcher
-    host: "5"
+    host: fermi-edge-node-01
     kind: container
     retries: 5
     container: nas_model_dispatcher
   - name: fermi-nas-minio
-    host: "5"
+    host: fermi-edge-node-01
     kind: container
     retries: 5
     container: nas_minio
 
-  # --- spark (endpoint 4) ------------------------------------------------------
+  # --- spark (endpoint spark-edge-node-01) ------------------------------------
   - name: spark-vllm
-    host: "4"
+    host: spark-edge-node-01
     kind: container
     container: spark_vllm
   # vLLM serving check: the API must answer /v1/models from the gateway host
@@ -140,9 +147,9 @@ probes:
   # profile "triton" (no arm64 triton image yet) and is not part of any
   # deploy, so it must not be probed.
 
-  # --- oppy (endpoint 6) --------------------------------------------------------
+  # --- oppy (endpoint oppy-edge-node-01) --------------------------------------
   - name: oppy-vllm
-    host: "6"
+    host: oppy-edge-node-01
     kind: container
     container: oppy_vllm
   # vLLM serving check: the API must answer /v1/models with the qwen4 model
@@ -159,6 +166,6 @@ probes:
     retries: 5
     interval_s: 15
   - name: oppy-netdata
-    host: "6"
+    host: oppy-edge-node-01
     kind: container
     container: oppy_netdata

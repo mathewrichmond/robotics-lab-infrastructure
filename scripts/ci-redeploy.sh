@@ -389,7 +389,13 @@ unseal_vault() {
         return 0
     fi
     while (( waited < UNSEAL_TIMEOUT )); do
-        state=$(curl -s -m 5 http://localhost:8200/v1/seal-status 2>/dev/null \
+        # Poll /v1/sys/health (the public endpoint), NOT /v1/seal-status: on
+        # Vault 2.x an unauthenticated seal-status answers 403 "permission
+        # denied" with NO "sealed" key, which made this wait time out against
+        # an actually-unsealed Vault (2026-12-21 shannon redeploy — the
+        # unseal had succeeded per auto_unseal.log). While SEALED, health
+        # answers 503 but still carries sealed:true in the body.
+        state=$(curl -s -m 5 http://localhost:8200/v1/sys/health 2>/dev/null \
             | python3 -c 'import sys,json;print(json.load(sys.stdin).get("sealed"))' 2>/dev/null || echo "?")
         [[ "$state" == "False" ]] && { log "shannon: vault unsealed"; return 0; }
         sleep 5; waited=$((waited + 5))
