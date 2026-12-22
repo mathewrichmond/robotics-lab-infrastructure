@@ -65,9 +65,10 @@ gateway_directories:
   - path: "{{ gateway_data_dir }}/prometheus/data"
     mode: "0755"
 
-# --- mgmt-stack role peg (if the role is ever run on shannon) -----------------
-# Shannon's stack convergence is Portainer-driven (stack 22 tracks
-# deploy/shannon); the mgmt-stack role only ever runs on compute/storage
-# nodes. If it is ever applied to shannon, pin the same peg branch so the
-# clone reset cannot drag the working tree onto main.
+# --- mgmt-stack role mode (if the role is ever run on shannon) -----------------
+# Shannon's stack convergence is Portainer-driven (shannon-stack tracks the
+# node's mode: main by default, an override pin when rolled back); the
+# mgmt-stack role only ever runs on compute/storage nodes. If it is ever
+# applied to shannon, the role resolves the same mode from pegs.env so the
+# clone reset converges to the node's recorded state, never blindly to main.
 mgmt_deploy_node: shannon

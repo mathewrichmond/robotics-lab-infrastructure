@@ -1,6 +1,6 @@
 # Shannon Storage & Deployment Re-Architecture
 
-**Status**: IN PROGRESS — Change 1 ✅ implemented 2026-12-21 (`feat/shannon-durable-volumes`); remainder proposed
+**Status**: IN PROGRESS — Change 1 ✅ implemented + cut over 2026-12-22 (PR #29, shannon @ `4e82bef`); remainder proposed
 **Origin**: 2026-12-21 lab checkup; triggered by three incidents:
 1. **2026-10-04**: Colima VM disk filled → corruption → 1.5-day rebuild
 2. **2026-12-20**: Disk-full cleanup wiped Portainer CE GitOps control plane
@@ -74,6 +74,13 @@ volumes:
 > `hosts/shannon/docker-compose.yml` + `controller-compose.yml` carry absolute
 > paths; `backup-gateway.sh` skips the volume tar when no `gateway-stack_*`
 > volumes remain and the empty-run canary moved to the macstate step.
+> Cutover completed 2026-12-22 (shannon promoted to `4e82bef`): probes 12/12,
+> upsnap break-glass key reseeded at `~/gateway-data/upsnap-keys/maint`,
+> backup run validated, and the six retired `gateway-stack_*` named volumes
+> pruned. **Lesson:** cp-while-live corrupted the prometheus TSDB
+> ("segments are not sequential") — always take the FINAL delta copy with the
+> service stopped, and keep the old volume as rollback source until a backup
+> confirms the new paths.
 
 **Benefit**: A `colima delete && colima start` becomes a 10-minute recovery instead of a 1.5-day rebuild. The VM disk can fill without destroying state.
 
@@ -105,9 +112,14 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/com.shannon.gateway-backu
 `backup-gateway.sh` already covers everything needed today: volume tar (docker
 volumes), `pg_dump` (authentik), `mariadb-dump` (NPM), Vault operator snapshot,
 rsync of the mac-state trees, SHA256SUMS + retention (KEEP_RUNS=5). It skips
-cleanly (exit 0) when `/Volumes/shannon-backup` is not mounted. When Change 1
-(volumes to host paths) lands, the volume-tar step can be simplified away —
-everything is already rsynced.
+cleanly (exit 0) when `/Volumes/shannon-backup` is not mounted. Since Change 1
+landed (2026-12-22) there are no more `gateway-stack_*` named volumes: the
+volume-tar step skips with a warning (the data is durable host binds under
+`~/gateway-data/`, already covered by the mac-state rsync), and the script
+refuses a run if BOTH the volume tar AND the `gateway-data` content are
+missing. Validated live 2026-12-22: full run 20261222-073646 completed in
+104 s (volumes.tar.gz 123M → now skip, authentik.sql.gz, npm-mariadb.sql.gz,
+vault snapshot, macstate 8.9G rsync, checksums + retention).
 
 **Pre-deploy snapshot gotcha (verified 2026-12-21):** `backup-gateway.sh` starts
 with `FATAL: docker CLI not found` when run without `/usr/local/bin` on PATH
