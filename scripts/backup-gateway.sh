@@ -14,9 +14,10 @@
 #     a targeted backup is faster, verifiable (checksums), and restorable.
 #
 # WHAT IS BACKED UP (one run = one timestamped directory):
-#   volumes.tar.gz        all named docker volumes (NPM MariaDB, Portainer,
-#                         Prometheus, UPSnap, ...) — same format as the
-#                         2026-10-04 rescue tar
+#   volumes.tar.gz        all named docker volumes — SKIPPED since the
+#                         2026-12-21 durable-volume migration moved portainer/
+#                         npm-db/prometheus/upsnap state to host binds under
+#                         gateway-data (rsynced in macstate/ below)
 #   dumps/authentik.sql.gz   LIVE pg_dump (goauthentik)
 #   dumps/npm-mariadb.sql.gz LIVE mariadb-dump (NPM)
 #   dumps/vault.snapshot     consistent `vault operator snapshot` (raft)
@@ -116,8 +117,20 @@ STARTED=$(date +%s)
 # ------------------------------------------------- 1. docker volumes --------
 say "step 1/5: docker volumes -> volumes.tar.gz"
 VOLUMES=$(docker volume ls --format '{{.Name}}' | grep -E '^(gateway-stack|gateway_stack)_' || true)
-[[ -n "$VOLUMES" ]] || die "no gateway-stack docker volumes found — refusing to back up an empty set"
-VOL_COUNT=$(echo "$VOLUMES" | wc -l | tr -d ' ')
+# 2026-12-21 re-architecture: portainer/npm-db/prometheus/upsnap state moved
+# from in-VM named volumes to durable host binds under ~/gateway-data (step 4
+# rsyncs those). An empty volume set is now EXPECTED post-migration, not an
+# error — but it was previously the canary for "backups silently empty", so
+# downgrade to a loud warning and require at least ONE state source.
+if [[ -z "$VOLUMES" ]]; then
+    say "WARN: no gateway-stack docker volumes remain — expected since the 2026-12-21"
+    say "WARN: durable-volume migration; state lives in ~/gateway-data (macstate rsync)"
+else
+    VOL_COUNT=$(echo "$VOLUMES" | wc -l | tr -d ' ')
+fi
+if [[ -z "$VOLUMES" ]]; then
+    say "  skipping volumes.tar.gz (no named volumes to back up)"
+else
 say "  volumes ($VOL_COUNT): $(echo $VOLUMES | tr '\n' ' ')"
 
 # image for the tar container: prefer a local alpine, fall back to the
@@ -144,6 +157,7 @@ mv "$STAGE_DIR/volumes.tar.gz" "$RUN_DIR/volumes.tar.gz"
 chmod 600 "$RUN_DIR/volumes.tar.gz"
 VOL_SIZE=$(du -h "$RUN_DIR/volumes.tar.gz" | cut -f1)
 say "  volumes.tar.gz OK ($VOL_SIZE)"
+fi
 
 # --------------------------------------------------- 2. live DB dumps -------
 say "step 2/5: live database dumps"
@@ -219,6 +233,10 @@ say "  macstate OK ($(du -sh "$RUN_DIR/macstate" | cut -f1))"
 # ------------------------------------------------------ 5. manifest/retain --
 say "step 5/5: checksums, manifest, retention"
 ( cd "$RUN_DIR" && shasum -a 256 volumes.tar.gz dumps/* 2>/dev/null | grep -v ': *$' > SHA256SUMS )
+# post-migration guard: with zero named volumes, volumes.tar.gz is skipped —
+# refuse a run that produced NEITHER a volume tar NOR any macstate content
+[[ -s "$RUN_DIR/volumes.tar.gz" ]] || [[ -n "$(ls -A "$RUN_DIR/macstate/gateway-data" 2>/dev/null)" ]] \
+    || die "run produced neither volumes.tar.gz nor gateway-data state — refusing an empty backup"
 ( cd "$RUN_DIR" && shasum -a 256 -c SHA256SUMS >/dev/null ) || die "checksum verification failed"
 
 RUN_BYTES=$(du -sk "$RUN_DIR" | cut -f1)
