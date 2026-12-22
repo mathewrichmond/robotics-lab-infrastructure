@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
 # =============================================================================
-# ci-rollback.sh — move a node's deploy peg back and redeploy (deploy-branch model)
+# ci-rollback.sh — pin a node back to a previous sha and redeploy (peg-model v2)
 # -----------------------------------------------------------------------------
-# Under the deploy-branch model (docs/ci-dag-deployment.md) there is nothing
-# to "revert" on main — merging never deploys. A rollback moves
-# refs/heads/deploy/<node> back to a previously pegged commit and force-redeploys
-# that state, so the lab returns to a known-good configuration.
+# Under peg-model v2 (docs/ci-dag-deployment.md) merging never deploys: a node
+# either follows main (mode=main) or is pinned to a sha. A rollback moves the
+# node BACK to a previously deployed commit and force-redeploys that state:
 #
 #   1. resolve target sha (default: the previous peg from deployments/pegs.env
 #      history on main; --to <sha> overrides)
-#   2. re-pin refs/heads/deploy/<node> at <sha> (force — pegs move backwards)
-#   3. update deployments/pegs.env (NODE=<sha>) and push the record to main
+#   2. pin the node: deployments/pegs.env NODE=<sha> (an override pin), so the
+#      node stops following main and stays at the rollback target
+#   3. re-pin refs/heads/deploy/<node> at <sha> (bookkeeping — Portainer
+#      artifacts reference the branch; pegs move backwards, force is fine)
 #   4. redeploy: ci-redeploy.sh <node> (handles the shannon Vault unseal)
 #   5. probe:    ci-postdeploy-tests.sh --node <node>
 #   6. close the node's open `deploy-outage` announcement issue (if any) — a
 #      rollback is itself a recovery of the last deploy's outage window.
+#
+# To return the node to following main afterwards (once the bad change is
+# fixed forward), use: scripts/ci-node-mode.sh <node> --mode main
 #
 # This is the manual counterpart to promote.yml's automatic REVERT leg (which
 # calls the same repin+redeploy logic inline after a failed promote). Use this
@@ -72,12 +76,17 @@ git remote get-url origin >/dev/null 2>&1 || die "no origin remote"
 git fetch -q origin || die "git fetch origin failed"
 
 # --- resolve the rollback target -------------------------------------------------
-# Default: the previous peg recorded on main. We read deployments/pegs.env as it
-# exists on origin/main at the commit BEFORE the current head touched it, so a
-# rollback of a just-promoted node lands on the state before that promote.
+# The authoritative record is deployments/pegs.env on origin/main (not the
+# working tree — this may run from a stale checkout). Current mode is either
+# "main" (node follows main) or a pinned sha.
 CURRENT=""
-if [[ -f "$PEGS_FILE" ]]; then
-  CURRENT="$(grep -E "^${NODE}=" "$PEGS_FILE" 2>/dev/null | cut -d= -f2 | tr -d '[:space:]' || true)"
+CURRENT="$(git show origin/main:deployments/pegs.env 2>/dev/null \
+           | grep -E "^${NODE}=" | cut -d= -f2 | tr -d '[:space:]' || true)"
+CURRENT_MODE="$CURRENT"
+if [[ "$CURRENT_MODE" == "main" ]]; then
+  # the node follows main — the deployed sha is what main pointed at when it
+  # last deployed; for target resolution we only need the mode.
+  log "note: $NODE mode is 'main' (following main); rolling back pins an override sha"
 fi
 
 if [[ -n "$TARGET" ]]; then
@@ -86,31 +95,47 @@ if [[ -n "$TARGET" ]]; then
   # allow rolling back to any ancestor of main; --any not needed since a
   # rollback target is by definition something that already ran.
 else
-  # previous peg = the value on the most recent pegs.env commit that is NOT the
-  # one that set the current (bad) peg. Walk pegs.env history backwards.
+  # previous peg = the most recent recorded value (on origin/main) that is NOT
+  # the current record — i.e. the state before the last promote/rollback that
+  # touched this node. "main" counts as a distinct record value.
   TARGET_SHA=""
   while read -r c; do
     val="$(git show "$c:deployments/pegs.env" 2>/dev/null \
            | grep -E "^${NODE}=" | cut -d= -f2 | tr -d '[:space:]' || true)"
     if [[ -n "$val" && "$val" != "$CURRENT" ]]; then TARGET_SHA="$val"; break; fi
   done < <(git log --format=%H -n 30 origin/main -- deployments/pegs.env)
-  [[ -n "$TARGET_SHA" ]] || die "no previous peg recorded for $NODE — pass --to <sha> explicitly"
+  if [[ -z "$TARGET_SHA" ]]; then
+    if [[ "$CURRENT" == "main" ]]; then
+      # current mode is main and no older pin exists: the rollback target is the
+      # sha main pointed at when the node last deployed — best proxy is the
+      # deploy/<node> branch tip, which ci-promote keeps at the last deployed sha.
+      TIP="$(git ls-remote origin "refs/heads/deploy/$NODE" | cut -f1)"
+      if [[ -n "$TIP" ]] && git cat-file -e "$TIP^{commit}" 2>/dev/null; then
+        TARGET_SHA="$TIP"
+        log "no older peg on main; using deploy/$NODE tip as the rollback target"
+      fi
+    fi
+    [[ -n "$TARGET_SHA" ]] || die "no previous peg recorded for $NODE — pass --to <sha> explicitly"
+  fi
 fi
 SHORT="$(git rev-parse --short "$TARGET_SHA")"
 
-log "node=$NODE current-peg=${CURRENT:-<unset>} -> rollback target=$SHORT"
-# The promote/revert machinery may have already re-pinned the branch (or this
-# run is a re-pin), so the branch ref is not authoritative for "is this a no-op".
-# The authoritative record is the peg in pegs.env on main; if that already matches
-# the target, there is nothing to roll back.
-if [[ "$TARGET_SHA" == "$CURRENT" ]]; then
+log "node=$NODE current=${CURRENT_MODE:-<unset>} -> rollback target=$SHORT (pin override)"
+# The authoritative record is the mode/peg in pegs.env on main. If it already
+# pins exactly the target sha, there is nothing to roll back.
+if [[ "$CURRENT" == "$TARGET_SHA" ]]; then
   log "peg record on main already at $SHORT — nothing to roll back"
   exit 0
 fi
 
+# Guard: refuse to record over uncommitted local pegs.env changes.
+if [[ -f "$PEGS_FILE" ]] && ! git diff --quiet HEAD -- "$PEGS_FILE" 2>/dev/null; then
+  die "local edits to $PEGS_FILE are uncommitted — commit/stash first (record push goes via main)"
+fi
+
 if [[ "$DRY_RUN" == "1" ]]; then
   log "DRY-RUN: would re-pin refs/heads/deploy/$NODE -> $SHORT"
-  log "DRY-RUN: would set ${NODE}=$TARGET_SHA in deployments/pegs.env"
+  log "DRY-RUN: would pin ${NODE}=$TARGET_SHA in deployments/pegs.env (override; use ci-node-mode.sh $NODE --mode main to clear later)"
   [[ "$DO_DEPLOY" == "1" ]] && log "DRY-RUN: would run ci-redeploy.sh $NODE + ci-postdeploy-tests.sh --node $NODE"
   exit 0
 fi
@@ -118,15 +143,17 @@ fi
 # --- fire the alert FIRST (issue survives even if the redeploy half-fails) -----
 ISSUE_URL=""
 if [[ "$DO_ISSUE" == "1" ]] && command -v gh >/dev/null 2>&1; then
-  BODY="ci-rollback fired for \`$NODE\`: peg moved \`$(git rev-parse --short "$CURRENT" 2>/dev/null || echo '<unset>')\` -> \`$SHORT\`.
+  BODY="ci-rollback fired for \`$NODE\`: record moved \`${CURRENT:-<unset>}\` -> pin \`$SHORT\`.
 
 Rollback target: \`$TARGET_SHA\`
 Triggered by: ${ROLLBACK_TRIGGER:-manual run} on $(hostname)
 
-Investigate the failed state, fix forward, then re-promote once green."
+The node is pinned (override). Investigate the failed state, fix forward on
+main, then clear the pin with: \`scripts/ci-node-mode.sh $NODE --mode main\`
+followed by a promote."
   gh label create ci-deployment --color D93F0B --description "CI deployment failures" 2>/dev/null || true
   ISSUE_URL="$(gh issue create \
-    --title "CI: rollback fired — deploy/$NODE moved back to $(git rev-parse --short "$TARGET_SHA")" \
+    --title "CI: rollback fired — $NODE pinned back to $(git rev-parse --short "$TARGET_SHA")" \
     --body "$BODY" --label ci-deployment 2>/dev/null)" || ISSUE_URL=""
   [[ -n "$ISSUE_URL" ]] && log "alert issue: $ISSUE_URL" || log "WARN: could not create alert issue (gh auth?) — continuing"
 fi
@@ -139,7 +166,7 @@ REMOTE_SHA="$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1)"
 [[ "$REMOTE_SHA" == "$TARGET_SHA" ]] || die "refs/heads/$BRANCH is $REMOTE_SHA after push — expected $TARGET_SHA"
 log "re-pinned refs/heads/$BRANCH -> $SHORT"
 
-# --- record the peg ----------------------------------------------------------------
+# --- record the pin -----------------------------------------------------------------
 # Rewrite the node's line IN PLACE (append only when absent) — keeps
 # concurrent node updates to pegs.env mergeable (see ci-promote.sh).
 mkdir -p "$REPO_ROOT/deployments"
@@ -155,7 +182,7 @@ if [[ -f "$PEGS_FILE" ]]; then
 else
   echo "${NODE}=${TARGET_SHA}" >"$PEGS_FILE"
 fi
-log "recorded ${NODE}=${TARGET_SHA} in deployments/pegs.env"
+log "pinned ${NODE}=${TARGET_SHA} in deployments/pegs.env"
 
 git config user.name  "$(git config user.name  || echo lab-ci)"
 git config user.email "$(git config user.email || echo ci@robotics-lab.local)"
@@ -163,11 +190,19 @@ git add deployments/pegs.env
 if git diff --cached --quiet deployments/pegs.env; then
   log "pegs.env unchanged"
 else
-  git commit -q -m "chore(ci): rollback ${NODE} to ${SHORT}" \
+  git commit -q -m "chore(ci): rollback ${NODE} to ${SHORT} (pin override)" \
     || die "commit failed"
-  git push -q origin HEAD:main \
+  # 3 attempts with fetch+rebase so concurrent promotes to other nodes don't
+  # lose the record (same strategy as ci-promote.sh).
+  pushed=0
+  for attempt in 1 2 3; do
+    if git push -q origin HEAD:main 2>/dev/null; then pushed=1; break; fi
+    log "push attempt $attempt rejected — rebasing onto origin/main"
+    git fetch -q origin && git rebase -q origin/main || break
+  done
+  [[ "$pushed" == "1" ]] \
     || die "re-pinned the branch but FAILED to push pegs.env to main; fix by hand"
-  log "pushed peg record to main ($(git rev-parse --short HEAD))"
+  log "pushed pin record to main ($(git rev-parse --short HEAD))"
 fi
 
 # --- redeploy + probe -----------------------------------------------------------------

@@ -19,10 +19,13 @@ the legacy local-provisioning flow in `provisioning/ansible/`.
 ## Design principles
 
 1. **The repo is the source of truth.** `converge` makes each node match its
-   **deploy peg branch** `deploy/<node>` (stacks, configs, monitoring) — not
-   `main`. The peg branch is what `scripts/ci-promote.sh` moves when a change
-   is promoted to a node (see [ci-dag-deployment.md](ci-dag-deployment.md)),
-   so a merge to `main` can never change what a rebooting node runs. Local
+   **deploy mode** from `deployments/pegs.env` (stacks, configs, monitoring):
+   `main` (the main tip at converge time) or a sha pin for rollback/recovery
+   (peg model v2). The mode is what `scripts/ci-promote.sh` records when a
+   change is promoted to a node (see [ci-dag-deployment.md](ci-dag-deployment.md)),
+   so a merge to `main` can never change what a rebooting node runs while the
+   node is unpinned — unless its mode is `main`, in which case converge
+   follows the main tip by design. Local
    drift on a node is preserved as a timestamped patch before being discarded
    (`repo-drift-<host>-<ts>.patch` next to the clone).
 2. **Key-based SSH + passwordless sudo.** The lab account
@@ -48,7 +51,7 @@ the legacy local-provisioning flow in `provisioning/ansible/`.
 | `provisioning/ansible/mgmt-converge.yml` | Non-interactive convergence: access baseline → gateway stack → node stacks → host monitoring |
 | `provisioning/ansible/roles/mgmt-access/` | Access baseline: `/etc/sudoers.d/90-lab-management`, key re-injection, docker-socket group |
 | `provisioning/ansible/roles/mgmt-monitoring/` | Shannon-only: pinned `node_exporter` under a LaunchDaemon on `:19999` (Linux nodes are covered by their netdata containers) |
-| `provisioning/ansible/roles/mgmt-stack/` | Repo-driven stack convergence: clone → drift patch → `reset --hard origin/deploy/<node>` (the host's deploy peg, derived from `mgmt_deploy_node` in group_vars) → `docker compose up -d --remove-orphans` (only when the compose file changed or `--force-stack`) |
+| `provisioning/ansible/roles/mgmt-stack/` | Repo-driven stack convergence: clone → resolve the host's deploy mode from `origin/main:deployments/pegs.env` (`mgmt_deploy_node` in group_vars; main tip or sha pin) → `reset --hard <resolved ref>` → `docker compose up -d --remove-orphans` (only when the compose file changed or `--force-stack`) |
 | `provisioning/ansible/roles/gateway/` | Shannon gateway stack (Colima, LaunchDaemons, compose, Portainer bootstrap) — now driven over SSH instead of locally |
 | `provisioning/ansible/group_vars/` | `all.yml` (lab-wide: key, uid mapping, NFS paths), `fermi.yml` / `spark_902f.yml` (per-node: key override, stack dirs, python interpreter) |
 
@@ -88,7 +91,7 @@ ansible-playbook -i mgmt-inventory.ini mgmt-converge.yml
 | Shannon `:15` | `labadmin` / 504 | `~/.ssh/labadmin-maintenance` | Containers live inside the Colima VM (`DOCKER_HOST=unix:///Users/labadmin/.colima/...`). Host metrics via `node_exporter` LaunchDaemon on `:19999`. |
 | Fermi `:148` | `LabAdmin` / 1000 | `~/.ssh/fermi-labadmin` (NAS keypair, **not** the lab key) | Asustor ADM ships **without Python** — `seed-host-python.sh` installs a pinned portable CPython to `/home/LabAdmin/.lab-python` (wired via `ansible_python_interpreter` in `group_vars/fermi.yml`) and the sshd lacks the sftp subsystem (`ansible_transfer_method: in_line`). Re-run the seeder after a NAS reimage. |
 | Spark-902f `:163` | `labadmin` / 1001 | `~/.ssh/labadmin-maintenance` | DGX Spark (aarch64). 10GbE data path `.165` is used by NFS mounts and the `lab_network_10g` bridge — converge never touches NIC config. |
-| Oppy `:17` | `labadmin` / 1001 | `~/.ssh/labadmin-maintenance` | Ubuntu x86_64 inference workstation (RTX 5090 + A2000) — re-imaged from Windows 2026-10-01, so it is now a regular Linux compute node. **But it is commented out of `mgmt-inventory.ini`** (not yet in the SSH mesh): its stack converges via Portainer stack 20 tracking `deploy/oppy`. 100GbE data path `.156` is down (Mellanox switch overheating) — converge never touches NIC config. |
+| Oppy `:17` | `labadmin` / 1001 | `~/.ssh/labadmin-maintenance` | Ubuntu x86_64 inference workstation (RTX 5090 + A2000) — re-imaged from Windows 2026-10-01, so it is now a regular Linux compute node. **But it is commented out of `mgmt-inventory.ini`** (not yet in the SSH mesh): its stack converges via the `oppy-stack` Portainer workflow (tracking oppy's promote-written `deploy/oppy` bookkeeping branch). 100GbE data path `.156` is down (Mellanox switch overheating) — converge never touches NIC config. |
 
 (Oppy used to be a Windows workstation; after the Ubuntu re-image it is intended to join the same SSH-mesh + converge pattern as the other compute nodes — uncomment its `mgmt-inventory.ini` line and add a `group_vars/oppy.yml` with `mgmt_deploy_node: oppy` when that happens.)
 

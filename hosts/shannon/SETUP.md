@@ -228,10 +228,10 @@ The Portainer edge agent needs a registration key from the Portainer UI, which o
 - `boot-bringup.sh` logs a WARN at every boot when free space is <10GB (critical <5GB) — check `~/gateway-stack/logs/boot.log`.
 - Recovery and disk-hygiene rules: `docs/backup-restore.md` §4 + §5.3.
 
-> **Deploy pegs on Shannon:** Shannon runs two independent convergence paths, both pegged to `deploy/shannon` — never `main`:
+> **Deploy mode on Shannon:** Shannon runs two independent convergence paths, both driven by the node's **mode** in `deployments/pegs.env` (peg model v2):
 > - **Gateway stack** (`~/gateway-stack`): the `gateway` Ansible role templates compose/config from the workstation checkout; the legacy in-place compose was retired (`.pre-gitops.bak`) after the GitOps cutover.
-> - **Repo clone** (`~/robotics-lab-infrastructure`): tracks `deploy/shannon`; Portainer stack 22 deploys from that same branch. If the `mgmt-stack` role is ever applied to Shannon, `group_vars/gateway.yml` pins `mgmt_deploy_node: shannon` so a clone reset can't drag the tree onto `main`.
-> Promotes move the peg (`scripts/ci-promote.sh shannon <sha>` — see [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md)); a merge to `main` changes nothing running.
+> - **Repo clone** (`~/robotics-lab-infrastructure`): tracks the node's mode — `main` (tip at deploy time) or a sha pin for rollback/recovery. If the `mgmt-stack` role is ever applied to Shannon, `group_vars/gateway.yml` pins `mgmt_deploy_node: shannon` so convergence resolves Shannon's own mode, never another node's.
+> Promotes deploy (`scripts/ci-promote.sh shannon` — see [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md)); a merge to `main` changes nothing running. Modes: `scripts/ci-node-mode.sh shannon`.
 
 ### Docker socket not found after timeout
 - The playbook waits up to 60 seconds for `~/.colima/default/docker.sock`
