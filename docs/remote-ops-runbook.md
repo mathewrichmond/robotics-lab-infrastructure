@@ -254,11 +254,15 @@ the LAN throughout — never firewall them as part of this work.
    - Applications → Service connections → Create: link the instance; provider
      type Proxy.
    - On the instance's service account: Tokens → Create (`AK_OUTPOST_TOKEN`).
-2. **Seed the env file on shannon** (same pattern as the OpenHands outpost —
-   see the compose comments):
+2. **Seed the env file on shannon — BOTH copies (D3)** (same pattern as the
+   OpenHands outpost):
    `echo 'AUTHENTIK_TOKEN=<token>' | sudo install -m 600 /dev/stdin /var/lab/gitops/shannon-sso-outpost.env`
-   (chown to labadmin). No gateway mirror needed — the shannon stack reads the
-   file directly.
+   (chown to labadmin). **A gateway mirror IS required**: Portainer runs the
+   shannon compose inside its own container, which bind-mounts
+   `~/gateway-stack/gitops` as `/var/lab/gitops:ro`
+   (`hosts/shannon/controller-compose.yml`), so place a byte-identical copy at
+   `~/gateway-stack/gitops/shannon-sso-outpost.env` (labadmin-owned) too —
+   same dual-copy rule as `shannon-outpost.env`.
 3. **Fix the `iss` lockstep BEFORE first start** (the known redirect-loop
    trap from 2026-12-17, same fix as the OpenHands outpost):
    `PATCH /api/v3/outposts/instances/<uuid>/ {"config":{"authentik_host":"https://authentik.robotics-lab.org/"}}`
