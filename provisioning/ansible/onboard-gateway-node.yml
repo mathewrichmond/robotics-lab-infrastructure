@@ -335,6 +335,14 @@
         group: "staff"
         mode: '0644'
 
+    - name: Deploy Prometheus alert rules (inference telemetry)
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../hosts/shannon/services/prometheus/inference-telemetry-rules.yml"
+        dest: "{{ gateway_stack_dir }}/prometheus-config/rules/inference-telemetry-rules.yml"
+        owner: "{{ labadmin_uid }}"
+        group: "staff"
+        mode: '0644'
+
     # Phase 4: Initial Stack Deployment
     - name: Ensure Colima daemon is running before deploying stack (restart if needed)
       tags: [deploy]
