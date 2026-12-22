@@ -266,3 +266,71 @@ async def test_lab_http_get(backend):
     backend.on("GET", "api/whatever", 200, {"hello": "world"})
     out = await m.lab_http_get("http://shannon.local:8200/", "api/whatever")
     assert out == {"status": 200, "body": {"hello": "world"}}
+
+
+# ------------------------------------------------------------------- deploy --
+
+
+async def test_deploy_promote_requires_confirm(backend):
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(m, "ALLOW_WRITES", True)
+    with pytest.raises(PermissionError, match="confirm=true"):
+        await m.deploy_promote("spark", confirm=False)
+    monkey.undo()
+
+
+async def test_deploy_promote_requires_writes_flag(backend):
+    with pytest.raises(PermissionError, match="REFUSED"):
+        await m.deploy_promote("spark", confirm=True)
+
+
+async def test_deploy_promote_validates_node(backend, monkeypatch):
+    monkeypatch.setattr(m, "ALLOW_WRITES", True)
+    monkeypatch.setattr(m, "MCP_GITHUB_DEPLOY_TOKEN", "fake-pat")
+    with pytest.raises(ValueError, match="unknown node"):
+        await m.deploy_promote("gateway", confirm=True)
+
+
+async def test_deploy_promote_validates_sha(backend, monkeypatch):
+    monkeypatch.setattr(m, "ALLOW_WRITES", True)
+    monkeypatch.setattr(m, "MCP_GITHUB_DEPLOY_TOKEN", "fake-pat")
+    with pytest.raises(ValueError, match="40-char"):
+        await m.deploy_promote("spark", "deadbeef", confirm=True)
+
+
+# FastMCP Field(...) defaults arrive as FieldInfo objects when the tool is invoked with
+# plain values; the tool itself expects a str, so tests pass "" explicitly.
+async def test_deploy_promote_requires_token(backend, monkeypatch):
+    monkeypatch.setattr(m, "ALLOW_WRITES", True)
+    monkeypatch.setattr(m, "MCP_GITHUB_DEPLOY_TOKEN", "")
+    with pytest.raises(RuntimeError, match="MCP_GITHUB_DEPLOY_TOKEN"):
+        await m.deploy_promote("spark", "", confirm=True)
+
+
+async def test_deploy_promote_dispatches(backend, monkeypatch):
+    monkeypatch.setattr(m, "ALLOW_WRITES", True)
+    monkeypatch.setattr(m, "MCP_GITHUB_DEPLOY_TOKEN", "fake-pat")
+    backend.on("POST", "dispatches", 204, "")  # GitHub dispatch API: 204 No Content on success
+    out = await m.deploy_promote("spark", "", confirm=True)
+    assert "dispatched" in out and "node=spark" in out
+    method, base, path = backend.calls[-1]
+    assert method == "POST"
+    assert (base + "/" + path.lstrip("/")) == (
+        m.GITHUB_API_BASE + f"/repos/{m.GITHUB_DISPATCH_REPO}/actions/workflows/{m.GITHUB_DISPATCH_WORKFLOW}/dispatches"
+    )
+
+
+async def test_deploy_promote_shannon_warns_fleet_last(backend, monkeypatch):
+    monkeypatch.setattr(m, "ALLOW_WRITES", True)
+    monkeypatch.setattr(m, "MCP_GITHUB_DEPLOY_TOKEN", "fake-pat")
+    backend.on("POST", "dispatches", 204, "")
+    out = await m.deploy_promote("shannon", "", confirm=True)
+    assert "last deploy target" in out
+
+
+async def test_deploy_promote_dispatch_error_surfaced(backend, monkeypatch):
+    monkeypatch.setattr(m, "ALLOW_WRITES", True)
+    monkeypatch.setattr(m, "MCP_GITHUB_DEPLOY_TOKEN", "fake-pat")
+    backend.on("POST", "dispatches", 422, {"message": "Workflow not found"})
+    out = await m.deploy_promote("spark", "", confirm=True)
+    assert "422" in out

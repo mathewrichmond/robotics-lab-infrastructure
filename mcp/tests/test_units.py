@@ -27,11 +27,20 @@ class TestVersion:
 class TestRoleTiers:
     def test_cumulative_admin(self):
         roles = m._role_set(m.ROLE_ADMIN)
-        assert set(roles) == {m.ROLE_USER, m.ROLE_OPERATOR, m.ROLE_ADMIN}
+        assert set(roles) == {m.ROLE_USER, m.ROLE_DEVELOPER, m.ROLE_OPERATOR, m.ROLE_ADMIN}
 
     def test_cumulative_operator(self):
         roles = m._role_set(m.ROLE_OPERATOR)
-        assert set(roles) == {m.ROLE_USER, m.ROLE_OPERATOR}
+        assert set(roles) == {m.ROLE_USER, m.ROLE_DEVELOPER, m.ROLE_OPERATOR}
+
+    def test_cumulative_developer(self):
+        roles = m._role_set(m.ROLE_DEVELOPER)
+        assert set(roles) == {m.ROLE_USER, m.ROLE_DEVELOPER}
+
+    def test_developer_below_operator_in_ladder(self):
+        # operator must include developer; developer must NOT include operator
+        assert m.ROLE_DEVELOPER in m._role_set(m.ROLE_OPERATOR)
+        assert m.ROLE_OPERATOR not in m._role_set(m.ROLE_DEVELOPER)
 
     def test_unknown_role_gets_base_tier_only(self):
         assert m._role_set("mcp-bogus-tier") == [m.ROLE_USER]
@@ -53,14 +62,19 @@ class TestParseStaticTokens:
         assert "abc123token" in out
         subject, roles = out["abc123token"]
         assert subject == "static:abc123to"
-        assert set(roles) == {"mcp-user", "mcp-operator", "mcp-admin"}
+        assert set(roles) == {"mcp-user", "mcp-developer", "mcp-operator", "mcp-admin"}
 
     def test_explicit_role_and_multiple_entries(self, monkeypatch):
         monkeypatch.setattr(m, "MCP_AUTH_TOKEN", "tok-u=mcp-user, tok-o = mcp-operator")
         out = m.parse_static_tokens()
         assert set(out) == {"tok-u", "tok-o"}
         assert out["tok-u"][1] == [m.ROLE_USER]
-        assert set(out["tok-o"][1]) == {m.ROLE_USER, m.ROLE_OPERATOR}
+        assert set(out["tok-o"][1]) == {m.ROLE_USER, m.ROLE_DEVELOPER, m.ROLE_OPERATOR}
+
+    def test_developer_role_accepted(self, monkeypatch):
+        monkeypatch.setattr(m, "MCP_AUTH_TOKEN", "tok-d=mcp-developer")
+        out = m.parse_static_tokens()
+        assert out["tok-d"][1] == sorted([m.ROLE_USER, m.ROLE_DEVELOPER])
 
     def test_typo_role_fails_closed_to_user(self, monkeypatch, capsys):
         monkeypatch.setattr(m, "MCP_AUTH_TOKEN", "tok-admn=mcp-admnin")
@@ -153,14 +167,22 @@ class TestDecodeDockerStream:
 class TestOAuthRolesFromGroups:
     def test_admin_group(self):
         roles = m._oauth_roles_from_groups(["people/users", "mcp-admins"])
-        assert set(roles) == {m.ROLE_USER, m.ROLE_OPERATOR, m.ROLE_ADMIN}
+        assert set(roles) == {m.ROLE_USER, m.ROLE_DEVELOPER, m.ROLE_OPERATOR, m.ROLE_ADMIN}
 
     def test_operator_group(self):
         roles = m._oauth_roles_from_groups(["MCP-Operators"])  # case-insensitive
-        assert set(roles) == {m.ROLE_USER, m.ROLE_OPERATOR}
+        assert set(roles) == {m.ROLE_USER, m.ROLE_DEVELOPER, m.ROLE_OPERATOR}
+
+    def test_developer_group(self):
+        roles = m._oauth_roles_from_groups(["mcp-developers"])
+        assert set(roles) == {m.ROLE_USER, m.ROLE_DEVELOPER}
 
     def test_user_group(self):
         assert m._oauth_roles_from_groups(["everyone", m.LDAP_GROUP_USER]) == [m.ROLE_USER]
+
+    def test_developer_wins_over_user(self):
+        roles = m._oauth_roles_from_groups([m.LDAP_GROUP_USER, m.LDAP_GROUP_DEVELOPER])
+        assert set(roles) == {m.ROLE_USER, m.ROLE_DEVELOPER}
 
     def test_no_tier_group_denied(self):
         assert m._oauth_roles_from_groups(["random-group"]) is None
