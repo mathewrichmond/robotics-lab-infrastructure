@@ -188,9 +188,12 @@ login() {
 # incident). The stack's own Error/Status fields proved unreliable
 # in testing (Error absent after a clean deploy, Status stale), and a blanket
 # "all running" check races the redeploy — before Portainer recreates a
-# service the OLD container is still up. Expected names come from the repo's
-# compose file at the stack's EntryPoint path (the script runs inside the repo
-# checkout, so hosts/<node>/docker-compose.yml is right here).
+# service the OLD container is still up. Expected names come from the compose
+# file at the stack's EntryPoint path — fetched FROM THE DEPLOY BRANCH (the ref
+# Portainer actually deployed), NOT from the local checkout: the promote revert
+# job checks out main, and when main carries services the reverted peg's compose
+# lacks, checking-out main's compose false-fails a successful revert
+# ("core_sso_outpost(missing)" on the fc20274 revert, run 51146347136).
 stack_error() { # <node> <stack-id> -> error message ("" when clean/absent)
     api GET "/api/stacks/$2?endpointId=$(node_endpoint_id "$1")" \
         | python3 -c 'import sys,json;print(json.load(sys.stdin).get("Error","") or "")' 2>/dev/null || true
@@ -207,14 +210,23 @@ for s in json.load(sys.stdin):
 }
 
 expected_containers() { # <node> -> expected container names (one per line)
-    local entry out rc; entry=$(stack_entrypoint "$1")
-    [[ -n "$entry" && -f "$REPO_ROOT/$entry" ]] || return 0
+    local entry compose; entry=$(stack_entrypoint "$1")
+    [[ -n "$entry" ]] || return 0
+    # Read the compose from the DEPLOY BRANCH, not the checkout: workflows
+    # track refs/heads/deploy/<node>, so that is what Portainer deployed; the
+    # local checkout may carry services the deployed peg's compose lacks (the
+    # promote revert job checks out main, and main's compose false-failed the
+    # fc20274 revert with "core_sso_outpost(missing)" — run 51146347136).
+    # Refresh the ref first: promote force-pushes the branch before the
+    # redeploy, and the revert job's checkout predates that push.
+    git fetch -q origin "+refs/heads/deploy/$1:refs/remotes/origin/deploy/$1" 2>/dev/null || true
+    compose=$(git show "origin/deploy/$1:$entry" 2>/dev/null) || return 0
     # Skip services behind compose profiles — they are opt-in (e.g.
     # spark_triton, oppy_vllm_a2000, oppy_litellm) and never run in a plain
     # GitOps deploy. Shannon's system python3 has no PyYAML, so this is a
     # dependency-free awk: emit container_name for services with no profiles:
     # key, drop those with one.
-    awk -v IGNORECASE=0 '
+    printf '%s\n' "$compose" | awk -v IGNORECASE=0 '
         /^[[:space:]]{2}[A-Za-z0-9_-]+:[[:space:]]*$/ { svc=$0; hasprofile=0; next }
         /^[[:space:]]+profiles:/ { if (svc != "") hasprofile=1 }
         /^[[:space:]]+container_name:/ {
@@ -224,7 +236,7 @@ expected_containers() { # <node> -> expected container names (one per line)
                 print
             }
         }
-    ' "$REPO_ROOT/$entry"
+    '
 }
 
 wait_stack_settled() { # <node> <stack-id>
@@ -236,7 +248,7 @@ wait_stack_settled() { # <node> <stack-id>
         local err; err=$(stack_error "$node" "$stack")
         if [[ -n "$err" ]]; then STACK_ERROR="$err"; return 1; fi
         if [[ -z "$names" ]]; then
-            # no local compose to derive names — fall back to all-running check
+            # no deploy-branch compose to derive names — fall back to all-running check
             if detail=$(endpoint_containers_ok "$(node_endpoint_id "$node")"); then
                 CONTAINERS_DETAIL="$detail"; return 0
             fi
