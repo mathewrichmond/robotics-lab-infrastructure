@@ -1,24 +1,28 @@
 ---
 # mgmt-stack role vars
 mgmt_stack_enabled: true
-# Deploy pegs: each host's clone converges to its OWN deploy branch
-# (deploy/<node>), NOT main. Merging to main must never change what a
-# rebooting host runs — the branch a host tracks is its deploy state, moved
-# only by scripts/ci-promote.sh (docs/ci-dag-deployment.md).
+# Deployment modes (peg-model v2, docs/ci-dag-deployment.md):
+# A node's deployment state is its record in deployments/pegs.env on main:
+#   NODE=main        the node follows main — its clone converges to origin/main
+#   NODE=<full-sha>  the node is PINNED (rollback/recovery override) — its
+#                    clone converges to that exact sha
+# Merging to main never deploys; only a promote (scripts/ci-promote.sh or the
+# Promote workflow) moves a node's mode/peg and redeploys.
 #
-# mgmt_deploy_node is set per-host in group_vars/<host>.yml (shannon ->
-# deploy/shannon, spark_902f -> deploy/spark, fermi -> deploy/fermi), and the
-# repo-clone tasks below expand it into the full branch ref (deploy/<node>) —
-# so an explicit mgmt_repo_branch override must be a full ref ("main",
-# "deploy/custom", a sha), never a bare node name.
+# The pin/mode is resolved at converge time by mgmt-node-ref (below) from
+# deployments/pegs.env in the local clone — NOT baked into vars, because a
+# static var cannot read the record before the clone exists.
 #
-# Node-name -> branch/dir mapping (mgmt_deploy_node):
-#   shannon -> deploy/shannon, hosts/shannon
-#   spark_902f -> deploy/spark, hosts/spark-902f
-#   fermi -> deploy/fermi, hosts/fermi
-#   oppy -> deploy/oppy, hosts/oppy (Portainer-managed, not in the SSH mesh)
+# mgmt_deploy_node is set per-host in group_vars/<host>.yml and selects both
+# the pegs.env key and the compose dir (hosts/<hostdir>). An explicit
+# mgmt_repo_branch override (full ref or sha) still wins.
+#
+# Node-name -> compose dir mapping (mgmt_deploy_node):
+#   shannon -> hosts/shannon
+#   spark_902f -> hosts/spark-902f
+#   fermi -> hosts/fermi
+#   oppy -> hosts/oppy (Portainer-managed, not in the SSH mesh)
 mgmt_deploy_node: ""
-mgmt_repo_branch: "{{ ('deploy/' ~ (mgmt_deploy_node | default(''))) if (mgmt_deploy_node | default('') | length > 0) else 'main' }}"
 mgmt_repo_remote: origin
 mgmt_stack_force: false
 mgmt_repo_url: "https://github.com/mathewrichmond/robotics-lab-infrastructure.git"

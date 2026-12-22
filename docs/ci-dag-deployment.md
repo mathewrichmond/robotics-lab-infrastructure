@@ -1,80 +1,104 @@
-# Deployment — merge ≠ deploy (deploy-branch peg model)
+# Deployment — merge ≠ deploy (main-by-default, pin-to-rollback model)
 
 Status: **LIVE**. Merging to `main` deploys **nothing**. Every deploy is a
-deliberate **promote** of a specific commit onto a specific node, driven by
-the Promote workflow or `scripts/ci-promote.sh`.
+deliberate **promote** driven by the Promote workflow or
+`scripts/ci-promote.sh`. Each node's **mode** decides what a promote deploys:
 
-Why: the previous model (Portainer GitOps polling `main`, then the CI DAG on
-every merge) redeployed the whole fleet on every merge — untested churn and
-outages on every push. The peg model separates the two: `main` is the merge
-stream; each node runs a **deploy branch** (`deploy/<node>`) that only moves
-when a change is explicitly promoted to that node.
+- **`main` mode (the default)** — the node follows `main`, but only at
+  promote time: a promote with no sha deploys the `main` **tip at deploy
+  time**. Merges alone still change nothing.
+- **pin mode** — the node is pinned to a specific sha for rollback or
+  recovery; a promote with no sha deploys that pinned sha, not `main`.
+
+Why: the previous model hot-deployed every merge (instability during deploy
+downtime), then the v1 peg model gave every node a `deploy/<node>` branch an
+operator had to keep in sync by hand. Peg-model v2 removes the hand-sync:
+nodes follow `main` by default, and a pin exists only as an escape hatch.
 
 ## The model
 
-- **`main`** — review + merge only. No workflow deploys from it. The PR gate
-  (`ci-pr-validate.yml`) is the only CI that runs on merges.
-- **`deploy/spark` / `deploy/fermi` / `deploy/oppy` / `deploy/shannon`** —
-  each node's deploy peg. Portainer stacks clone these branches (stack 20 =
-  oppy, 21 = fermi, 19 = spark, 22 = shannon). A promote **force-pushes** the
-  target commit onto the node's branch; the branch tip *is* the deployed
-  state, and its history is the node's deploy history.
-- **`deployments/pegs.env`** (on `main`) — the history of record: one
-  `NODE=<sha>` line per node, committed by every promote. `ci-rollback.sh`
-  walks it backwards to find the previous peg.
+- **`main`** — review + merge only. No workflow deploys from it *on merge*.
+  The PR gate (`ci-pr-validate.yml`) is the only CI that runs on merges.
+- **`deployments/pegs.env`** (on `main`) — the record of truth. One
+  `<NODE>=` line per node whose value is the node's **mode**:
+  - `NODE=main` — follow main at deploy time.
+  - `NODE=<sha>` — pinned; deploys that sha on every promote until unpinned.
+- **`deploy/<node>` branches** — **bookkeeping only**, no longer the
+  deployment target. A promote force-pushes the sha it actually deployed onto
+  `deploy/<node>` so the branch tip always equals the last deployed state,
+  and Portainer workflow artifacts reference these branches as before. Do not
+  hand-edit them; the promote owns them.
 - **GitOps source poll stays PAUSED** (`scripts/gitops-autoupdate.sh pause`).
   Deploys are forced redeploys (`scripts/ci-redeploy.sh <node>`) issued by the
   promote, not timer syncs. Do not resume polling — a merge would then
-  re-clone onto stacks tracking the peg branches and race the promote.
+  re-clone stacks onto `deploy/<node>` tips and race the promote.
+- **Mode inspection / switching:** `scripts/ci-node-mode.sh` —
+  `--all` lists every node's mode; `<node>` shows one; `--pin <sha>` pins
+  (with deploy); `<node> --mode main` unpins back to main (`--no-deploy` to
+  only record the mode change).
 - **Boot path**: Ansible `mgmt-stack` convergence (workstation
-  `manage.sh converge`) resets each node's clone to `origin/deploy/<node>`
-  (`mgmt_deploy_node` in group_vars) — a reboot never follows `main`.
-  Shannon's stack convergence is Portainer-driven (stack 22 tracks
-  `deploy/shannon`).
+  `manage.sh converge`) resolves the node's mode from `origin/main`
+  `pegs.env` at converge time and resets the clone to that (main tip or
+  pinned sha) — a reboot never blindly follows `main` when the node is
+  pinned. Shannon's stack convergence is Portainer-driven.
 
 ## The promote flow
 
 ```
-GitHub Action "Promote" (workflow_dispatch) ─ or ─ scripts/ci-promote.sh <node> <sha>
+GitHub Action "Promote" (workflow_dispatch) ─ or ─ scripts/ci-promote.sh <node> [<sha>]
+
+sha empty (default)   → deploy the node's mode: main tip at deploy time, or its pin
+sha = <sha>           → deploy that specific sha and record it as the mode (pin)
+sha = refs/heads/main → deploy the main tip at deploy time and set mode = main
 
 announce (ci-announce.sh open <node> — deploy-outage issue, best-effort)
    │
    v
-validate (bash -n, compose config on the promoted tree; target sha must resolve)
+validate (bash -n, compose config on the resolved tree; target sha must resolve
+          against origin/main unless --any-sha)
    │
    v
-build   (hash-gated ci-build-images.sh; near-free when nothing changed)
+build   (hash-gated ci-build-images.sh; near-free when nothing changed;
+         with empty sha, builds the main tip — hash gating makes this safe)
    │
    v
 promote (scripts/ci-promote.sh):
-   - <sha> must resolve on main (unless --any-sha)
-   - force-push deploy/<node> = <sha>
-   - rewrite deployments/pegs.env, commit + push to main
+   - resolve target sha (explicit sha > --pin <sha> > node's recorded mode)
+   - target must be on origin/main unless --any-sha
+   - force-push the sha onto deploy/<node> (bookkeeping; tip = deployed state)
+   - record the mode in deployments/pegs.env (the word "main", or the sha),
+     commit + push to main (3x retry with fetch+rebase)
    - scripts/ci-redeploy.sh <node>          (forced Portainer redeploy)
    - scripts/ci-postdeploy-tests.sh --node <node>
    │
    success ──> close the outage issue (ci-announce.sh close <node>), done
-   failure ──> REVERT: force-push the previous peg back onto deploy/<node>,
-               rewrite deployments/pegs.env to match (commit + push to main),
+   failure ──> REVERT: pin the node to its previous recorded state's sha,
                redeploy, close the outage issue once the node is back,
                file a ci-deployment-labeled GitHub issue
 ```
 
-Node ↔ stack ↔ endpoint mapping (resolve fresh via the Portainer API if this
-drifts — endpoint IDs are stable per deployment):
-
-| Node | Deploy branch | Portainer stack | Endpoint |
-|---|---|---|---|
-| spark | `deploy/spark` | 19 | 4 |
-| fermi | `deploy/fermi` | 21 | 5 |
-| oppy | `deploy/oppy` | 20 | 6 |
-| shannon | `deploy/shannon` | 22 | 3 (local) |
+The Promote workflow's `sha` input is **optional**: empty (default) means
+node-mode (deploy whatever the peg says); a sha deploys that sha. The
+workflow also runs a **shannon fleet guard** — it refuses to start a shannon
+promote while another promote run is `in_progress` (a shannon redeploy bounces
+the gateway, which would drop other legs' probes).
 
 Shannon is promoted **last** when rolling a change fleet-wide: the gateway
 bounce reseals Vault and briefly interrupts probed services; `ci-redeploy.sh`
 waits for unseal (600 s budget) and **fails the leg loudly** if Vault does not
 come back (a sealed gateway silently degrades every downstream service, so the
 promote stops instead of probing a zombie).
+
+Node ↔ stack ↔ endpoint mapping — **resolve by NAME**, not id: Portainer ids
+are unstable across data wipes (2026-12-21 incident). List fresh via
+`gitops_workflows()` / `portainer_endpoints()` or the scripts:
+
+| Node | Workflow / stack name | Endpoint name |
+|---|---|---|
+| spark | `spark-stack` | `spark-edge-node-01` |
+| fermi | `fermi-stack` | `fermi-edge-node-01` |
+| oppy | `oppy-stack` | `oppy-edge-node-01` |
+| shannon | `shannon-stack` | `shannon-local` (local endpoint) |
 
 ## Outage announcement (deploy-time visibility)
 
@@ -104,15 +128,18 @@ when each node went down for deploys and when it came back.
 
 | Situation | Action |
 |---|---|
-| Ship a merged change to a node | Promote workflow (Actions → Promote: pick node + sha, default `refs/heads/main`) or `scripts/ci-promote.sh <node> <sha>` from the workstation. |
-| Ship a fleet-wide change | Promote edge nodes (spark, fermi, oppy) first; shannon last. |
-| Preview without touching the fleet | `scripts/ci-promote.sh <node> <sha> --dry-run` (or `--no-deploy` to repoint the peg without redeploying). |
+| Ship a merged change to a node | Promote workflow (Actions → Promote: pick node, **leave sha empty** for node mode) or `scripts/ci-promote.sh <node>` from the workstation. |
+| Ship a fleet-wide change | Promote edge nodes (spark, fermi, oppy) first; shannon last (fleet guard enforces non-overlap on shannon). |
+| Pin a node for rollback / recovery | `scripts/ci-node-mode.sh <node> --pin <sha>` (pins and deploys) — or the Promote workflow with an explicit sha, which records the pin. |
+| Unpin a node back to main | `scripts/ci-node-mode.sh <node> --mode main`. |
+| See what mode each node is in | `scripts/ci-node-mode.sh --all`. |
+| Preview without touching the fleet | `scripts/ci-promote.sh <node> --dry-run` (or `--no-deploy` to change only the record). |
 | Promote an off-main sha (experiment) | `scripts/ci-promote.sh <node> <sha> --any-sha`. |
-| Roll a node back | `scripts/ci-rollback.sh <node> --dry-run` first, then without. Default target = previous peg from `pegs.env` history; `--to <sha>` overrides. |
+| Roll a node back | `scripts/ci-rollback.sh <node> --dry-run` first, then without — the node becomes **pinned** at the previous recorded state. `--to <sha>` picks a specific one. |
 | Warm the image cache / validate only | `gh workflow run "CI Validate (manual)"` — validate + build, deploys nothing. |
 | Rebuild registry images | `gh workflow run build-images.yml`. |
 | DAG/runner itself broken | Manual escape hatch from shannon: `scripts/ci-redeploy.sh <node>` + `scripts/ci-postdeploy-tests.sh --node <node>`. |
-| Reconcile a node after drift | Workstation: `./scripts/manage.sh converge --limit <host>` — resets to the peg branch, compose-up only when the compose file changed. |
+| Reconcile a node after drift | Workstation: `./scripts/manage.sh converge --limit <host>` — resolves the node's mode from `origin/main:pegs.env`, compose-up only when the compose file changed. |
 
 Alerting: promote failures and rollbacks file a `ci-deployment`-labeled GitHub
 issue (created with a label fallback, so a label-less repo can't fail the
@@ -123,18 +150,29 @@ load-bearing notification path.
 
 ## Rollback contract (`scripts/ci-rollback.sh`)
 
-Peg-only — never reverts or rewrites `main` history:
+Pin-override semantics — never reverts or rewrites `main` history:
 
-1. Target = previous value of that node in `deployments/pegs.env` history
-   (walking `git log -- deployments/pegs.env` backwards) or `--to <sha>`.
-2. Force-push the target onto `deploy/<node>`; verify via `ls-remote`.
-3. Update `pegs.env`, commit + push to `main`.
-4. `ci-redeploy.sh <node>` + `ci-postdeploy-tests.sh --node <node>`.
-5. Alert issue fires FIRST (before any mutation); escalates via issue comment
+1. Current mode read from `origin/main:deployments/pegs.env` (not the local
+   working tree, which may be stale).
+2. Target = the node's **previous** recorded value, walking
+   `git log -- deployments/pegs.env` backwards and excluding the current
+   record. When the node currently follows `main` and no older pin exists in
+   history, falls back to the `deploy/<node>` branch tip (the last deployed
+   state).
+3. The rollback **records a pin** (the target sha) — `pegs.env` says
+   `<NODE>=<sha>` with a "(pin override)" commit message. The node is now
+   pinned at the rollback target.
+4. Force-push the target onto `deploy/<node>`; verify via `ls-remote`.
+5. `ci-redeploy.sh <node>` + `ci-postdeploy-tests.sh --node <node>`.
+6. Alert issue fires FIRST (before any mutation); escalates via issue comment
    if the redeploy/tests fail after.
 
-Flags: `--dry-run`, `--no-deploy`, `--no-issue`, `--to <sha>`. Promoting the
-node's current sha is a no-op by design.
+**Clearing a pin:** after a rollback, the node stays pinned until an operator
+runs `scripts/ci-node-mode.sh <node> --mode main` (the rollback's alert issue
+body says this explicitly). A second rollback pins the node one step further
+back in history.
+
+Flags: `--dry-run`, `--no-deploy`, `--no-issue`, `--to <sha>`.
 
 ## Image build contract
 
@@ -150,6 +188,10 @@ node's current sha is a no-op by design.
 
 ## What happened to the old pieces
 
+- **v1 deploy-branch peg model (2026-12, first iteration)** — every node
+  tracked a `deploy/<node>` branch the operator hand-pinned. Replaced by
+  peg-model v2: `deploy/<node>` is now written only by the promote as
+  bookkeeping; the record of truth is the mode in `pegs.env`.
 - **`ci-deploy.yml`** (the merge-triggered DAG) — demoted to *"CI Validate
   (manual)"*: `workflow_dispatch` only, validate + build jobs, no deploy
   jobs. It's the escape hatch for cache-warming and dry validation; promote
@@ -167,14 +209,14 @@ node's current sha is a no-op by design.
   scripts live-tested against all four nodes; Vault unseal automated in the
   shannon leg; rollback path exercised live). PR gate (`ci-pr-validate.yml`)
   live since PR #4.
-- 2026-12: **merge ≠ deploy cutover.** Deploy branches seeded at
-  `9610b40` for all four nodes and verified byte-identical to what each host
-  was already running (zero container churn on repoint). `pegs.env` seeded,
-  promote workflow + `ci-promote.sh` + peg-semantics `ci-rollback.sh` built,
-  `ci-deploy.yml` demoted to manual validate, Ansible boot path repointed to
-  the peg branches, GitOps poll paused.
-- 2026-12: **deploy-outage announcement.** Promotes/rollbacks file and close a
-  `deploy-outage`-labeled issue per outage episode (`scripts/ci-announce.sh`);
-  shannon's post-redeploy Vault wait raised 300 s → 600 s and made fail-loud
-  (sealed gateway stops the promote instead of probing a zombie); the
-  postdeploy suite gained an explicit vault-unsealed gate.
+- 2026-12: **merge ≠ deploy cutover (v1).** Deploy branches seeded, `pegs.env`
+  seeded, promote workflow + `ci-promote.sh` + peg-semantics `ci-rollback.sh`
+  built, GitOps poll paused. Deploy-outage announcement lifecycle added;
+  shannon Vault wait raised to 600 s fail-loud.
+- 2026-12: **peg-model v2.** `pegs.env` records switched from sha-pins to
+  modes: `main` (follow main at deploy time) or a sha (pin for rollback /
+  recovery). Promote accepts an empty sha (node mode); `ci-node-mode.sh` added
+  for mode query/pin/unpin; `ci-rollback.sh` records pins ("pin override");
+  shannon fleet guard added to the promote workflow; Ansible `mgmt-stack`
+  resolves the node's mode at converge time instead of pinning a deploy
+  branch.
