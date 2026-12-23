@@ -27,20 +27,46 @@
 # =============================================================================
 set -eu
 
-SBIN=/usr/local/sbin/telemetry-retention.sh
-LOG=/var/log/telemetry-retention.log
+# When TELEMETRY_RETENTION_ROOT is set (container mode — the ADM cron runs
+# this script inside the postgres image with / bind-mounted at that path),
+# every host path and sudo call is re-rooted so the same script works both
+# as a host script (other nodes) and inside the container on fermi.
+if [[ -n "${TELEMETRY_RETENTION_ROOT:-}" ]]; then
+  R() { echo "${TELEMETRY_RETENTION_ROOT}$1"; }
+  SUDO_BIN=""                       # root inside the container already
+else
+  R() { echo "$1"; }
+  SUDO_BIN="sudo -n"                # host mode on fermi needs sudo for docker
+fi
+
+SBIN=$(R /usr/local/sbin/telemetry-retention.sh)
+LOG=$(R /var/log/telemetry-retention.log)
 CLONE=/home/LabAdmin/robotics-lab-infrastructure
-ENV_FILE=/var/lab/gitops/fermi.env
+ENV_FILE=$(R /var/lab/gitops/fermi.env)
 DB_HOST=127.0.0.1
 DB_NAME=litellm
 BUDGET_BYTES="${TELEMETRY_BUDGET_BYTES:-53687091200}"   # 50 GiB
 MAX_AGE_DAYS="${TELEMETRY_MAX_AGE_DAYS:-90}"
+PSQL_IMAGE="${TELEMETRY_PSQL_IMAGE:-192.168.0.15:5000/lab/postgres:16-alpine}"
+
+# fermi (ADM) has no host psql; route psql through the postgres image
+# (throwaway container, host network so loopback reaches the published port —
+# the ADM firewall is not involved). In container mode this just execs in the
+# already-running container image.
+run_psql() {
+  if [[ -n "${TELEMETRY_RETENTION_ROOT:-}" ]]; then
+    psql "$@"
+    return
+  fi
+  $SUDO_BIN docker run --rm --network host -e PGPASSWORD "$PSQL_IMAGE" \
+    psql "$@"
+}
 
 psql_q() { # psql_q <sql> [db] — run with trust-free password from env file
   local db="${2:-$DB_NAME}"
   # shellcheck disable=SC1090
   PGPASSWORD="$(grep -E '^POSTGRES_PASSWORD=' "$ENV_FILE" | head -1 | cut -d= -f2- | tr -d '"')" \
-    psql -h "$DB_HOST" -U "${TELEMETRY_DB_USER:-labadmin}" -d "$db" \
+    run_psql -h "$DB_HOST" -U "${TELEMETRY_DB_USER:-labadmin}" -d "$db" \
       -v ON_ERROR_STOP=1 -tA -c "$1"
 }
 
@@ -118,10 +144,11 @@ check() {
 }
 
 install_cron() {
-  cp "$0" "$SBIN" && chmod 755 "$SBIN"
-  local line="7 * * * * $SBIN --run >> $LOG 2>&1"
+  # ADM (fermi) has no host bash: run the script inside the postgres image
+  # (bash + psql included) with the host rootfs bind-mounted.
+  local line="7 * * * * $SUDO_BIN docker run --rm --network host -v /:/host -e TELEMETRY_RETENTION_ROOT=/host $PSQL_IMAGE bash /host$SBIN --run >> $LOG 2>&1"
   ( crontab -l 2>/dev/null | grep -v telemetry-retention.sh; echo "$line" ) | crontab -
-  echo "installed: hourly cron -> $SBIN --run (log: $LOG)"
+  echo "installed: hourly cron -> docker $PSQL_IMAGE bash $SBIN --run (log: $LOG)"
 }
 
 case "${1:---check}" in
