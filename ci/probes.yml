@@ -113,11 +113,13 @@ probes:
     container: core_vault
   # SSO wave 1: the proxy outpost fronts portainer/docker/prometheus domains
   # through NPM on published port 9302. Two probes: the container must run,
-  # and the outpost proxy must answer. The Go/Rust outpost answers `GET /`
-  # with a 302 to the app's /outpost.goauthentik.io/start even with no
-  # session (verified 2026-12-22 on the OpenHands outpost, port 9301), so
-  # `/` is the health path — expect_any keeps the probe valid across code
-  # changes (302 now; 200 if a future version answers in place).
+  # and the outpost proxy must answer. The proxy outpost is MULTI-TENANT — it
+  # routes by virtual hostname, so `GET /` with Host: localhost matches no
+  # registered app and returns 400 ("no app for hostname"). The outpost's own
+  # health endpoint `/outpost.goauthentik.io/ping` is Host-agnostic and
+  # answers 204 (the container healthcheck uses the same path), so that is the
+  # correct probe path. (The old assumption that `GET /` returns a 302 was
+  # only ever true for the single-app OpenHands outpost on 9301.)
   - name: gateway-container-sso-outpost
     host: gateway
     kind: container
@@ -126,12 +128,13 @@ probes:
   - name: gateway-sso-outpost-http
     host: gateway
     kind: http
-    url: http://localhost:9302/
-    # Any HTTP answer (200/302/401/403/404) means the outpost proxy is live;
-    # a refused connection or timeout means the container is down or the
-    # backend API registration failed.
+    url: http://localhost:9302/outpost.goauthentik.io/ping
+    # The outpost answers its ping path with 204 (verified 2026-12-22 on the
+    # multi-tenant proxy outpost, port 9302). expect_any keeps the probe valid
+    # across code changes; a refused connection or timeout means the container
+    # is down or the backend API registration failed.
     expect_body: "-"
-    expect_any: "200,302,401,403,404"
+    expect_any: "200,204,302"
 
   # --- fermi (endpoint fermi-edge-node-01) ------------------------------------
   - name: fermi-nas-mlflow
