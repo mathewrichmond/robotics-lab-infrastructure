@@ -122,13 +122,42 @@ psql -h 127.0.0.1 -U labadmin -d litellm -c \
 
 ## Retention cron (operator, one-time, on fermi)
 
+fermi's ADM host has **no bash, no psql, and no python3**, so the script
+cannot run natively there — it routes all work through the lab postgres
+image (`192.168.0.15:5000/lab/postgres:16-alpine`, which carries bash 5.3 +
+psql). Date math is pure bash (Howard Hinnant civil-calendar), and partition
+identifiers are quoted (`inference_telemetry_p_<date>` contains dashes).
+
 ```sh
-sudo /home/LabAdmin/robotics-lab-infrastructure/scripts/telemetry-retention.sh --install
+# install the script (root cron calls it from this path):
+cd /home/LabAdmin/robotics-lab-infrastructure && git pull
+sudo tee /usr/local/sbin/telemetry-retention.sh < scripts/telemetry-retention.sh
+sudo chmod 755 /usr/local/sbin/telemetry-retention.sh
+
+# manual pass, in-container (what cron runs):
+sudo docker run --rm --network host -v /:/host -v /volume1:/volume1 \
+  -e TELEMETRY_RETENTION_ROOT=/host \
+  192.168.0.15:5000/lab/postgres:16-alpine \
+  bash /host/usr/local/sbin/telemetry-retention.sh --run
+
+# install hourly root cron (ADM root crontab; do not use --install on fermi —
+# there is no host bash, so the script's own installer can't run natively):
+sudo sh -c '(crontab -l 2>/dev/null | grep -v telemetry-retention; echo \
+  "7 * * * * /usr/local/bin/docker run --rm --network host -v /:/host \
+  -v /volume1:/volume1 -e TELEMETRY_RETENTION_ROOT=/host \
+  192.168.0.15:5000/lab/postgres:16-alpine \
+  bash /host/usr/local/sbin/telemetry-retention.sh --run \
+  >> /var/log/telemetry-retention.log 2>&1") | crontab -'
 ```
 
-Installs an hourly cron (`7 * * * *`) running
-[scripts/telemetry-retention.sh](../scripts/telemetry-retention.sh) with
-logging to `/var/log/telemetry-retention.log`. The script:
+Notes:
+- `/volume1` must be mounted too: on ADM `/usr/local` is a symlink into
+  `/volume1/.@plugins`, which a bare `-v /:/host` mount does not resolve.
+- `TELEMETRY_RETENTION_ROOT=/host` switches the script into container mode:
+  every host path is re-rooted under `/host` and `sudo` calls are elided.
+- The script also works as a plain host script on Linux nodes with bash.
+
+The script:
 
 1. Ensures today + tomorrow partitions exist.
 2. Drops partitions older than 90 days (DETACH + DROP).
