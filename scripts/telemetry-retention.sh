@@ -138,14 +138,14 @@ enforce() {
   # 2) budget LRU ------------------------------------------------------------
   local total_kb oldest parts_now
   parts_now=$(psql_q "SELECT count(*) FROM pg_tables WHERE tablename LIKE 'inference_telemetry_p_%'")
-  total_kb=$(psql_q "SELECT COALESCE(SUM(pg_total_relation_size(c.oid))/1024,0) FROM pg_class c WHERE c.relname LIKE 'inference_telemetry_p_%'")
+  total_kb=$(psql_q "SELECT COALESCE(SUM(pg_total_relation_size(c.oid))::bigint/1024,0)::bigint FROM pg_class c WHERE c.relname LIKE 'inference_telemetry_p_%'")
   while (( total_kb * 1024 > BUDGET_BYTES )); do
     oldest=$(psql_q "SELECT c.relname FROM pg_class c WHERE c.relname LIKE 'inference_telemetry_p_%' AND c.relname <> 'inference_telemetry_p_default' ORDER BY c.relname LIMIT 1")
     [[ -z "$oldest" ]] && break
     psql_q "ALTER TABLE inference_telemetry DETACH PARTITION $oldest" >/dev/null
     psql_q "DROP TABLE $oldest" >/dev/null
     dropped=$((dropped+1))
-    total_kb=$(psql_q "SELECT COALESCE(SUM(pg_total_relation_size(c.oid))/1024,0) FROM pg_class c WHERE c.relname LIKE 'inference_telemetry_p_%'")
+    total_kb=$(psql_q "SELECT COALESCE(SUM(pg_total_relation_size(c.oid))::bigint/1024,0)::bigint FROM pg_class c WHERE c.relname LIKE 'inference_telemetry_p_%'")
   done
   parts_now=$(psql_q "SELECT count(*) FROM pg_tables WHERE tablename LIKE 'inference_telemetry_p_%'")
 
