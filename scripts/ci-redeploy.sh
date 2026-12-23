@@ -209,7 +209,10 @@ for s in json.load(sys.stdin):
 ' 2>/dev/null
 }
 
-expected_containers() { # <node> -> expected container names (one per line)
+expected_containers() { # <node> [<mode>] -> container names (one per line)
+    # mode=long (default): "name<TAB>state" per line, state is the raw compose
+    # `restart:` value ("" = default unless-stopped). Callers that only need
+    # names can cut -f1.
     local entry compose; entry=$(stack_entrypoint "$1")
     [[ -n "$entry" ]] || return 0
     # Read the compose from the DEPLOY BRANCH, not the checkout: workflows
@@ -224,18 +227,33 @@ expected_containers() { # <node> -> expected container names (one per line)
     # Skip services behind compose profiles — they are opt-in (e.g.
     # spark_triton, oppy_vllm_a2000, oppy_litellm) and never run in a plain
     # GitOps deploy. Shannon's system python3 has no PyYAML, so this is a
-    # dependency-free awk: emit container_name for services with no profiles:
-    # key, drop those with one.
-    printf '%s\n' "$compose" | awk -v IGNORECASE=0 '
-        /^[[:space:]]{2}[A-Za-z0-9_-]+:[[:space:]]*$/ { svc=$0; hasprofile=0; next }
-        /^[[:space:]]+profiles:/ { if (svc != "") hasprofile=1 }
+    # dependency-free awk: emit "container_name<TAB>restart" for services with
+    # no profiles: key, drop those with one. restart is captured so the settle
+    # gate can treat one-shot services (restart: "no") as satisfied by a
+    # clean exit — 2026-12-22 fermi incident: telemetry-init exited 0 but the
+    # running-only gate false-failed the settle with "nas_telemetry_init(missing)"
+    # after Portainer GC'd the dead container.
+    printf '%s\n' "$compose" | awk '
+        function flush() { if (svc != "" && !hasprofile && cn != "") print cn "\t" restart; cn=""; restart="" }
+        /^[[:space:]]{2}[A-Za-z0-9_-]+:[[:space:]]*$/ { flush(); svc=$0; hasprofile=0; next }
+        /^[[:space:]]+profiles:/                     { if (svc != "") hasprofile=1; next }
         /^[[:space:]]+container_name:/ {
             if (svc != "" && !hasprofile) {
-                gsub(/.*container_name:[[:space:]]*/, ""); gsub(/["'"'"']/, ""); gsub(/[[:space:]]*#.*/, "");
-                gsub(/[[:space:]]+$/, "");
-                print
+                cn=$0; gsub(/.*container_name:[[:space:]]*/, "", cn);
+                gsub(/["'"'"']/, "", cn); gsub(/[[:space:]]*#.*/, "", cn);
+                gsub(/[[:space:]]+$/, "", cn)
             }
+            next
         }
+        /^[[:space:]]+restart:/ {
+            if (svc != "" && !hasprofile) {
+                restart=$0; gsub(/.*restart:[[:space:]]*/, "", restart);
+                gsub(/["'"'"']/, "", restart); gsub(/[[:space:]]*#.*/, "", restart);
+                gsub(/[[:space:]]+$/, "", restart)
+            }
+            next
+        }
+        END { flush() }
     '
 }
 
@@ -243,6 +261,15 @@ wait_stack_settled() { # <node> <stack-id>
     local node="$1" stack="$2" timeout waited=0 detail names n
     timeout=$(node_settle_timeout "$node")
     names=$(expected_containers "$node")
+    # One-shot services (compose restart: "no" — e.g. fermi's telemetry-init /
+    # minio-init) legitimately exit after the stack is up, and Portainer GCs the
+    # dead container, so the plain running-gate can never see them (2026-12-22
+    # fermi incident: run 51166089494 false-failed on "nas_telemetry_init(missing)"
+    # even though the schema init had exited 0). Track them separately and
+    # require "exited cleanly" or "already GC'd" instead of "running".
+    local long oneshots; long="$names"
+    oneshots=$(printf '%s\n' "$long" | awk -F'\t' '$2 == "\"no\"" || $2 == "no" { print $1 }')
+    names=$(printf '%s\n' "$long" | cut -f1 | grep -v '^$' || true)
     while (( waited < timeout )); do
         # surface any stack-level error first
         local err; err=$(stack_error "$node" "$stack")
@@ -253,8 +280,15 @@ wait_stack_settled() { # <node> <stack-id>
                 CONTAINERS_DETAIL="$detail"; return 0
             fi
         else
-            n=$(printf '%s\n' "$names" | wc -l | tr -d ' ')
+            n=$(printf '%s\n' "$names" | grep -v '^$' | wc -l | tr -d ' ')
             if detail=$(EXPECTED_NAMES="$names" endpoint_running_names "$(node_endpoint_id "$node")"); then
+                if [[ -n "$oneshots" ]]; then
+                    if ! detail=$(ONE_SHOT_NAMES="$oneshots" endpoint_one_shots_done "$(node_endpoint_id "$node")"); then
+                        CONTAINERS_DETAIL="$detail"
+                        sleep 5; waited=$((waited + 5))
+                        continue
+                    fi
+                fi
                 CONTAINERS_DETAIL="all $n expected containers running (+healthy where healthchecked)"; return 0
             fi
         fi
@@ -308,7 +342,12 @@ wait_stack_stable() { # <node> <stack-id> [trigger-epoch] — wraps wait_stack_s
 # unreachable API as success, that is how run 50746021413 degraded).
 generations_advanced() { # <trigger-epoch> <node>
     local trigger="$1" node="$2"
-    local names; names=$(expected_containers "$node")
+    local long; long=$(expected_containers "$node")
+    [[ -n "$long" ]] || return 0
+    # One-shot services are excluded: they exit (and get GC'd) so their
+    # CreatedAt-vs-trigger comparison is meaningless — the settle gate's
+    # one-shot leg (endpoint_one_shots_done) covers them.
+    local names; names=$(printf '%s\n' "$long" | awk -F'\t' '!( $2 == "\"no\"" || $2 == "no" ) { print $1 }')
     [[ -n "$names" ]] || return 0
     local listing
     listing=$(api GET "/api/endpoints/$(node_endpoint_id "$node")/docker/containers/json" 2>/dev/null) || return 1
@@ -372,6 +411,51 @@ for n in expected:
 if problems:
     print("not-ready: " + ", ".join(problems)); sys.exit(1)
 print("ok")
+'
+}
+
+# One-shot services (restart: "no") satisfied? Each expected one-shot container
+# is either ABSENT (already GC'd by Portainer after a clean run — fine) or
+# present in state=exited with exit code 0 (clean run — fine). Present but
+# running (mid-init, keep waiting) or exited non-zero (init FAILED) blocks.
+endpoint_one_shots_done() { # <endpoint-id>
+    local listing
+    if ! listing=$(api GET "/api/endpoints/$1/docker/containers/json?all=1"); then
+        printf 'api-unreachable (gateway mid-bounce?)\n'
+        return 1
+    fi
+    printf '%s' "$listing" | ONE_SHOT_NAMES="${ONE_SHOT_NAMES:-}" python3 -c '
+import json, os, re, sys
+raw = sys.stdin.read().strip()
+if not raw.startswith("["):
+    print("not-ready: container listing unavailable")
+    sys.exit(1)
+data = json.loads(raw)
+expected = [n for n in os.environ.get("ONE_SHOT_NAMES", "").split() if n]
+by_name = {}
+for c in data:
+    for nm in c.get("Names") or []:
+        by_name[nm.lstrip("/")] = c
+problems = []
+for n in expected:
+    c = by_name.get(n)
+    if c is None:
+        continue  # gone: Portainer GCd it after a clean one-shot run
+    st = (c.get("State") or "").lower()
+    if st == "running":
+        problems.append("%s(still-running)" % n); continue
+    # `docker ps -a` rows carry a top-level ExitCode; the plain listing does
+    # not, but its Status reads like "Exited (0) 3 hours ago" — accept both.
+    code = c.get("ExitCode")
+    if code is None:
+        # no backslashes: the python block is single-quoted, so \d would be eaten
+        m = re.search("Exited [(]([0-9]+)[)]", c.get("Status") or "")
+        code = int(m.group(1)) if m else None
+    if code != 0:
+        problems.append("%s(state=%s,exit=%s)" % (n, st, code))
+if problems:
+    print("not-ready: " + ", ".join(problems)); sys.exit(1)
+print("one-shots done")
 '
 }
 
