@@ -195,8 +195,8 @@ async def test_authentik_legacy_fallback(backend):
 # ----------------------------------------------------------------- sso_status --
 
 
-def _sso_backend(backend: MockBackend, *, provider_props=None, external_host=None,
-                 service_connection="svc1", npm_hosts=None):
+def _sso_backend(backend: MockBackend, *, external_host=None, outpost_set=None,
+                 npm_hosts=None):
     """Wire a wave-1-shaped mock: v3 applications endpoint, one proxy provider, NPM.
 
     The MockBackend returns the FIRST registered matching route, so the
@@ -204,35 +204,42 @@ def _sso_backend(backend: MockBackend, *, provider_props=None, external_host=Non
     route whose substring it contains (otherwise the probe swallows the
     list call). Dockge/prometheus get real, correctly-shaped entries here —
     the all-ok test asserts the FULL wave-1 report, not just portainer.
-    Each provider gets its correct external host by default; pass
-    external_host to override it on all providers (for the misconfig test).
+    2026.x shapes: applications carry the provider pk as `provider`; the
+    proxy-provider list serializer has external_host/outpost_set but NOT
+    `application`, so per-provider detail routes carry assigned_application_slug
+    and outpost_set. Pass external_host/outpost_set to override on all
+    providers (for the misconfig test).
     """
+    slugs = ("portainer", "dockge", "prometheus")
     apps = [
-        {"pk": "app1", "slug": "portainer", "name": "Portainer"},
-        {"pk": "app2", "slug": "dockge", "name": "Dockge"},
-        {"pk": "app3", "slug": "prometheus", "name": "Prometheus"},
+        {"pk": i + 1, "slug": slug, "name": slug.title(), "provider": i + 1}
+        for i, slug in enumerate(slugs)
     ]
     domains = {
         "portainer": "portainer.robotics-lab.org",
-        "dockge": "docker.robotics-lab.org",
+        "dockge": "dockge.robotics-lab.org",
         "prometheus": "prometheus.robotics-lab.org",
     }
-    providers = [
-        {"pk": f"prov{i}", "application": f"app{i}",
-         "external_host": external_host if external_host else f"https://{domains[slug]}",
-         "service_connection": service_connection,
-         "properties": provider_props if provider_props is not None else {"signing_key": m._SSO_SIGNING_KEY}}
-        for i, slug in enumerate(("portainer", "dockge", "prometheus"), 1)
-    ]
+    providers = []       # list serializer: external_host + outpost_set, no application
+    details = []         # detail serializer: assigned_application_slug + outpost_set
+    for i, slug in enumerate(slugs, 1):
+        host = external_host if external_host else f"https://{domains[slug]}"
+        outposts = outpost_set if outpost_set is not None else [m._SSO_OUTPOST_NAME]
+        providers.append({"pk": i, "name": f"{slug.title()} Proxy", "external_host": host,
+                          "outpost_set": outposts})
+        details.append({"pk": i, "name": f"{slug.title()} Proxy", "external_host": host,
+                        "assigned_application_slug": slug, "outpost_set": outposts})
     # _authentik_api probes core/users for layout, then the apps-path probe runs
     backend.on("GET", "api/v3/core/users/?limit=1", 200, {"results": []})
     backend.on("GET", "roots/partner/application/?limit=100", 200, {"results": apps})
     backend.on("GET", "api/v3/roots/partner/application/?limit=1", 200, {"results": []})
+    for d in details:
+        backend.on("GET", f"providers/proxy/{d['pk']}/", 200, d)
     backend.on("GET", "providers/proxy/", 200, {"results": providers})
     backend.on("GET", "api/nginx/proxy-hosts", 200, npm_hosts if npm_hosts is not None else [
         {"id": 1, "domain_names": ["portainer.robotics-lab.org"], "forward_host": "192.168.0.15",
          "forward_port": 9302, "forward_scheme": "http"},
-        {"id": 2, "domain_names": ["docker.robotics-lab.org"], "forward_host": "192.168.0.15",
+        {"id": 2, "domain_names": ["dockge.robotics-lab.org"], "forward_host": "192.168.0.15",
          "forward_port": 9302, "forward_scheme": "http"},
         {"id": 3, "domain_names": ["prometheus.robotics-lab.org"], "forward_host": "192.168.0.15",
          "forward_port": 9302, "forward_scheme": "http"},
@@ -251,13 +258,12 @@ async def test_sso_status_all_ok(backend):
 async def test_sso_status_flags_bad_signing_key_and_raw_port(backend):
     _sso_backend(
         backend,
-        provider_props={"signing_key": ""},
         external_host="https://portainer.robotics-lab.org/",
-        service_connection=None,
+        outpost_set=[],
         npm_hosts=[
             {"id": 1, "domain_names": ["portainer.robotics-lab.org"], "forward_host": "192.168.0.15",
              "forward_port": 9443, "forward_scheme": "https"},
-            {"id": 2, "domain_names": ["docker.robotics-lab.org"], "forward_host": "192.168.0.15",
+            {"id": 2, "domain_names": ["dockge.robotics-lab.org"], "forward_host": "192.168.0.15",
              "forward_port": 9302, "forward_scheme": "http"},
             {"id": 3, "domain_names": ["prometheus.robotics-lab.org"], "forward_host": "192.168.0.15",
              "forward_port": 9302, "forward_scheme": "http"},
@@ -268,8 +274,7 @@ async def test_sso_status_flags_bad_signing_key_and_raw_port(backend):
     issues = out["apps"]["portainer"]["issues"]
     # trailing-slash external_host must normalize, not false-fail
     assert not any("external_host" in i for i in issues)
-    assert any("signing_key" in i for i in issues)
-    assert any("service connection" in i for i in issues)
+    assert any("not bound to a proxy outpost" in i for i in issues)
     assert any("reroute pending" in i for i in issues)
 
 
