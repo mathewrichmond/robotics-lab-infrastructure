@@ -1308,13 +1308,13 @@ async def _authentik_apps_path() -> tuple[str, str]:
 # plain-HC apps. Provider external_host is always the NPM domain.
 _SSO_APPS = {
     "portainer": ("portainer.robotics-lab.org", "https://192.168.0.15:9443"),
-    "dockge": ("docker.robotics-lab.org", "http://192.168.0.15:5001"),
+    "dockge": ("dockge.robotics-lab.org", "http://192.168.0.15:5001"),
     "prometheus": ("prometheus.robotics-lab.org", "http://192.168.0.15:9090"),
 }
+# NOTE: docker.robotics-lab.org is a DISTINCT legacy NPM host, not Dockge.
 
-# Every proxy provider must sign with this cert, else token validation fails
-# with a 401/loop after login. Literal name from the authentik UI.
-_SSO_SIGNING_KEY = "authentik Internal JWT Certificate"
+# Wave-1 apps must be served by a LOCAL proxy outpost, never the embedded one.
+_SSO_OUTPOST_NAME = "Admin Plane Outpost"
 
 # After the wave-1 reroute, NPM fronts each app domain with the proxy outpost,
 # so the forward port must be the outpost's published port (9302:9000 in
@@ -1350,6 +1350,15 @@ async def sso_status(app: str = Field(default="", description="Filter by app slu
     if code != 200 or not isinstance(payload, dict):
         raise RuntimeError(err(code, payload))
     providers = [p for p in (payload.get("results") or []) if isinstance(p, dict)]
+    # 2026.x proxy-provider serializers hide application/properties/service_connection;
+    # fetch each provider's detail to see assigned_application_slug and outpost_set.
+    provider_details: dict[int, dict[str, Any]] = {}
+    for p in providers:
+        pk = p.get("pk")
+        if not isinstance(pk, int):
+            continue
+        d_code, d = await request("GET", AUTHENTIK_BASE_URL, f"{slugs}/providers/proxy/{pk}/", headers=headers)
+        provider_details[pk] = d if (d_code == 200 and isinstance(d, dict)) else p
 
     # NPM cross-check needs the operator-tier token; skip gracefully otherwise.
     npm_by_domain: dict[str, dict[str, Any]] = {}
@@ -1374,18 +1383,20 @@ async def sso_status(app: str = Field(default="", description="Filter by app slu
         if a is None:
             issues.append(f"no authentik application with slug '{slug}'")
         else:
-            prov = next((p for p in providers if a.get("pk") in [str(x) for x in (p.get("application") if isinstance(p.get("application"), list) else [p.get("application")])]), None)
+            # 2026.x application serializer carries the provider pk as `provider`
+            # (the proxy provider table has no reverse `application` field).
+            prov_pk = a.get("provider")
+            prov = provider_details.get(prov_pk) if isinstance(prov_pk, int) else None
             if prov is None:
-                issues.append("application has no proxy provider")
+                issues.append(f"application has no proxy provider (provider={prov_pk!r})")
             else:
                 if (prov.get("external_host") or "").rstrip("/") != f"https://{domain}":
                     issues.append(f"provider external_host is '{prov.get('external_host')}', expected https://{domain}")
-                props = prov.get("properties") or {}
-                if props.get("signing_key") != _SSO_SIGNING_KEY:
-                    issues.append(f"provider signing_key is '{props.get('signing_key')}', expected '{_SSO_SIGNING_KEY}'")
-                svc = prov.get("service_connection")
-                if not svc:
-                    issues.append("provider is not bound to a service connection (proxy outpost)")
+                outposts = prov.get("outpost_set") or []
+                if not outposts:
+                    issues.append("provider is not bound to a proxy outpost")
+                elif _SSO_OUTPOST_NAME not in outposts:
+                    issues.append(f"provider is served by outposts {outposts}, expected '{_SSO_OUTPOST_NAME}'")
         h = npm_by_domain.get(domain)
         if h is None:
             if not npm_note:
