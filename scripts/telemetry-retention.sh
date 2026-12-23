@@ -145,8 +145,10 @@ check() {
 
 install_cron() {
   # ADM (fermi) has no host bash: run the script inside the postgres image
-  # (bash + psql included) with the host rootfs bind-mounted.
-  local line="7 * * * * $SUDO_BIN docker run --rm --network host -v /:/host -e TELEMETRY_RETENTION_ROOT=/host $PSQL_IMAGE bash /host$SBIN --run >> $LOG 2>&1"
+  # (bash + psql included). The ADM rootfs re-exposes /volume1 at /hostdata
+  # too — without that second mount, /usr/local (a symlink into
+  # /volume1/.@plugins) resolves to the container's own empty dir.
+  local line="7 * * * * $SUDO_BIN docker run --rm --network host -v /:/host -v /volume1:/host/volume1 -e TELEMETRY_RETENTION_ROOT=/host $PSQL_IMAGE bash /host$SBIN --run >> $LOG 2>&1"
   ( crontab -l 2>/dev/null | grep -v telemetry-retention.sh; echo "$line" ) | crontab -
   echo "installed: hourly cron -> docker $PSQL_IMAGE bash $SBIN --run (log: $LOG)"
 }
