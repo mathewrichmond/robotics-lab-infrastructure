@@ -111,7 +111,7 @@ ensure_partitions() {
   tomorrow=$(day_plus1 "$today")
   for day in "$today" "$tomorrow"; do
     next=$(day_plus1 "$day")
-    psql_q "CREATE TABLE IF NOT EXISTS inference_telemetry_p_${day} PARTITION OF inference_telemetry FOR VALUES FROM ('${day}') TO ('${next}')" >/dev/null
+    psql_q "CREATE TABLE IF NOT EXISTS \"inference_telemetry_p_${day}\" PARTITION OF inference_telemetry FOR VALUES FROM ('${day}') TO ('${next}')" >/dev/null
   done
 }
 
@@ -120,17 +120,17 @@ enforce() {
   local cutoff expired
   cutoff=$(date_days_ago "$MAX_AGE_DAYS")
   local parts dropped=0
-  parts=$(psql_q "SELECT tablename FROM pg_tables WHERE tablename LIKE 'inference_telemetry_p_%' ORDER BY tablename")
+  parts=$(psql_q "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind='r' AND n.nspname='public' AND c.relname LIKE 'inference_telemetry_p_%' ORDER BY 1")
   local p from to
   for p in $parts; do
-    [[ "$p" == "inference_telemetry_p_default" ]] && continue
+    [[ "$p" == \"inference_telemetry_p_default\" ]] && continue
     # partition child holds rows whose ts falls in its range; compare range start
     from=$(psql_q "SELECT pg_get_expr(c.relpartbound, c.oid) FROM pg_class c JOIN pg_inherits i ON i.inhrelid=c.oid JOIN pg_class t ON t.oid=i.inhparent WHERE t.relname='inference_telemetry' AND c.relname='$p'")
     # relpartbound text looks like: FOR VALUES FROM ('2026-12-20') TO ('2026-12-21')
     to=$(echo "$from" | sed -n "s/.*TO ('\([^']*\)').*/\1/p")
     if [[ -n "$to" && "$to" < "$cutoff" ]]; then
-      psql_q "ALTER TABLE inference_telemetry DETACH PARTITION $p" >/dev/null
-      psql_q "DROP TABLE $p" >/dev/null
+      psql_q "ALTER TABLE inference_telemetry DETACH PARTITION \"$p\"" >/dev/null
+      psql_q "DROP TABLE \"$p\"" >/dev/null
       dropped=$((dropped+1))
     fi
   done
