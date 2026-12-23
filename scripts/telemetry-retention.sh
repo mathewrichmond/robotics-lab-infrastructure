@@ -70,20 +70,47 @@ psql_q() { # psql_q <sql> [db] — run with trust-free password from env file
       -v ON_ERROR_STOP=1 -tA -c "$1"
 }
 
+date_to_epoch() { # date_to_epoch <ISO-date> — portable across GNU date, busybox
+                 # date (both support `date -u -d @E`), and BSD date (fallback)
+  local y m d yy era yoe doy doe
+  IFS=- read -r y m d <<< "$1"
+  # days since epoch via Howard Hinnant's civil algorithm — no date binary needed
+  yy=$y
+  if (( m <= 2 )); then yy=$((yy - 1)); fi
+  era=$(( yy / 400 ))
+  yoe=$(( yy - era * 400 ))
+  doy=$(( (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1 ))
+  doe=$(( yoe * 365 + yoe / 4 - yoe / 100 ))
+  echo $(( (era * 146097 + doe - 719468 + doy) * 86400 ))
+}
+
+epoch_to_date() { # epoch_to_date <epoch> — render epoch as ISO date with
+                  # whichever date dialect is present (GNU busybox/GNU/BSD)
+  local e=$1
+  if date -u -d "@$e" +%F >/dev/null 2>&1; then
+    date -u -d "@$e" +%F
+  else
+    date -u -r "$e" +%F 2>/dev/null \
+      || date -u -j -f "%s" "$e" +%F \
+      || { echo "cannot render epoch $e" >&2; return 1; }
+  fi
+}
+
+day_plus1() { # day_plus1 <ISO-date> → next ISO date, pure bash (no python3;
+              # neither the ADM host nor the alpine postgres image has one)
+  epoch_to_date $(( $(date_to_epoch "$1") + 86400 ))
+}
+
+date_days_ago() { # date_days_ago <N> — N days before today (UTC), pure bash
+  epoch_to_date $(( $(date_to_epoch "$(date -u +%F)") - $1 * 86400 ))
+}
+
 ensure_partitions() {
   local today next tomorrow
   today=$(date -u +%F)
-  tomorrow=$(python3 - "$today" <<'EOF'
-import datetime,sys
-print((datetime.date.fromisoformat(sys.argv[1])+datetime.timedelta(days=1)).isoformat())
-EOF
-)
+  tomorrow=$(day_plus1 "$today")
   for day in "$today" "$tomorrow"; do
-    next=$(python3 - "$day" <<'EOF'
-import datetime,sys
-print((datetime.date.fromisoformat(sys.argv[1])+datetime.timedelta(days=1)).isoformat())
-EOF
-)
+    next=$(day_plus1 "$day")
     psql_q "CREATE TABLE IF NOT EXISTS inference_telemetry_p_${day} PARTITION OF inference_telemetry FOR VALUES FROM ('${day}') TO ('${next}')" >/dev/null
   done
 }
@@ -91,11 +118,7 @@ EOF
 enforce() {
   # 1) expire by age --------------------------------------------------------
   local cutoff expired
-  cutoff=$(python3 - "$MAX_AGE_DAYS" <<'EOF'
-import datetime,sys
-print((datetime.date.today()-datetime.timedelta(days=int(sys.argv[1]))).isoformat())
-EOF
-)
+  cutoff=$(date_days_ago "$MAX_AGE_DAYS")
   local parts dropped=0
   parts=$(psql_q "SELECT tablename FROM pg_tables WHERE tablename LIKE 'inference_telemetry_p_%' ORDER BY tablename")
   local p from to
