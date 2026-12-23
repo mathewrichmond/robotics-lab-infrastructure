@@ -238,9 +238,11 @@ NPM UI edits, not the API).
 ## Admin-plane SSO — wave 1 (cutover runbook, pending operator)
 
 **Goal:** authentik proxy SSO in front of Portainer, Dockge, and Prometheus
-(`portainer.robotics-lab.org`, `docker.robotics-lab.org`,
+(`portainer.robotics-lab.org`, `dockge.robotics-lab.org`,
 `prometheus.robotics-lab.org`), gated to the `lab-admins` group via a binding
-policy. Repo side is done (`sso_outpost` service in
+policy. **Note:** Dockge lives at `dockge.robotics-lab.org` (matching its
+authentik app slug and launch URL), NOT `docker.robotics-lab.org` — the
+latter is a distinct legacy NPM host that must be left alone. Repo side is done (`sso_outpost` service in
 `hosts/shannon/docker-compose.yml` — published port **9302**; the `sso_status`
 MCP tool; CI probes). Everything below is operator-only (agents must not run
 these steps). Design rationale: [security-auth.md](security-auth.md) §SSO
@@ -250,10 +252,15 @@ the LAN throughout — never firewall them as part of this work.
 1. **Create the outpost instance + service connection + token** (authentik UI
    or API as akadmin):
    - Outposts → Instances → Create: name `Admin Plane Outpost`, type
-     **Proxy** (embedded). Note the instance UUID.
-   - Applications → Service connections → Create: link the instance; provider
-     type Proxy.
-   - On the instance's service account: Tokens → Create (`AK_OUTPOST_TOKEN`).
+     **Proxy** — create a **standalone** (local) instance, NOT embedded.
+     A standalone instance runs its own `sso_outpost` container (which is
+     what `hosts/shannon/docker-compose.yml` starts on port 9302); an
+     embedded instance shares the authentik core process and would never
+     bind 9302. Note the instance UUID (`f1176d1f-…` on this lab).
+   - The standalone instance's service account is created automatically
+     (`ak-outpost-<uuid>`); mint its token under Users → that account →
+     Tokens → Create (`AK_OUTPOST_TOKEN`). This is the value seeded in
+     step 2.
 2. **Seed the env file on shannon — ONE copy on the Mac host** (shannon is the
    exception to the D3 dual-copy rule): the canonical `/var/lab/gitops/` path
    does NOT exist on the macOS host — it only exists INSIDE the portainer
@@ -279,9 +286,15 @@ the LAN throughout — never firewall them as part of this work.
    trap from 2026-12-17, same fix as the OpenHands outpost):
    `PATCH /api/v3/outposts/instances/<uuid>/ {"config":{"authentik_host":"https://authentik.robotics-lab.org/"}}`
 4. **Promote shannon** — merge to `main`, then the Promote workflow (or
-   `scripts/ci-promote.sh shannon <sha>`). Verify from shannon:
-   `curl -D - http://localhost:9302/ | grep -i location` → 302 (any HTTP
-   reply = outpost proxy live; refused connection = container didn't start).
+   `scripts/ci-promote.sh shannon <sha>`). Verify from shannon against the
+   outpost's Host-agnostic health path, NOT `GET /` (the multi-tenant proxy
+   routes by virtual hostname; `GET /` with no Host matches no app and
+   returns 400 — that is correct, not a failure):
+   `curl -s -o /dev/null -w '%{http_code}\n' http://localhost:9302/outpost.goauthentik.io/ping`
+   → 204 (any HTTP reply = outpost proxy live; refused connection =
+   container didn't start). To confirm per-app routing, send a Host header:
+   `curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: portainer.robotics-lab.org' http://localhost:9302/`
+   → 302 to `/outpost.goauthentik.io/start`.
 5. **Create the three applications + proxy providers in authentik** (UI is
    fine): for each of portainer / dockge / prometheus — application with the
    exact slug `portainer` / `dockge` / `prometheus` (the `sso_status` tool
