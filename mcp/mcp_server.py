@@ -1314,7 +1314,7 @@ _SSO_APPS = {
 # NOTE: docker.robotics-lab.org is a DISTINCT legacy NPM host, not Dockge.
 
 # Wave-1 apps must be served by a LOCAL proxy outpost, never the embedded one.
-_SSO_OUTPOST_NAME = "Admin Plane Outpost"
+_SSO_OUTPOST_NAME = "Outpost Admin Plane Outpost"
 
 # After the wave-1 reroute, NPM fronts each app domain with the proxy outpost,
 # so the forward port must be the outpost's published port (9302:9000 in
