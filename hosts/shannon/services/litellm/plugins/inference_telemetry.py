@@ -15,7 +15,7 @@ Design rules (from the telemetry design review):
   * BOUNDED MEMORY — queue is capped (default 5000 rows ≈ <10 MB); when full,
     the OLDEST pending rows are dropped (LRU in-memory, mirroring the on-disk
     retention policy that rolls off old day-partitions at the 50 GiB budget).
-  * NO EXTRA DEPS — uses psycopg2, which the litellm image already ships (it
+  * NO EXTRA DEPS — uses psycopg (v3), which the litellm image already ships (it
     is a Prisma dependency); stdlib threading only, no asyncio DB drivers.
 
 Wiring: mounted read-only at /app/config/inference_telemetry.py (individual
@@ -46,13 +46,33 @@ import time
 
 from litellm.integrations.custom_logger import CustomLogger
 
+# litellm 1.114.0 ships psycopg (v3), NOT psycopg2 — import whichever is
+# present; v3 supports %s placeholders and executemany natively.
+_PG = None  # the imported driver module (psycopg or psycopg2)
 try:
-    import psycopg2  # shipped in the litellm image (Prisma dependency)
-    import psycopg2.extras  # noqa: F401  (explicit: we rely on it being there)
+    import psycopg as _PG  # psycopg 3 (litellm image's Prisma dependency)
+except Exception:
+    try:
+        import psycopg2 as _PG  # fallback for older images
+    except Exception:  # pragma: no cover - image without any driver
+        _PG = None
+_PSycopg_OK = _PG is not None
 
-    _PSYCOPG2_OK = True
-except Exception:  # pragma: no cover - image without psycopg2
-    _PSYCOPG2_OK = False
+
+def _sanitize_db_url(url):
+    """Strip libpq-unsupported query params that litellm/prisma append
+    (e.g. ?connection_limit=1) — psycopg rejects them at connect time."""
+    if "?" not in url:
+        return url
+    base, _, query = url.partition("?")
+    keep = [
+        part
+        for part in query.split("&")
+        if part.split("=", 1)[0]
+        in {"sslmode", "connect_timeout", "application_name", "options"}
+    ]
+    return base + (("?" + "&".join(keep)) if keep else "")
+
 
 _QUEUE_MAX = int(os.environ.get("TELEMETRY_QUEUE_MAX", "5000"))
 _FLUSH_BATCH = int(os.environ.get("TELEMETRY_FLUSH_BATCH", "20"))
@@ -70,7 +90,7 @@ _INSERT_SQL = (
     "VALUES (" + ", ".join(["%s"] * 18) + ")"
 )
 _PARTITION_SQL = (
-    "CREATE TABLE IF NOT EXISTS inference_telemetry_p_{day} "
+    'CREATE TABLE IF NOT EXISTS "inference_telemetry_p_{day}" '
     "PARTITION OF inference_telemetry "
     "FOR VALUES FROM ('{day}') TO ('{next_day}')"
 )
@@ -88,6 +108,31 @@ def _first(mapping, *keys):
     return None
 
 
+def _metadata_candidates(kwargs):
+    """Client `metadata` can arrive at the top level, under litellm_metadata,
+    or (the proxy path — where the proxy is the litellm client) nested inside
+    kwargs['litellm_params'] or kwargs['kwargs']."""
+    for key in ("metadata", "litellm_metadata"):
+        holder = kwargs.get(key)
+        if isinstance(holder, dict):
+            yield holder
+    for outer_key in ("litellm_params", "kwargs"):
+        outer = kwargs.get(outer_key)
+        if isinstance(outer, dict):
+            for key in ("metadata", "litellm_metadata"):
+                holder = outer.get(key)
+                if isinstance(holder, dict):
+                    yield holder
+
+
+def _meta_first(kwargs, *keys):
+    for meta in _metadata_candidates(kwargs):
+        val = _first(meta, *keys)
+        if val is not None:
+            return val
+    return None
+
+
 def _ms_between(start, end):
     try:
         return int((end - start).total_seconds() * 1000)
@@ -100,7 +145,7 @@ class InferenceTelemetryLogger(CustomLogger):
 
     def __init__(self):
         super().__init__()
-        self._db_url = os.environ.get("DATABASE_URL") or ""
+        self._db_url = _sanitize_db_url(os.environ.get("DATABASE_URL") or "")
         self._queue = None  # created lazily so import never blocks
         self._thread = None
         self._lock = threading.Lock()
@@ -120,7 +165,7 @@ class InferenceTelemetryLogger(CustomLogger):
         try:
             if not self._db_url:
                 return
-            if not _PSYCOPG2_OK:
+            if not _PSycopg_OK:
                 return
             with self._lock:
                 if self._thread is None or not self._thread.is_alive():
@@ -149,7 +194,9 @@ class InferenceTelemetryLogger(CustomLogger):
 
     def _extract(self, kwargs, response_obj, start_time, end_time, success):
         kwargs = kwargs if isinstance(kwargs, dict) else {}
-        meta = kwargs.get("litellm_metadata") or kwargs.get("metadata") or {}
+        meta = kwargs.get("metadata") or kwargs.get("litellm_metadata") or {}
+        if not isinstance(meta, dict):
+            meta = {}
         usage = getattr(response_obj, "usage", None)
         resp_model = getattr(response_obj, "model", None)
         model_info = kwargs.get("model_info") or {}
@@ -181,26 +228,34 @@ class InferenceTelemetryLogger(CustomLogger):
 
         call_id = kwargs.get("litellm_call_id") or kwargs.get("call_id")
         request_id = kwargs.get("litellm_trace_id") or call_id
+        # model_info lives under litellm_params on the proxy path.
+        if not isinstance(model_info, dict) or not model_info:
+            lp = kwargs.get("litellm_params")
+            if isinstance(lp, dict) and isinstance(lp.get("model_info"), dict):
+                model_info = lp["model_info"]
         upstream_node = _first(
-            model_info if isinstance(model_info, dict) else {}, "node", "upstream_node"
+            model_info, "node", "upstream_node", "model_group", "id"
         )
-        deployment_id = kwargs.get("litellm_deployment_id") or kwargs.get(
-            "deployment"
-        ) or _first(meta, "deployment_id", "deployment")
+        deployment_id = (
+            kwargs.get("litellm_deployment_id")
+            or _meta_first(kwargs, "deployment_id", "deployment")
+            or _first(kwargs.get("model_info") if isinstance(kwargs.get("model_info"), dict) else {}, "id")
+        )
 
-        api_key_alias = None
-        user_key = kwargs.get("user_api_key") or kwargs.get("user_api_key_dict")
-        if user_key is not None:
-            api_key_alias = getattr(user_key, "user_alias", None) or getattr(
-                user_key, "key_alias", None
-            )
+        api_key_alias = _meta_first(kwargs, "user_api_key_alias")
+        if api_key_alias is None:
+            user_key = kwargs.get("user_api_key") or kwargs.get("user_api_key_dict")
+            if user_key is not None:
+                api_key_alias = getattr(user_key, "user_alias", None) or getattr(
+                    user_key, "key_alias", None
+                )
 
         return (
             datetime.datetime.now(datetime.timezone.utc),
             request_id,
             call_id,
-            _first(meta, "session_id", "session"),
-            kwargs.get("model") or _first(meta, "model"),
+            _meta_first(kwargs, "session_id", "session"),
+            kwargs.get("model") or _meta_first(kwargs, "model"),
             deployment_id,
             resp_model,
             upstream_node,
@@ -259,13 +314,13 @@ class InferenceTelemetryLogger(CustomLogger):
 
             try:
                 if conn is None or conn.closed:
-                    conn = psycopg2.connect(self._db_url, connect_timeout=5)
+                    conn = _PG.connect(self._db_url, connect_timeout=5)
                     conn.autocommit = False
                 cur = conn.cursor()
                 days = {r[0].date() for r in rows}
                 for d in sorted(days):
                     self._ensure_partition(cur, d)
-                psycopg2.extras.execute_batch(cur, _INSERT_SQL, rows, page_size=_FLUSH_BATCH)
+                cur.executemany(_INSERT_SQL, rows)
                 conn.commit()
                 self.inserted += len(rows)
                 self._consecutive_failures = 0
