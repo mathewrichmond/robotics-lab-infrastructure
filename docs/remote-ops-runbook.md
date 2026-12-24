@@ -327,6 +327,49 @@ the LAN throughout — never firewall them as part of this work.
    `sso_outpost` container can stay up harmlessly; delete it only with
    `docker compose` semantics (a promote), never an ad-hoc `docker rm`.
 
+## Admin-plane SSO — wave 2 (Vault UI + NPM UI, landed 2026-12-23)
+
+**Goal:** the same authentik proxy pattern in front of the Vault UI
+(`https://vault.robotics-lab.org/ui/`) and the Nginx Proxy Manager UI
+(`https://proxy.robotics-lab.org/`), both gated to `lab-admins` — and the
+**only way code/config reaches these hosts is the outpost path**, so getting
+the binding right matters more than usual.
+
+**Live state:** apps `vault-ui` / `npm-ui` (group `lab-admins`), proxy
+providers **52** (`Vault UI Proxy v2`, client_id `iCwKG0ZM…`) and **49**
+(`NPM UI Proxy`, client_id `GpYPAGkp…`), internal hosts `http://192.168.0.15:8200`
+and `http://192.168.0.15:81`; NPM hosts 1 + 6 forward to `192.168.0.15:9302`.
+All five providers (45/46/47/49/52) are bound to the `Admin Plane Outpost`
+(`f1176d1f-…`). Verify with `sso_status` + the curl checks in wave-1 step 4.
+
+### The binding API model (authentik 2026.x — burned hours here, 2026-12-23)
+
+The provider serializer's `outpost_set` and `assigned_application_slug`
+fields are **read-only** (`read_only=True` in the DRF serializer — confirmed
+in `/authentik/providers/proxy/api.py` inside the container). POST/PATCH on
+`/api/v3/providers/proxy/<pk>/` with those fields returns **200 and silently
+persists nothing** — this is why wave-2 providers came up `outpost_set: []`
+with no app linkage and the outpost returned `400 no app for hostname`.
+The writable paths are:
+
+1. **App ↔ provider linkage** — from the APPLICATION side, by **slug**
+   (the detail endpoint 404s on UUID even though the list returns UUIDs):
+   `PUT /api/v3/core/applications/<slug>/` with the full app object plus
+   `"provider": <provider_pk>`.
+2. **Provider ↔ outpost binding** — from the OUTPOST side, full list
+   (replaces the m2m):
+   `PATCH /api/v3/outposts/instances/<uuid>/` with `{"providers":[45,46,47,49,52]}`.
+   Propagation to the running outpost took <60 s in practice.
+
+To debug a "no app for hostname" 400: check the m2m table directly —
+`docker exec authentik_postgres psql -U authentik -d authentik -c "SELECT * FROM authentik_outposts_outpost_providers"`
+(docker on shannon: `ssh shannon-labadmin 'PATH=$PATH:/opt/homebrew/bin:/usr/local/bin colima ssh -- docker …'` — the PATH prefix is required).
+
+**Rollback:** same as wave-1 — revert the two NPM PUTs to the raw targets
+(8200 / 81). If a provider must be recreated, remember provider names are
+unique, and re-do BOTH writable links above (the DELETE takes the old
+bindings with it).
+
 ## OpenHands SSO gate (auth, 2026-12-17)
 
 `https://openhands.robotics-lab.org` is fronted by an authentik OIDC proxy outpost (`core_openhands_outpost`, `:9301`, image `ghcr.io/goauthentik/proxy:2026.8.2`). Login: browser → 302 to `http://192.168.0.15:9002/application/o/authorize/` → authentik session → callback → outpost session cookie. Full auth-object details (provider pk 7, `issuer_mode: global`, instance UUID, tokens) are in [mcp-auth-model.md](mcp-auth-model.md#2026-12-17-p02--openhands-sso-gate-authentik-oidc-outpost).
