@@ -90,8 +90,9 @@ if [[ -f "$MARKER" ]]; then
     # Control plane (Portainer CE, project shannon-controller — deliberately
     # outside GitOps since 2026-12-17; see controller-compose.yml header).
     # Containers carry restart: always so the daemon normally brings them back
-    # by itself; this only matters after VM/container loss. Needs the stack's
-    # network (external: shannon-stack_lab_network) to exist.
+    # by itself; this only matters after VM/container loss. Portainer runs on
+    # its OWN dedicated network (controller_net) so a shannon-stack redeploy can
+    # tear down the stack network without portainer blocking it (2026-12-24 fix).
     # The gateway's edge agent was RETIRED 2026-12-21 (Portainer data-wipe
     # recovery: spark/fermi/oppy are node agents; a gateway agent re-registered
     # over oppy's env-id and broke its registration). Endpoint ids are NOT
@@ -102,7 +103,7 @@ if [[ -f "$MARKER" ]]; then
     if [[ -f "$REPO_DIR/hosts/shannon/controller-compose.yml" ]]; then
         $COMPOSE_CMD -f "$REPO_DIR/hosts/shannon/controller-compose.yml" -p shannon-controller up -d --no-deps portainer >>"$LOG_FILE" 2>&1 \
             && log "shannon-controller (portainer) is up." \
-            || log "WARN: shannon-controller bring-up failed — see $LOG_FILE. Is shannon-stack_lab_network present? (Portainer UI/API at :9000 will be down until fixed.)"
+            || log "WARN: shannon-controller bring-up failed — see $LOG_FILE. (Portainer UI/API at :9000 will be down until fixed.)"
     else
         log "WARN: controller-compose.yml missing from clone — cannot start portainer/edge agent at boot."
     fi
