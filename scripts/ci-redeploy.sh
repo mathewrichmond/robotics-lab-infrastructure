@@ -475,9 +475,42 @@ print("%d running" % len(data))
 }
 
 # --- shannon: vault unseal ----------------------------------------------------
+# A forced redeploy can leave core_vault in state=created (never started):
+# Portainer recreates containers sequentially and the vault container ended up
+# created-but-stopped during the 2026-12-23 promote (run 51469443482), so
+# auto_unseal.py polled :8200 against a dead port for the whole 600s budget.
+# Ensure the container is RUNNING before unsealing — `docker start` is a no-op
+# when it is already up.
+ensure_vault_running() {
+    local status
+    status="$(docker inspect -f '{{.State.Status}}' core_vault 2>/dev/null)" || status="missing"
+    case "$status" in
+        running) return 0 ;;
+        created|exited|restarting)
+            log "shannon: core_vault is '$status' — starting it before unseal"
+            docker start core_vault || true
+            ;;
+        *)
+            log "WARN: shannon: core_vault status '$status' — cannot start; unseal will retry"
+            ;;
+    esac
+}
+
 unseal_vault() {
     local waited=0 state
     if [[ -x /usr/bin/python3 || -x "$(command -v python3)" ]] && [[ -f "$HOME/gateway-stack/auto_unseal.py" ]]; then
+        # Give Portainer's async recreation a moment, then make sure the
+        # container exists and is running before the unseal poll starts. The
+        # wait below has its own budget — keep this one short (60s max) so a
+        # slow-starting vault cannot eat the unseal window.
+        local attempt=0
+        while (( attempt < 6 )); do
+            ensure_vault_running
+            # If the health endpoint answers (sealed OR unsealed both count as
+            # reachable), stop poking the container and let auto_unseal work.
+            curl -s -m 3 http://localhost:8200/v1/sys/health >/dev/null 2>&1 && break
+            sleep 5; attempt=$((attempt + 1))
+        done
         log "shannon: running auto_unseal.py"
         python3 "$HOME/gateway-stack/auto_unseal.py" >>"$HOME/gateway-stack/auto_unseal.log" 2>&1 || true
     else
@@ -485,6 +518,10 @@ unseal_vault() {
         return 0
     fi
     while (( waited < UNSEAL_TIMEOUT )); do
+        # Keep re-ensuring the container is running: if the stack recreates it
+        # mid-wait it can flip back to created/stopped (the same failure mode
+        # that burned run 51469443482).
+        ensure_vault_running
         # Poll /v1/sys/health (the public endpoint), NOT /v1/seal-status: on
         # Vault 2.x an unauthenticated seal-status answers 403 "permission
         # denied" with NO "sealed" key, which made this wait time out against
