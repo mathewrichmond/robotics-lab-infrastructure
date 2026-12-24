@@ -27,6 +27,10 @@
 #     (/var/lab/gitops/<host>.env) must resolve HERE (D3).
 #   - GitOps still owns everything in docker-compose.yml (16 services); a
 #     shannon-stack redeploy can no longer touch these two containers.
+#   - Portainer runs on its OWN network (controller_net), NOT the stack's
+#     shannon-stack_lab_network (2026-12-24 fix): sharing that network made a
+#     forced redeploy unable to tear the stack network down (portainer held it),
+#     wedging the whole gateway. See the networks: block below.
 # =============================================================================
 name: shannon-controller
 
@@ -71,7 +75,7 @@ services:
       # writes env files.
       - /Users/labadmin/gateway-stack/gitops:/var/lab/gitops:ro
     networks:
-      - lab_network
+      - controller_net
 
   # portainer_edge_agent — RETIRED 2026-12-21 (Portainer data-wipe recovery).
   # All three edge endpoints are node agents now (spark=1, fermi=2, oppy=3);
@@ -84,11 +88,23 @@ services:
   # (Original service definition: see commit before this one.)
 
 networks:
-  lab_network:
-    # Join the GitOps stack's network so controller <-> service containers can
-    # resolve each other by name exactly as before the split.
-    external: true
-    name: shannon-stack_lab_network
+  controller_net:
+    # DEDICATED controller network (2026-12-24 fix). Previously portainer joined
+    # the GitOps stack's network (shannon-stack_lab_network, external: true) so
+    # "controller <-> service containers can resolve each other by name" — but
+    # NO shannon-stack service references portainer by container name (they reach
+    # it via the published :9000/:9443 ports on localhost, and Portainer drives
+    # deploys in-process over the docker socket). The join was therefore purely a
+    # liability: on a forced GitOps redeploy, Portainer's compose-down removes the
+    # stack containers but CANNOT remove shannon-stack_lab_network while portainer
+    # is still attached ("Network ... Resource is still in use"), the teardown
+    # aborts, and compose-up then fails on a stale-container name conflict
+    # ("/core_litellm is already in use"), wedging the whole gateway (every stack
+    # container stuck in `created`). Giving portainer its own bridge network
+    # decouples the two projects: a stack redeploy can now tear down its network
+    # cleanly while portainer stays up. This is the same D4/D-split principle —
+    # the deploy vehicle must not share a resource with the stack it deploys.
+    driver: bridge
 
 volumes: {}
   # (2026-12-21 re-architecture) portainer_data migrated to the durable host
