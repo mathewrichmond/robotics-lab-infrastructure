@@ -36,21 +36,30 @@ REDEPLOY_TIMEOUT="${REDEPLOY_TIMEOUT:-300}"   # seconds to wait for a stack to f
 REDEPLOY_TIMEOUT_OPPY="${REDEPLOY_TIMEOUT_OPPY:-900}"
 REDEPLOY_TIMEOUT_SPARK="${REDEPLOY_TIMEOUT_SPARK:-600}"
 REDEPLOY_TIMEOUT_SHANNON="${REDEPLOY_TIMEOUT_SHANNON:-900}"
-# (600s: on shannon the gateway bounce + Vault re-seal/unseal sequence runs
-# BEFORE the settle loop and can burn 300s+ of budget — run 50734494551 timed
-# out at 300s with Vault still sealed, then an identical rerun minutes later
-# passed instantly once Vault came up)
+# Shannon total deploy-leg budget (unseal AND container settle share it; see
+# redeploy_node). History: 600s timed out with Vault still sealed (run
+# 50734494551); the gateway bounce leaves Vault unreachable ~60-90s before
+# auto_unseal.py can post shares, and run 51474139197 spent 3+ min before the
+# vault container even reappeared (Portainer recreates a ~16-container stack
+# sequentially). The unseal is fail-loud: a still-sealed Vault fails the
+# redeploy leg here rather than being waved through.
 UNSEAL_TIMEOUT="${UNSEAL_TIMEOUT:-900}"       # seconds to wait for Vault unsealed on shannon
-# (600s: the gateway bounce leaves Vault unreachable for ~60-90s before
-# auto_unseal.py can post shares — 180s timed out mid-unseal on 2026-12-18, and
-# run 50740024058 exhausted 300s and gave up with Vault STILL SEALED, which the
-# probe suite then false-failed on lab_mcp's cold-start window. The unseal is
-# now also fail-loud: a still-sealed Vault fails the redeploy leg here rather
-# than being waved through.
-# 900s: run 51474139197 spent 3+ min of the budget before the vault container
-# even reappeared (Portainer recreated a ~16-container stack sequentially),
-# leaving too little window for the actual unseal once it came up.)
+# Wedge preflight: while the vault container is still MISSING from the host,
+# give the sequential stack recreation this long to (re)create it before
+# declaring the redeploy sick. Separate from UNSEAL_TIMEOUT because the two
+# phases used to burn serially (16-container recreate, THEN the full unseal
+# budget) — runs 51469443482 / 51474139197 spent ~11 min EACH on two dead-wait
+# legs (promote + revert) against a wedged stack.
 VAULT_CONTAINER_TIMEOUT="${VAULT_CONTAINER_TIMEOUT:-360}"  # seconds to wait for the core_vault container to be (re)created by Portainer
+# Early-abort window: once the vault container exists, a container that is
+# still missing or non-running (running/created/exited-without-healthcheck/
+# restarting) this long AFTER the redeploy trigger is a wedged Portainer
+# recreate, not a slow starter — every healthy container comes up within ~60-90s
+# (only healthchecks like vLLM engine load take minutes, and those are covered
+# by the settle gate's health check, not this state check). Abort there instead
+# of burning the remaining unseal/settle budgets (2026-12-25 hardening: the
+# 20+ min failed promotes were 2 x ~11 min dead waits against a wedged stack).
+WEDGE_ABORT_SECONDS="${WEDGE_ABORT_SECONDS:-180}"
 
 log() { echo "[ci-redeploy] $*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
@@ -518,22 +527,80 @@ ensure_vault_running() {
     return 1
 }
 
-# Wait until the core_vault container exists (any state, incl. missing→created)
-# so Portainer's sequential stack recreation has finished with it. Budget is
-# separate from the unseal window: a vault container that has not reappeared
-# 6 min into a redeploy means the redeploy itself is sick, and failing here
-# fails the promote with the right diagnosis.
-wait_for_vault_container() {
-    local waited=0
-    while (( waited < VAULT_CONTAINER_TIMEOUT )); do
-        [[ -z "$(docker inspect -f '{{.Id}}' core_vault 2>/dev/null || true)" ]] || return 0
-        sleep 10; waited=$((waited + 10))
-    done
-    return 1
+# Deploy-leg reference epoch: the wall clock captured right BEFORE the redeploy
+# trigger (redeploy_node sets it). Container states are compared against it for
+# the wedge early-abort (see vault_unseal_phase).
+DEPLOY_TRIGGER_EPOCH=""
+
+# One-line health of the expected containers vs the deploy trigger, for the
+# wedge early-abort. Echoes a detail string and returns 1 when the stack is
+# provably wedged: any expected container (one-shots excluded — they exit by
+# design) that, more than WEDGE_ABORT_SECONDS after the trigger, is still
+# MISSING, non-running, or restarting. "created" counts as non-running: it is
+# the pre-start state that wedged run 51469443482. A healthy-but-slow starter
+# (running + healthcheck pending, e.g. vLLM) is NOT wedged — the settle gate
+# owns that window; here we only look at container STATE, and only past the
+# generous WEDGE_ABORT_SECONDS grace.
+stack_wedge_detail() { # <node> -> "" when healthy/unknown, else the problem list
+    local node="$1" ep listing long names
+    ep=$(node_endpoint_id "$node") || return 0
+    # Degrade to "unknown" (return 0, no detail) whenever the input is not
+    # fully available: no trigger, no deploy-branch compose, or an API blip —
+    # the abort must only fire on a POSITIVE wedge reading.
+    [[ -n "$DEPLOY_TRIGGER_EPOCH" ]] || return 0
+    long=$(expected_containers "$node") || return 0
+    [[ -n "$long" ]] || return 0
+    names=$(printf '%s\n' "$long" | awk -F'\t' '!( $2 == "\"no\"" || $2 == "no" ) { print $1 }')
+    [[ -n "$names" ]] || return 0
+    if ! listing=$(api GET "/api/endpoints/$ep/docker/containers/json?all=1" 2>/dev/null); then
+        return 0   # gateway mid-bounce — keep waiting, not wedged
+    fi
+    printf '%s' "$listing" | TRIGGER="$DEPLOY_TRIGGER_EPOCH" \
+        EXPECTED_NAMES="$names" WEDGE_AFTER="$WEDGE_ABORT_SECONDS" python3 -c '
+import json, os, sys, time
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)   # not-ready response — keep waiting
+if not isinstance(data, list):
+    sys.exit(0)
+trigger = int(os.environ["TRIGGER"])
+after = int(os.environ["WEDGE_AFTER"])
+now = int(time.time())
+if now - trigger < after:
+    sys.exit(0)   # still inside the grace window
+by_name = {}
+for c in data:
+    for nm in c.get("Names") or []:
+        by_name[nm.lstrip("/")] = c
+problems = []
+for n in os.environ.get("EXPECTED_NAMES", "").split():
+    c = by_name.get(n)
+    if c is None:
+        problems.append("%s(missing)" % n)
+        continue
+    st = (c.get("State") or "").lower()
+    if st != "running" or (c.get("Status") or "").lower().startswith("restarting"):
+        problems.append("%s(state=%s)" % (n, st or "?"))
+if problems:
+    print(", ".join(problems))
+'
 }
 
-unseal_vault() {
-    local waited=0 state
+# Vault unseal + wedge early-abort as ONE wait loop (2026-12-25 hardening).
+# The old shape was three sequential dead-waits — vault-container wait, then a
+# single auto_unseal.py call, then a 900s seal poll — and a wedged stack
+# burned every budget in series. This loop interleaves the same guards:
+#   * every tick: re-ensure core_vault is running (run 51469443482's flip-back)
+#     and re-run auto_unseal.py every ~30s (idempotent; exits 0 when already
+#     unsealed — its log shows seconds per run, so the retry cost is noise),
+#   * every tick past the wedge grace: check container states — a provably
+#     wedged recreate aborts in ~WEDGE_ABORT_SECONDS instead of the full
+#     UNSEAL_TIMEOUT,
+#   * unsealed (sealed == False) returns 0; the full budget expiring still
+#     FAILS LOUD (run 50740024058 contract: a sealed Vault must stop the leg).
+vault_unseal_phase() {
+    local node="$1" waited=0 since_unseal=999 state detail
     # Note: unseal needs ONLY the auto_unseal.py script + python3 — the docker
     # CLI is optional (it drives container startup when reachable). The
     # self-hosted CI runner service ships a minimal PATH without
@@ -544,34 +611,45 @@ unseal_vault() {
         log "shannon: auto_unseal.py not found — skipping unseal (operator needed)"
         return 0
     fi
-    if ! command -v docker >/dev/null 2>&1; then
+    local have_docker=0
+    if command -v docker >/dev/null 2>&1; then
+        have_docker=1
+    else
         log "WARN: shannon: docker CLI not on PATH — cannot pre-start core_vault; relying on Portainer to run it"
     fi
-    # Wait for Portainer's sequential recreation to (re)create the vault
-    # container before poking it — the health check below cannot distinguish
-    # "missing" from "sealed" while the container is absent.
-    if command -v docker >/dev/null 2>&1 && ! wait_for_vault_container; then
-        log "ERROR: shannon: core_vault container missing after ${VAULT_CONTAINER_TIMEOUT}s — the redeploy never recreated it; deploy FAILED"
-        return 1
-    fi
-    # Then make sure it exists and is running before the unseal poll starts.
-    ensure_vault_running || true
-    log "shannon: running auto_unseal.py"
-    python3 "$HOME/gateway-stack/auto_unseal.py" >>"$HOME/gateway-stack/auto_unseal.log" 2>&1 || true
+    # Poll /v1/sys/health (the public endpoint), NOT /v1/seal-status: on
+    # Vault 2.x an unauthenticated seal-status answers 403 "permission
+    # denied" with NO "sealed" key, which made this wait time out against
+    # an actually-unsealed Vault (2026-12-21 shannon redeploy — the
+    # unseal had succeeded per auto_unseal.log). While SEALED, health
+    # answers 503 but still carries sealed:true in the body.
     while (( waited < UNSEAL_TIMEOUT )); do
-        # Keep re-ensuring the container is running: if the stack recreates it
-        # mid-wait it can flip back to created/stopped (the same failure mode
-        # that burned run 51469443482).
-        ensure_vault_running || true
-        # Poll /v1/sys/health (the public endpoint), NOT /v1/seal-status: on
-        # Vault 2.x an unauthenticated seal-status answers 403 "permission
-        # denied" with NO "sealed" key, which made this wait time out against
-        # an actually-unsealed Vault (2026-12-21 shannon redeploy — the
-        # unseal had succeeded per auto_unseal.log). While SEALED, health
-        # answers 503 but still carries sealed:true in the body.
+        # Cheap pre-check: already unsealed? (covers the no-reseal case)
         state=$(curl -s -m 5 http://localhost:8200/v1/sys/health 2>/dev/null \
             | python3 -c 'import sys,json;print(json.load(sys.stdin).get("sealed"))' 2>/dev/null || echo "?")
         [[ "$state" == "False" ]] && { log "shannon: vault unsealed"; return 0; }
+
+        # Wedge early-abort: the stack recreation is provably stuck.
+        # (|| true: under set -e a bare assignment from a failing
+        # command-substitution would kill the script before the abort log.)
+        if detail=$(stack_wedge_detail "$node" || true) && [[ -n "$detail" ]]; then
+            log "ERROR: shannon: stack wedged — ${detail} unchanged >$((WEDGE_ABORT_SECONDS))s after the trigger; aborting after ${waited}s (would otherwise burn the full ${UNSEAL_TIMEOUT}s budget); deploy FAILED"
+            return 1
+        fi
+
+        if (( have_docker )); then
+            ensure_vault_running || true
+        fi
+        # Re-run the unseal every ~30s: it posts the Shamir shares when Vault
+        # is up and sealed, no-ops when already unsealed, and exits 2 while
+        # unreachable. One-shot invocation used to strand a late-coming-up
+        # Vault until the poll gave up.
+        if (( since_unseal >= 30 )); then
+            python3 "$HOME/gateway-stack/auto_unseal.py" \
+                >>"$HOME/gateway-stack/auto_unseal.log" 2>&1 || true
+            since_unseal=0
+        fi
+        since_unseal=$((since_unseal + 5))
         sleep 5; waited=$((waited + 5))
     done
     # Fail loud: run 50740024058 gave up at 300s with Vault still sealed and
@@ -588,8 +666,11 @@ redeploy_node() { # <node>
     ep=$(node_endpoint_id "$node") || die "unknown node $node"
     stack=$(node_stack_id "$node") || die "unknown node $node"
     # capture the reference time BEFORE the trigger: every container the new
-    # generation creates will have CreatedAt > trigger (see wait_stack_stable)
+    # generation creates will have CreatedAt > trigger (see wait_stack_stable),
+    # and container STATES older than trigger + WEDGE_ABORT_SECONDS are the
+    # wedge early-abort's signal (see stack_wedge_detail).
     trigger=$(date +%s)
+    DEPLOY_TRIGGER_EPOCH="$trigger"
     log "redeploying $node (stack $stack, endpoint $ep)"
     api PUT "/api/stacks/$stack/git/redeploy?endpointId=$ep" >/dev/null \
         || die "redeploy trigger failed for $node"
@@ -598,7 +679,11 @@ redeploy_node() { # <node>
     sleep 15
     if node_is_local "$node"; then
         sleep 20   # gateway bounces; give portainer's own containers time to cycle
-        unseal_vault || {
+        # Unseal + wedge early-abort in one loop — a wedged recreate aborts in
+        # ~WEDGE_ABORT_SECONDS instead of burning the full settle budget (the
+        # 20+ min failed promotes were promote + revert legs each dead-waiting
+        # against the same wedge).
+        vault_unseal_phase "$node" || {
             log "ERROR: $node: vault unseal did not complete — failing the deploy leg (not deferring to probes)"
             return 1
         }

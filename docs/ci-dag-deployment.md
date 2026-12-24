@@ -85,14 +85,23 @@ the gateway, which would drop other legs' probes).
 
 Shannon is promoted **last** when rolling a change fleet-wide: the gateway
 bounce reseals Vault and briefly interrupts probed services; `ci-redeploy.sh`
-first waits for the `core_vault` container to be (re)created — Portainer
-recreates containers sequentially and it can stay missing for several minutes
-on the ~16-service stack (2026-12-24, run 51474139197) — then ensures it is
-running (`docker start`; a forced redeploy can leave it state=created, which
-once made the unseal poll a dead port for the full budget), then waits for
-unseal (900 s budget) and **fails the leg loudly** if Vault does not come back
-(a sealed gateway silently degrades every downstream service, so the promote
-stops instead of probing a zombie).
+runs the unseal as **one interleaved wait loop** (hardened 2026-12-25 after
+the 20+ min failed promotes — runs 51469443482 / 51474139197 each burned two
+sequential ~11 min dead-wait legs against a wedged stack): while it polls for
+unsealed (900 s budget, `UNSEAL_TIMEOUT`), it also re-ensures the `core_vault`
+container is running (`docker start`; a forced redeploy can leave it
+state=created), re-runs `auto_unseal.py` every ~30 s (idempotent), and checks
+expected container **states** against the redeploy trigger — any container
+still missing/non-running/restarting more than `WEDGE_ABORT_SECONDS` (180 s)
+after the trigger aborts the leg as a **wedged recreate** instead of burning
+the remaining budgets. Portainer recreates containers sequentially and the
+vault container can stay missing for minutes on the ~16-service stack (2026-12-24,
+run 51474139197), so a missing vault container inside the grace window is not
+treated as wedged. Either way the leg **fails loudly** if Vault does not come
+back (a sealed gateway silently degrades every downstream service, so the
+promote stops instead of probing a zombie). A failed promote's REVERT leg
+reuses the same fast-fail logic, so a wedge costs ~3 min per leg instead of
+~11.
 
 Node ↔ stack ↔ endpoint mapping — **resolve by NAME**, not id: Portainer ids
 are unstable across data wipes (2026-12-21 incident). List fresh via
