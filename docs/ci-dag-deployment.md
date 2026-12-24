@@ -85,11 +85,14 @@ the gateway, which would drop other legs' probes).
 
 Shannon is promoted **last** when rolling a change fleet-wide: the gateway
 bounce reseals Vault and briefly interrupts probed services; `ci-redeploy.sh`
-first ensures the `core_vault` container is running (`docker start` — a forced
-redeploy can leave it state=created, which once made the unseal poll a dead
-port for the full budget), then waits for unseal (600 s budget) and **fails the
-leg loudly** if Vault does not come back (a sealed gateway silently degrades
-every downstream service, so the promote stops instead of probing a zombie).
+first waits for the `core_vault` container to be (re)created — Portainer
+recreates containers sequentially and it can stay missing for several minutes
+on the ~16-service stack (2026-12-24, run 51474139197) — then ensures it is
+running (`docker start`; a forced redeploy can leave it state=created, which
+once made the unseal poll a dead port for the full budget), then waits for
+unseal (900 s budget) and **fails the leg loudly** if Vault does not come back
+(a sealed gateway silently degrades every downstream service, so the promote
+stops instead of probing a zombie).
 
 Node ↔ stack ↔ endpoint mapping — **resolve by NAME**, not id: Portainer ids
 are unstable across data wipes (2026-12-21 incident). List fresh via
