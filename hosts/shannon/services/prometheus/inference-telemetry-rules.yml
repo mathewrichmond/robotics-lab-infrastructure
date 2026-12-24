@@ -42,8 +42,11 @@ groups:
         # but the gateway metrics series vanished, capture is suspect.
         # Conservative expression — only fires when litellm request metrics
         # are flat while at least one engine processed traffic in 15m.
+        # NOTE: litellm 1.114 serves the request counter as
+        # litellm_requests_metric_total (the Prometheus client naming), NOT
+        # litellm_requests_total — verified against :4000/metrics/.
         expr: |
-          sum(increase(litellm_requests_total[15m])) == 0
+          sum(increase(litellm_requests_metric_total[15m])) == 0
           and
           sum(increase(vllm:request_success_total[15m])) > 0
         for: 15m
