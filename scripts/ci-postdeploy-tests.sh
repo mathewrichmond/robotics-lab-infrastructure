@@ -326,7 +326,13 @@ wait_vault_unsealed() { # [retries] [interval_s]
     # "sealed" key, which false-failed this gate against an unsealed Vault
     # (2026-12-21). While sealed, health answers 503 but the body still
     # carries sealed:true.
-    local n="${VAULT_GATE_RETRIES:-36}" iv="${VAULT_GATE_INTERVAL:-5}" i sealed body
+    #
+    # Budget: the ci-redeploy.sh deploy leg now guarantees an unsealed Vault
+    # before probes start (its own fail-loud unseal phase), so this gate is a
+    # standalone-run safety net, not the primary wait — 120s covers a
+    # late-arriving unseal without another multi-minute dead wait in the
+    # failure path. Override via VAULT_GATE_RETRIES/INTERVAL.
+    local n="${VAULT_GATE_RETRIES:-24}" iv="${VAULT_GATE_INTERVAL:-5}" i sealed body
     for i in $(seq 1 "$n"); do
         body=$(vault_health_body)
         sealed=$(printf '%s' "$body" \
