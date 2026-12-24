@@ -173,6 +173,15 @@ services:
     user: "${PUID:-1000}:${PGID:-1000}"
     command: server /data --console-address ":9001"
     # D3: MINIO_ROOT_PASSWORD comes from /var/lab/gitops/fermi.env (MinIO reads it at startup).
+    # The MINIO_IDENTITY_OPENID_*_AUTHENTIK vars (also in /var/lab/gitops/fermi.env)
+    # wire the authentik OIDC provider for STS/mc/S3-API clients. They are
+    # ENV-ONLY by design: MinIO resolves env over its config store and never
+    # persists env config back — `mc admin config get` showing an empty stored
+    # AUTHENTIK target is expected, not drift. The browser console (:9001) has
+    # no OIDC login button in any current MinIO release (console-module feature
+    # removal); see docs/security-auth.md "MinIO console caveat". Do not attempt
+    # to "fix" console SSO by migrating these vars into the config store without
+    # the coordinated procedure documented there.
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-labadmin}
     env_file:
