@@ -171,9 +171,12 @@ Manual modes: `--run` (one pass), `--check` (db reachability + schema probe).
 
 ## Monitoring
 
-- **Scrape job:** `litellm` (shannon :4000 `/metrics`) added to
+- **Scrape job:** `litellm` (shannon :4000 `/metrics/`) added to
   [prometheus.yml.j2](../provisioning/ansible/templates/prometheus.yml.j2).
-  The `/metrics` auth gate is disabled via
+  The endpoint exists only because `"prometheus"` is registered in
+  `litellm_settings.callbacks` (litellm 1.114 mounts `/metrics` via a
+  Starlette `Mount` — hence the trailing slash; Prometheus does not follow
+  the 307 redirect). The `/metrics` auth gate is disabled via
   `litellm_settings.require_auth_for_metrics_endpoint: false` in config.yaml
   (:4000 is LAN-internal, never proxied through NPM, and exposes counters
   only). Gives `litellm_requests_total` and friends.
