@@ -35,21 +35,32 @@ REDEPLOY_TIMEOUT="${REDEPLOY_TIMEOUT:-300}"   # seconds to wait for a stack to f
 # Per-node overrides for slow starters (vLLM engine load is 3-4 min):
 REDEPLOY_TIMEOUT_OPPY="${REDEPLOY_TIMEOUT_OPPY:-900}"
 REDEPLOY_TIMEOUT_SPARK="${REDEPLOY_TIMEOUT_SPARK:-600}"
-REDEPLOY_TIMEOUT_SHANNON="${REDEPLOY_TIMEOUT_SHANNON:-600}"
+REDEPLOY_TIMEOUT_SHANNON="${REDEPLOY_TIMEOUT_SHANNON:-900}"
 # (600s: on shannon the gateway bounce + Vault re-seal/unseal sequence runs
 # BEFORE the settle loop and can burn 300s+ of budget — run 50734494551 timed
 # out at 300s with Vault still sealed, then an identical rerun minutes later
 # passed instantly once Vault came up)
-UNSEAL_TIMEOUT="${UNSEAL_TIMEOUT:-600}"       # seconds to wait for Vault unsealed on shannon
+UNSEAL_TIMEOUT="${UNSEAL_TIMEOUT:-900}"       # seconds to wait for Vault unsealed on shannon
 # (600s: the gateway bounce leaves Vault unreachable for ~60-90s before
 # auto_unseal.py can post shares — 180s timed out mid-unseal on 2026-12-18, and
 # run 50740024058 exhausted 300s and gave up with Vault STILL SEALED, which the
 # probe suite then false-failed on lab_mcp's cold-start window. The unseal is
 # now also fail-loud: a still-sealed Vault fails the redeploy leg here rather
-# than being waved through.)
+# than being waved through.
+# 900s: run 51474139197 spent 3+ min of the budget before the vault container
+# even reappeared (Portainer recreated a ~16-container stack sequentially),
+# leaving too little window for the actual unseal once it came up.)
+VAULT_CONTAINER_TIMEOUT="${VAULT_CONTAINER_TIMEOUT:-360}"  # seconds to wait for the core_vault container to be (re)created by Portainer
 
 log() { echo "[ci-redeploy] $*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
+
+# The self-hosted runner service ships a minimal PATH without /usr/local/bin,
+# where shannon's docker CLI lives (same workaround as ci-build-images.sh in
+# promote.yml). Without this, ensure_vault_running's docker calls silently
+# miss and core_vault is left unstarted/sealed — the 2026-12-24 promote
+# failure mode (runs 51469443482 / 51474139197).
+export PATH="/usr/local/bin:$PATH"
 
 command -v curl >/dev/null || die "curl required"
 command -v python3 >/dev/null || die "python3 required"
@@ -136,11 +147,14 @@ node_is_local() { [[ "$1" == "shannon" ]]; }
 # engine takes 3-4 min to load weights + capture graphs before the healthcheck
 # flips healthy, on top of Portainer's pull/recreate time (the 2026-12-20
 # oppy re-fit measured ~4 min container-start to healthy).
+# Shannon needs more still: run 51474139197's redeploy recreated a ~16-container
+# stack sequentially — the vault container did not reappear for several minutes
+# and the full bounce burned both the 600s settle AND the unseal budgets.
 node_settle_timeout() { # <node> -> seconds
     case "$1" in
         oppy)    echo "${REDEPLOY_TIMEOUT_OPPY:-900}" ;;
         spark)   echo "${REDEPLOY_TIMEOUT_SPARK:-600}" ;;
-        shannon) echo "${REDEPLOY_TIMEOUT_SHANNON:-600}" ;;
+        shannon) echo "${REDEPLOY_TIMEOUT_SHANNON:-900}" ;;
         *)       echo "${REDEPLOY_TIMEOUT:-300}" ;;
     esac
 }
@@ -475,53 +489,80 @@ print("%d running" % len(data))
 }
 
 # --- shannon: vault unseal ----------------------------------------------------
-# A forced redeploy can leave core_vault in state=created (never started):
+# A forced redeploy can leave core_vault in state=created (never started) —
 # Portainer recreates containers sequentially and the vault container ended up
-# created-but-stopped during the 2026-12-23 promote (run 51469443482), so
-# auto_unseal.py polled :8200 against a dead port for the whole 600s budget.
-# Ensure the container is RUNNING before unsealing — `docker start` is a no-op
-# when it is already up.
+# created-but-stopped during the 2026-12-23 promote (run 51469443482) — or even
+# MISSING for minutes while a multi-container stack recreates (run 51474139197:
+# docker inspect answered 'missing' from 35s into the redeploy for ~4 min).
+# `ensure_vault_running` starts whatever state exists; callers treat a non-zero
+# return (container absent) as "retry — it may still appear".
 ensure_vault_running() {
     local status
-    status="$(docker inspect -f '{{.State.Status}}' core_vault 2>/dev/null)" || status="missing"
+    status="$(docker inspect -f '{{.State.Status}}' core_vault 2>/dev/null)" || true
     case "$status" in
         running) return 0 ;;
         created|exited|restarting)
             log "shannon: core_vault is '$status' — starting it before unseal"
             docker start core_vault || true
+            return 0
+            ;;
+        "")
+            # No docker binary / unreachable daemon / removed container — the
+            # caller retries; stay quiet (this can be normal for minutes).
+            return 1
             ;;
         *)
             log "WARN: shannon: core_vault status '$status' — cannot start; unseal will retry"
             ;;
     esac
+    return 1
+}
+
+# Wait until the core_vault container exists (any state, incl. missing→created)
+# so Portainer's sequential stack recreation has finished with it. Budget is
+# separate from the unseal window: a vault container that has not reappeared
+# 6 min into a redeploy means the redeploy itself is sick, and failing here
+# fails the promote with the right diagnosis.
+wait_for_vault_container() {
+    local waited=0
+    while (( waited < VAULT_CONTAINER_TIMEOUT )); do
+        [[ -z "$(docker inspect -f '{{.Id}}' core_vault 2>/dev/null || true)" ]] || return 0
+        sleep 10; waited=$((waited + 10))
+    done
+    return 1
 }
 
 unseal_vault() {
     local waited=0 state
-    if [[ -x /usr/bin/python3 || -x "$(command -v python3)" ]] && [[ -f "$HOME/gateway-stack/auto_unseal.py" ]]; then
-        # Give Portainer's async recreation a moment, then make sure the
-        # container exists and is running before the unseal poll starts. The
-        # wait below has its own budget — keep this one short (60s max) so a
-        # slow-starting vault cannot eat the unseal window.
-        local attempt=0
-        while (( attempt < 6 )); do
-            ensure_vault_running
-            # If the health endpoint answers (sealed OR unsealed both count as
-            # reachable), stop poking the container and let auto_unseal work.
-            curl -s -m 3 http://localhost:8200/v1/sys/health >/dev/null 2>&1 && break
-            sleep 5; attempt=$((attempt + 1))
-        done
-        log "shannon: running auto_unseal.py"
-        python3 "$HOME/gateway-stack/auto_unseal.py" >>"$HOME/gateway-stack/auto_unseal.log" 2>&1 || true
-    else
+    # Note: unseal needs ONLY the auto_unseal.py script + python3 — the docker
+    # CLI is optional (it drives container startup when reachable). The
+    # self-hosted CI runner service ships a minimal PATH without
+    # /usr/local/bin, which is where shannon's docker lives; gate on nothing
+    # so a missing docker binary degrades to "poll and wait" instead of
+    # skipping the unseal entirely (runs 51469443482 / 51474139197).
+    if ! command -v python3 >/dev/null 2>&1 || [[ ! -f "$HOME/gateway-stack/auto_unseal.py" ]]; then
         log "shannon: auto_unseal.py not found — skipping unseal (operator needed)"
         return 0
     fi
+    if ! command -v docker >/dev/null 2>&1; then
+        log "WARN: shannon: docker CLI not on PATH — cannot pre-start core_vault; relying on Portainer to run it"
+    fi
+    # Wait for Portainer's sequential recreation to (re)create the vault
+    # container before poking it — the health check below cannot distinguish
+    # "missing" from "sealed" while the container is absent.
+    if command -v docker >/dev/null 2>&1 && ! wait_for_vault_container; then
+        log "ERROR: shannon: core_vault container missing after ${VAULT_CONTAINER_TIMEOUT}s — the redeploy never recreated it; deploy FAILED"
+        return 1
+    fi
+    # Then make sure it exists and is running before the unseal poll starts.
+    ensure_vault_running || true
+    log "shannon: running auto_unseal.py"
+    python3 "$HOME/gateway-stack/auto_unseal.py" >>"$HOME/gateway-stack/auto_unseal.log" 2>&1 || true
     while (( waited < UNSEAL_TIMEOUT )); do
         # Keep re-ensuring the container is running: if the stack recreates it
         # mid-wait it can flip back to created/stopped (the same failure mode
         # that burned run 51469443482).
-        ensure_vault_running
+        ensure_vault_running || true
         # Poll /v1/sys/health (the public endpoint), NOT /v1/seal-status: on
         # Vault 2.x an unauthenticated seal-status answers 403 "permission
         # denied" with NO "sealed" key, which made this wait time out against
