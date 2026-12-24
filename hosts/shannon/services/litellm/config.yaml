@@ -112,6 +112,12 @@ litellm_settings:
   # /var/lab/gitops/shannon.env (node + gateway mirror copies); the logger
   # stays inert when it is unset. Full design: docs/inference-telemetry.md.
   callbacks:
+    # Prometheus request metrics (litellm_requests_total etc.) — mounting this
+    # callback is what actually creates the /metrics endpoint on :4000
+    # (litellm 1.114); require_auth_for_metrics_endpoint below only disables
+    # its auth gate. Scraped by the `litellm` job in prometheus.yml
+    # (provisioning/ansible/templates/prometheus.yml.j2).
+    - prometheus
     - qwen_reasoning_effort_map.reasoning_effort_remapper
     - completion_window_guard.completion_window_guard
     - inference_telemetry.inference_telemetry_logger
