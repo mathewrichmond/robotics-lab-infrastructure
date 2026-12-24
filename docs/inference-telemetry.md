@@ -86,8 +86,11 @@ is a `CustomLogger` callback registered in
   20th consecutive flush failure.
 - **Bounded memory.** When the queue is full, the OLDEST pending row is
   dropped (in-memory LRU, same contract as disk retention).
-- **No new dependencies.** Uses `psycopg2` (already shipped in the litellm
-  image as a Prisma dependency) and stdlib threading.
+- **No new dependencies.** Uses `psycopg` (v3, already shipped in the
+  litellm image) and stdlib threading. The URL is sanitized at init: any
+  query params psycopg rejects (e.g. litellm's own `connection_limit`) are
+  stripped; only `sslmode`, `connect_timeout`, `application_name`, `options`
+  survive.
 - **Inert without config.** If `DATABASE_URL` is unset the logger does
   nothing — safe to deploy before the env wiring below exists.
 
