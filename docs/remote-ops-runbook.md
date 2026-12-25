@@ -327,6 +327,45 @@ the LAN throughout — never firewall them as part of this work.
    `sso_outpost` container can stay up harmlessly; delete it only with
    `docker compose` semantics (a promote), never an ad-hoc `docker rm`.
 
+## Vault OIDC — reproduction runbook (operator)
+
+Vault authenticates users through its **`jwt` auth method** pointed at an
+authentik OAuth2 provider (native OIDC, no outpost proxy for the login
+exchange). Design rationale + the full live config are in
+[security-auth.md](security-auth.md) §"Vault OIDC"; the client_id/issuer/
+redirect contract is also persisted to Vault KV at
+`secret/authentik/oidc-vault` for re-seed. Reproduce on rebuild:
+
+1. **authentik app + provider** (UI or API as akadmin):
+   - Application slug `vault-oidc`, policy mode `any`.
+   - OAuth2 provider: **public client** (no secret), `client_id`
+     `sX3EfgNRS1cwvtiCk0SyIx81LL4Q235JQSXC4sXs`, `sub_mode=user_username`,
+     `response_mode=form_post`, **signing key = `authentik Internal JWT
+     Certificate`** (without it the JWKS endpoint returns `{}` and Vault's
+     `jwt` method can't verify the id_token). Redirect URIs (all three):
+     `https://vault.robotics-lab.org/v1/auth/oidc/oidc/callback`,
+     `https://vault.robotics-lab.org/ui/vault/auth/oidc/oidc/callback`,
+     `http://127.0.0.1:8200/v1/auth/oidc/oidc/callback`.
+2. **Vault `jwt` method config** (`docker exec` into `core_vault`, root token
+   from `/Users/labadmin/gateway-data/vault-unseal-keys.json`):
+   `vault write auth/oidc/config issuer=http://192.168.0.15:9002/application/o/vault-oidc/ oidc_client_id=sX3EfgNRS1cwvtiCk0SyIx81LL4Q235JQSXC4sXs oidc_response_mode=form_post oidc_groups_claim=""`
+   — the issuer is the **LAN IP** (Vault on the gateway must reach authentik
+   without hairpin DNS).
+3. **Role `lab-readonly`:**
+   `vault write auth/oidc/roles/lab-readonly user_claim=sub groups_claim="" token_policies=default,lab-admins`
+   — `groups_claim` MUST be explicitly `""` (an earlier "entitlements claim
+   not found" failure came from a stale group claim). **The Vault `jwt` plugin
+   retains omitted fields on rewrite** — to clear a field you must send it
+   explicitly as empty, not omit it.
+4. **Verify at the API level** (the browser postMessage landing can't be
+   driven headless, but the exchange is identical):
+   `vault login -method=oidc` (interactive) or check a minted token carries
+   policies `[default, lab-admins]`. The Vault UI "Login with OIDC" button at
+   `https://vault.robotics-lab.org` uses the same path.
+5. **Persist the client config to KV** so a re-seed reproduces it:
+   `vault kv put secret/authentik/oidc-vault client_id=... client_type=public issuer=... redirect_uris=... response_mode=form_post sub_mode=user_username`
+   (done 2026-12-25; read back with `vault kv get secret/authentik/oidc-vault`).
+
 ## OpenHands SSO gate (auth, 2026-12-17)
 
 `https://openhands.robotics-lab.org` is fronted by an authentik OIDC proxy outpost (`core_openhands_outpost`, `:9301`, image `ghcr.io/goauthentik/proxy:2026.8.2`). Login: browser → 302 to `http://192.168.0.15:9002/application/o/authorize/` → authentik session → callback → outpost session cookie. Full auth-object details (provider pk 7, `issuer_mode: global`, instance UUID, tokens) are in [mcp-auth-model.md](mcp-auth-model.md#2026-12-17-p02--openhands-sso-gate-authentik-oidc-outpost).
