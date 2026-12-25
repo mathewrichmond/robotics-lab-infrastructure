@@ -264,7 +264,7 @@ Goal: replace/augment the static per-role bearer tokens with **per-user/per-mach
 
 | Object | Value |
 | :--- | :--- |
-| OAuth2 provider | **"lab-mcp"** (pk 8) — grants `authorization_code`, `refresh_token`, `client_credentials`, `device_code`; `sub_mode=user_username`; `issuer_mode=global` (matches OpenHands provider); access-token validity 8h, refresh 30d; standard redirect `http://localhost:8888/callback`; property mappings = the same 5 defaults as the OpenHands provider |
+| OAuth2 provider | **"lab-mcp"** (pk 8) — grants `authorization_code`, `refresh_token`, `client_credentials`, `device_code`; `sub_mode=user_username`; `issuer_mode=global` (matches OpenHands provider); access-token validity 8h, refresh 30d; standard redirect `http://localhost:8888/callback`; property mappings = the same 5 defaults as the OpenHands provider. ⚠️ **2026-12-24:** the live provider had drifted to only `[authorization_code, refresh_token, client_credentials]` — the `device_code` URN was missing, so every device-flow request 400'd at client auth before reaching the flow. Restored via `PATCH /api/v3/providers/oauth2/8/` (full-payload PUT semantics — send the complete `grant_types` list). If the MCP device login ever fails with an unhelpful client error, re-check `grant_types` on pk 8 first. |
 | Application | **"lab-mcp"** (uuid `164a120e-c2a1-47de-adfd-5fd1e3376039`, slug `lab-mcp`, provider 8, `policy_engine_mode=any`) |
 | App-access policies (OR) | (1) **"MCP LDAP Access — Allow MCP Tier Groups"** (pk `38508275-…`, the P1 policy reused, binding `0b12f356-…`); (2) **"MCP OAuth2 Access - Tier Groups or Machine Client"** (pk `ad86b067-74c2-4240-8dbd-c055837db549`, binding `92a6e31a-…`): allows the four tier groups **or** an unauthenticated request **or** authentik's per-app machine pseudo-user (`ak-<provider-name>-client_credentials`) |
 | Client credentials | provider's own `client_id`/`client_secret` (GET `/api/v3/providers/oauth2/8/`); stored in Vault `secret/lab-mcp-oauth` + `~/gateway-stack/gitops/shannon.env` as `LAB_MCP_OAUTH_CLIENT_ID` / `LAB_MCP_OAUTH_CLIENT_SECRET` / `LAB_MCP_OAUTH_INTROSPECT_URL` |
@@ -298,7 +298,7 @@ Humans now get **per-user** OAuth2 tokens via the OAuth 2.0 Device Authorization
 
 **One-time authentik setup (done, recorded here so it isn't re-derived):**
 - The brand must have a `flow_device_code` flow or `GET /device` 404s. The default brand ships without one. Created flow **`default-device-code-verification`** (designation `authorization`, no stages — the code validation and consent happen elsewhere) and set it as `flow_device_code` on the default brand (UI: Tenants → Brands → Default, or Django shell).
-- The OAuth2 provider's grant types must include the full URN `urn:ietf:params:oauth:grant-type:device_code` (the literal `device_code` value is rejected as `unsupported_grant_type`). The `lab-mcp` provider already had it.
+- The OAuth2 provider's grant types must include the full URN `urn:ietf:params:oauth:grant-type:device_code` (the literal `device_code` value is rejected as `unsupported_grant_type`). The `lab-mcp` provider had it as of 2026-12-17 — but **verify, don't assume**: on 2026-12-24 the live pk 8 was missing it again (cause not determined) and the device flow was broken until re-added via API.
 
 **Flow:**
 1. `POST /application/o/device/` with `client_id` (and `scope=openid profile` if you want the groups claim) → `device_code`, `user_code`, `verification_uri_complete`, `expires_in` (**60s** — approval must be fast), `interval`.
