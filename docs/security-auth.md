@@ -46,12 +46,19 @@ Web apps and services are onboarded into authentik with one of **three integrati
 | Dockge | `dockge` | **Outpost proxy (forward-auth)** — wave 1, same outpost `:9302`, gated to `lab-admins` | `docker.robotics-lab.org` → outpost → authentik → binding policy → Dockge. Raw `:5001` stays as break-glass. | Shared cookie SSO. |
 | Prometheus | `prometheus` | **Outpost proxy (forward-auth)** — wave 1, same outpost `:9302`, gated to `lab-admins` | `prometheus.robotics-lab.org` → outpost → authentik → binding policy → Prometheus. Raw `:9090` stays as break-glass (scraping targets hit IPs directly, never the domain). | Shared cookie SSO. |
 | Open WebUI | `open-webui` | **Native OIDC** (`oauth2` provider) | Built-in "Sign in with OIDC" button on the login screen → redirect to authentik. | Own app session, minted from the authentik OIDC token. |
+| Vault | `vault-oidc` | **Native OIDC** (Vault `jwt` auth method → authentik `oauth2` provider) | Vault UI "Login with OIDC" → authentik → Vault mints a Vault token from the OIDC id_token. **See the Vault OIDC section below.** | Vault token per login (default role `lab-readonly` → policies `default`+`lab-admins`). |
 | MinIO Console | `minio-console` | **Native OIDC** (STS/`mc` API) | `mc` CLI / S3 API clients authenticate via authentik tokens. | API/STS token per client. **See the console caveat below.** |
 | lab-mcp | `lab-mcp` | **Native OAuth2** (MCP/CLI client) | `mcp-user`/`mcp-developer`/`mcp-operator`/`mcp-admin` roles backed by OAuth2 tokens. | Bearer token per client. |
 | lab-mcp-openhands | `lab-mcp-openhands` | **Native OAuth2** (OpenHands agent) | The OpenHands sandbox reaches lab-mcp with its own OAuth2 client. **Downgraded to `mcp-developer` tier (2026-12-19 pilot)** — read + `deploy_promote` only; no Vault reads, container actions, or power control. | Bearer token per agent run. |
 | LDAP Service | `ldap-service` | **LDAP provider** (not OAuth2) | Bind auth for LDAP-protocol apps (SSSD/PAM clients, Asustor ADM). | Per-bind session. |
 
 > **Proxy-mode apps share one cookie SSO**: OpenHands (outpost `:9301`) plus the wave-1 admin plane — Portainer, Dockge, Prometheus behind the dedicated `core_sso_outpost` (`:9302`, separate container = separate blast radius; see the compose comments). One authentik login covers all four in the browser. Native-OIDC apps (Open WebUI, MinIO) each open their *own* session from an authentik token, so you sign into each once per browser session — they do **not** share the outpost cookie. To reduce repeat prompts for native-OIDC apps, raise the global session lifetime under **authentik → System → Brands/Login flows** (the default flow's session duration), rather than proxying them.
+>
+> **Outpost gate ≠ app auto-login (verified 2026-12-21):** the outpost is the *access-control gate* — an unauthenticated visitor is bounced to the authentik login before ever reaching the app. That is the security boundary and it works for every proxy app. But "passed the gate" does **not** mean the app itself is logged in: an app only auto-lands if it *consumes* the `X-authentik-username` header (Prometheus, OpenHands do — they land logged in). Apps that don't consume the header still show their **own** login form after the gate:
+> - **Dockge** (1.5.0) has no header-trust / shared-password / OAuth support in its backend — it always shows its own login (an `akadmin` user with a bcrypt hash exists in its SQLite `user` table). Cannot auto-land in v1.5.0.
+> - **NPM UI** (Nginx Proxy Manager) has no native OAuth — shows its own login after the gate.
+>
+> For both, the outpost gate is the access control and the app's own login is functional; this is intentional, not a regression. Do not "fix" it by forcing SSO — upgrade the app (if a version adds header trust) or leave as-is.
 >
 > **Wave-1 live state:** the repo side is landed (`sso_outpost` service, `sso_status` MCP tool, CI probes); the authentik objects + NPM reroute are operator steps — [remote-ops-runbook.md](remote-ops-runbook.md) §"Admin-plane SSO — wave 1". Until that runbook completes, `sso_status` will report the apps missing; that is expected, not a regression.
 
@@ -76,6 +83,53 @@ There is no single global logout across all apps today; each layer has its own s
 ### MinIO console caveat (do not "fix" by forcing SSO)
 
 The MinIO **browser console** in the pinned release (`RELEASE.2025-09-07`, image `192.168.0.15:5000/lab/minio:latest`) only exposes a **form login** — there is no OIDC "Sign in" button in the web UI (re-verified from the served console bundle on 2026-12-18: the SPA renders only the credential form). The `minio-console` authentik app powers **STS / `mc` / S3-API** clients only, not the console login screen. This is a MinIO release limitation, not a misconfiguration. If a single-identity MinIO console login is ever required, the fix is to pin an older/newer MinIO release that renders the OIDC button and add it to the lab registry — not to change authentik. The OIDC wiring that WAS landed on 2026-12-18 (PR #5: `extra_hosts` pin for the authentik discovery doc in `hosts/fermi/docker-compose.yml`) stays in place for STS/`mc` clients.
+
+## Vault OIDC (native OIDC via the `jwt` auth method)
+
+Vault has no built-in OIDC *login* button of its own, but it authenticates
+users through the **`jwt` auth method**, which accepts any OIDC provider's
+id_token. We point that `jwt` method at an authentik OAuth2 provider, so a
+user who logs in through authentik lands in Vault with a Vault token.
+
+**Live config (must be reproduced on rebuild / re-seed):**
+
+- **authentik app** `vault-oidc` (slug `vault-oidc`), policy mode `any`.
+- **authentik OAuth2 provider** `vault-oidc` (live PK 55):
+  - **Public client** (no client secret — Vault is a browser/CLI-side client).
+  - `client_id` `sX3EfgNRS1cwvtiCk0SyIx81LL4Q235JQSXC4sXs`.
+  - `sub_mode` = `user_username` (the id_token `sub` is the username, which
+    Vault's `user_claim` maps directly).
+  - `redirect_uris` (exact, all three required — Vault's UI and API paths differ):
+    - `https://vault.robotics-lab.org/v1/auth/oidc/oidc/callback`
+    - `https://vault.robotics-lab.org/ui/vault/auth/oidc/oidc/callback`
+    - `http://127.0.0.1:8200/v1/auth/oidc/oidc/callback`
+  - **Signing key** required on the provider (JWKS `{}` pitfall — without a
+    signing key the id_token can't be verified by Vault's `jwt` method).
+  - `response_mode` = `form_post` (Vault expects the id_token posted back, not
+    a query-string code exchange).
+- **Vault `auth/oidc/config`** (the `jwt` method configured for OIDC):
+  - `issuer` `http://192.168.0.15:9002/application/o/vault-oidc/`
+    (the authentik OAuth2 discovery base — LAN IP, because Vault runs on the
+    gateway and must reach authentik without hairpin DNS).
+  - `client_id` as above; `oidc_response_mode=form_post`.
+- **Vault role `lab-readonly`** final state:
+  - `groups_claim=""` (**explicitly empty** — authentik's group claim was the
+    source of an earlier "entitlements claim not found" failure; leave blank).
+  - `user_claim=sub`.
+  - `token_policies=[default, lab-admins]`.
+  - `token_explicit_max_ttl` / bound redirect URIs as configured.
+
+**Gotchas (learned the hard way):**
+
+- The Vault `jwt` plugin **retains omitted values on rewrite** — when you
+  PATCH `auth/oidc/config` or a role, fields you don't send are *kept*, not
+  cleared. To clear `groups_claim` you must send it explicitly as `""`.
+- The Vault UI landing (postMessage handshake back to the UI after the OIDC
+  redirect) can't be fully driven in a headless harness; **login is verified
+  at the API level** (`vault auth login -m oidc` returns a valid token with
+  the expected policies). The browser flow is the same exchange.
+- The Vault OIDC **client_id/secret** should be persisted to Vault KV at
+  `secret/authentik/oidc-vault` so a re-seed can reproduce the provider.
 
 ### Onboarding a new app (pattern)
 
