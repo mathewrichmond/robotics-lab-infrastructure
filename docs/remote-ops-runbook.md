@@ -10,7 +10,7 @@ Everything routes through Nginx Proxy Manager (`*.robotics-lab.org` → shannon)
 | What | Host | Notes |
 | :--- | :--- | :--- |
 | **OpenHands root-admin agent** | `https://openhands.robotics-lab.org` | The single ops interface: an LLM agent that edits the infra repo, drives the lab MCP toolchain, and SSHes into spark/fermi/oppy. **Since 2026-12-21 the server runs on oppy** (migration runbook below); the SSO gate stays on shannon. **Since 2026-12-17 it sits behind the authentik SSO gate** (OIDC proxy outpost, port 9301): the browser is redirected to the authentik login at `192.168.0.15:9002` until a session exists. Also available as `hands.robotics-lab.org` (re-pointed to the same target). |
-| LiteLLM router | `https://llm.robotics-lab.org` → `:4000` | OpenAI-compatible front door to qwen3.8 on spark+oppy. |
+| LiteLLM router | `https://llm.robotics-lab.org` → `:4000` | OpenAI-compatible front door to qwen4 on spark+oppy (qwen3.8 retired 2026-12-17). |
 | Web IDE (code-server) | *RETIRED 2026-12-18* | — | Use OpenHands at `https://openhands.robotics-lab.org` (authentik SSO) or SSH + local editor. The code-server container, proxy host, and authentik app were removed. |
 | Open WebUI | `https://ui.robotics-lab.org` → spark `:3000` | Chat UI, also pointed at the router. |
 | Portainer | `https://portainer.robotics-lab.org` → `:9000` | Container + GitOps control. |
@@ -161,8 +161,8 @@ tail /Users/labadmin/gateway-stack/logs/diskguard.log
 
 1. `df -h /System/Volumes/Data` — confirm headroom.
 2. `docker ps` — 19 containers up (17 shannon-stack GitOps services incl. `core_sso_outpost` since SSO wave 1 + 2 shannon-controller: portainer, edge agent; since the 2026-12-17 control-plane split).
-3. Router: `curl :4000/v1/chat/completions` with `LITELLM_MASTER_KEY`, `model:qwen3.8`, `max_tokens:200`, `reasoning_effort:low` → expect `content:"…ROUTER-OK"`.
-4. OpenHands: `curl :3001/api/settings` → `llm_model=openai/qwen3.8`; if empty, re-POST the 3 LLM fields (env vars are the durable fallback).
+3. Router: `curl :4000/v1/chat/completions` with `LITELLM_MASTER_KEY`, `model:qwen4`, `max_tokens:200`, `reasoning_effort:low` → expect `content:"…ROUTER-OK"`.
+4. OpenHands: `curl :3001/api/settings` → `llm_model=openai/qwen4`; if empty or stale, re-POST the 3 LLM fields. The durable seed is the pre-seeded file `~/gateway-stack/services/openhands/state/.openhands/settings.json` — the OpenHands server loads it at conversation creation and env vars do NOT override it. Both fields matter: `llm_model` must be a live LiteLLM alias (`openai/qwen4` since 2026-12-17 — `openai/qwen3.8` was retired and now 400s every chat) and `llm_base_url` must be the LAN router `http://192.168.0.15:4000/v1` (the docker-internal `http://litellm:4000/v1` does NOT resolve inside the oppy container — oppy's local litellm profile is retired — so a `litellm`-hostname base URL makes every agent turn fail silently behind the UI's "Loading…" spinner). Verify with `curl -s -H "Authorization: Bearer <key>" http://192.168.0.15:4000/v1/models` from inside `oppy_openhands`.
 5. lab_mcp: if `gitops_*` tools 401, `docker compose up -d --force-recreate lab_mcp`.
 6. SSO gate: `curl -D - http://192.168.0.15:9301/outpost.goauthentik.io/start | grep -i location` → must be a 302 to the configured authentik authority (`https://authentik.robotics-lab.org/` since the 2026-12-17 domain cutover; formerly `http://192.168.0.15:9002/`).
 7. Admin-plane SSO outpost (wave 1, landed in git; live once the operator runbook below completes): `curl -D - http://192.168.0.15:9302/ | grep -i location` → 302; and MCP `sso_status(app="")` → `all_ok: true` (reports the wave-1 apps as missing until the authentik objects + NPM reroute are done — expected).
