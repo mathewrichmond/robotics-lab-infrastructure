@@ -1474,12 +1474,18 @@ async def upsnap_ports() -> list[dict[str, Any]]:
 
 @mcp.tool(auth=_gate(ROLE_OPERATOR))
 async def upsnap_power_action(device_id: str, action: str, confirm: bool = False) -> str:
-    """Trigger UPSNap's stored shutdown_cmd/wake_cmd for a device. DESTRUCTIVE — requires mcp-operator role AND MCP_ALLOW_WRITES=1 (server-side)."""
+    """Trigger UPSNap's stored wake/shutdown/reboot/sleep command for a device. DESTRUCTIVE — requires mcp-operator role AND MCP_ALLOW_WRITES=1 (server-side)."""
+    actions = {"wake", "shutdown", "reboot", "sleep"}
+    if action not in actions:
+        raise ValueError(f"action must be one of {sorted(actions)}, got '{action}'")
     blocked = require_writes(f"upsnap {action} on {device_id}")
     if blocked or not confirm:
         raise PermissionError(blocked or f"confirm=true required before running '{action}' against UPSNap device {device_id}.")
     headers = await _upsnap_headers()
-    code, payload = await request("POST", UPSNAP_BASE_URL, "api/collections/devices/actions/execute-command", json_body={"id": device_id, "commandType": action}, headers=headers)
+    # Real UPSNap API (verified against v5 binary): GET api/upsnap/<action>/<device-id>.
+    # (Earlier code posted to api/collections/devices/actions/execute-command, which
+    # does not exist in UPSNap — 404/405.)
+    code, payload = await request("GET", UPSNAP_BASE_URL, f"api/upsnap/{action}/{device_id}", headers=headers)
     return err(code, payload) if code >= 400 else f"{action} dispatched for device {device_id}"
 
 # ------------------------------------------------------------------- prometheus tools --
