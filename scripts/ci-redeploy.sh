@@ -292,7 +292,13 @@ wait_stack_settled() { # <node> <stack-id>
     # require "exited cleanly" or "already GC'd" instead of "running".
     local long oneshots; long="$names"
     oneshots=$(printf '%s\n' "$long" | awk -F'\t' '$2 == "\"no\"" || $2 == "no" { print $1 }')
-    names=$(printf '%s\n' "$long" | cut -f1 | grep -v '^$' || true)
+    # The running-gate list MUST exclude the one-shot names — cut -f1 alone
+    # keeps them, which false-fails the running gate on the exited/GC'd
+    # one-shot container ("nas_telemetry_init(missing)") and the loop then
+    # never consults the one-shot leg below (2026-12-26 fermi promote run
+    # 52021198937 false-failed exactly this way; #60 added the one-shot leg
+    # but left the names list unfiltered here).
+    names=$(printf '%s\n' "$long" | awk -F'\t' '!( $2 == "\"no\"" || $2 == "no" ) { print $1 }' | grep -v '^$' || true)
     while (( waited < timeout )); do
         # surface any stack-level error first
         local err; err=$(stack_error "$node" "$stack")
