@@ -45,6 +45,8 @@ Client creds live in `~/.copilot/lab-mcp-oauth.env` (chmod 600; Vault `secret/la
 
 Since 2026-12-19: access tokens live **24h** (authentik `access_token_validity = hours=24` on `lab-mcp` pk 8 + `lab-mcp-openhands` pk 41), the proxy **auto-opens the authentik approval page** in the default browser (`LAB_MCP_NO_BROWSER=1` to disable), and device-grant tokens still carry **no refresh_token** (authentik drops `offline_access`) — so after 24h expect exactly one auto-opened approval on the next proxy start, never a 60s race. If the cache is ever found without an `access_token` field ("husk"), the proxy now purges it automatically at load; the fix is simply to re-prime with `--self-test`.
 
+Since 2026-12-25: the approval challenge opens on `https://authentik.robotics-lab.org`, not `http://192.168.0.15:9002`, so password managers match the saved credential (both proxy and device-login default the device/token URLs to the domain form and rewrite the `verification_uri_complete` origin authentik returns). An explicit IP-form `--device-url`/`LAB_MCP_DEVICE_URL` override keeps the IP form (break-glass).
+
 Python (fastmcp v4) using a logged-in session instead of a static token:
 
 ```python

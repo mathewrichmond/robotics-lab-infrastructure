@@ -206,9 +206,9 @@ The leak vector (unauthenticated `GET /api/settings` on OpenHands echoing the MC
 | Application | "OpenHands" (slug `openhands`) — the browser-facing SSO app |
 | Outpost instance | "OpenHands Outpost" (proxy type, providers: [7]) |
 | Outpost token | `AK_OUTPOST_TOKEN` in `~/gateway-stack/.env` (raw copy: `~/gateway-data/ak-outpost-token.txt`) |
-| Gate env | `AUTHENTIK_HOST: ${OUTPOST_AUTHENTIK_HOST:-http://192.168.0.15:9002}` (compose default) |
+| Gate env | `AUTHENTIK_HOST: ${OUTPOST_AUTHENTIK_HOST:-https://authentik.robotics-lab.org}` (compose default; the IP fallback was retired in the 2026-12-17 domain cutover) |
 
-Flow: browser → NPM `:443` → outpost `:9301`. No valid outpost session → 302 to `http://192.168.0.15:9002/application/o/authorize/` (authentik login, or silent if already logged in) → code callback to the outpost → token exchange → outpost session cookie → proxied to OpenHands. Verified end-to-end on 2026-12-17 with a fully clean browser cookie state (fresh login on the authentik side, UI loads, zero `InvalidIssuer`).
+Flow: browser → NPM `:443` → outpost `:9301`. No valid outpost session → 302 to `https://authentik.robotics-lab.org/application/o/authorize/` (domain form since the 2026-12-17 cutover; verified end-to-end that day with a fully clean browser cookie state — fresh login on the authentik side, UI loads, zero `InvalidIssuer`; the original 2026-12-17 verification used the then-current IP authority) → code callback to the outpost → token exchange → outpost session cookie → proxied to OpenHands.
 
 **Root cause of the pre-fix `InvalidIssuer` redirect loop (2026.8.2 Rust outpost):**
 
@@ -475,7 +475,8 @@ Copilot on the operator Mac speaks stdio MCP, which can't attach an `Authorizati
 
 **Gotchas found while building it:**
 - The `/device` verification URL redirects to the HTML shell at `/if/flow/<slug>/`; headless approval must follow it to the **JSON** executor at `/api/v3/flows/executor/<slug>/` and POST `{"component":"ak-provider-oauth2-device-code-finish"}` there (the `/if/flow/` path answers 403 to JSON POSTs).
-- `client_credentials` responses contain **no refresh_token** — that's why the machine path (#3) re-mints instead of refreshing. Device-grant (human) responses do carry a refresh_token, so the silent-refresh path (#2) is the normal human experience after the first approval.
+- **No refresh_token from device grants** — see the 2026-12-19 note above for what this means for refresh behavior.
+- Device-grant (human) responses do carry a refresh_token when authentik is configured to return one, so the silent-refresh path (#2) is the normal human experience after the first approval.
 - Device authorization endpoint does not authenticate the client secret; to verify `lab-mcp-oauth` creds, probe the **token** endpoint (bogus `refresh_token` → `invalid_grant` means client auth passed). A bogus `authorization_code` grant misleadingly returns `invalid_client` even with a correct secret.
 
 ### 2026-12-19 — VS Code auth-challenge fix: husk cache purge, browser auto-open, 24h tokens (verified)
@@ -498,6 +499,24 @@ Symptom: VS Code Copilot agents repeatedly failed against `lab-gateway` with aut
 **Known limitation — no refresh_token from device grants:** authentik 2026.8.2's device-code grant returns **no `refresh_token`** even when `offline_access` is requested — the scope is silently dropped (the granted JWT scope stays `profile openid`), and the property-mapping/flow internals that control this are not reachable via the internal API from LAN clients (would need the authentik admin UI to change). Consequence: when the 24h access token expires, the *next proxy start* shows one approval challenge (now auto-opened, and the approval code TTL is 24h so there is no more 60s race), rather than a fully silent refresh. The proxy's no-refresh-token WARNING makes this visible.
 
 **Identity note:** approvals during 2026-12-19 priming went through as `akadmin` (the browser's authenticated authentik session), not the intended lower-privilege account — fine for the operator's own machine, but remember the cached subject determines the visible tool tier.
+
+### 2026-12-25 — device-approval challenges use the hostname, not the IP (browser-facing only)
+
+Symptom: the VS Code proxy's auto-opened authentik approval page landed on `http://192.168.0.15:9002/...`, so password managers couldn't match a saved credential (they key entries by origin/IP, and the entry was stored as `https://authentik.robotics-lab.org`).
+
+**Root cause:** `scripts/lab-mcp-proxy.py` and `scripts/lab-mcp-device-login.py` defaulted `LAB_MCP_DEVICE_URL`/`LAB_MCP_TOKEN_URL` to the raw-IP form. Changing those defaults alone is not sufficient: authentik builds `verification_uri_complete` from **its own request metadata**, so a call made to the hostname can still hand back an IP-based approval URL.
+
+**Fix (client-side, both scripts):**
+1. `DEFAULT_DEVICE_URL`/`DEFAULT_TOKEN_URL` are now `https://authentik.robotics-lab.org/application/o/{device,token}/`.
+2. Both scripts rewrite the origin of the returned `verification_uri_complete` to the origin of the configured device URL before logging / opening the browser / writing the status file (`rewrite_verify_url()`). The rewrite is **fail-open** (unparseable input passes through) and is a **no-op when the configured URL is an IP literal** — so `--device-url http://192.168.0.15:9002/...` (break-glass) keeps the IP form end-to-end.
+
+**Deliberately NOT changed (IP is correct there):**
+- `scripts/authentik-domain-cutover.sh` preflight probe and `scripts/manage.sh` health check — container-direct/LAN probes that must work when DNS is down.
+- Machine-token `TOKEN_URL` defaults in `hosts/shannon/services/openhands/agent-tools/mcp.py` and `mcp/mcp_server.py` — non-browser paths; no password manager involved.
+- Vault `auth/oidc/config` issuer (`docs/security-auth.md`) — intentionally the LAN-IP form (recorded there).
+- Historical log entries above that quote the IP form — they describe the state at the time.
+
+**Durable authentik-side fix (not applied):** setting `AUTHENTIK_HOST_BROWSER`/brand `host_browser` (or the app root) would make authentik itself emit domain-form approval URLs for every client, removing the need for client-side rewriting. Left as a follow-up because it changes the outpost issuer contract (see the 2026-12-17 `InvalidIssuer` post-mortem) and needs a careful change window.
 
 ---
 

@@ -9,7 +9,7 @@ Everything routes through Nginx Proxy Manager (`*.robotics-lab.org` → shannon)
 
 | What | Host | Notes |
 | :--- | :--- | :--- |
-| **OpenHands root-admin agent** | `https://openhands.robotics-lab.org` | The single ops interface: an LLM agent that edits the infra repo, drives the lab MCP toolchain, and SSHes into spark/fermi/oppy. **Since 2026-12-21 the server runs on oppy** (migration runbook below); the SSO gate stays on shannon. **Since 2026-12-17 it sits behind the authentik SSO gate** (OIDC proxy outpost, port 9301): the browser is redirected to the authentik login at `192.168.0.15:9002` until a session exists. Also available as `hands.robotics-lab.org` (re-pointed to the same target). |
+| **OpenHands root-admin agent** | `https://openhands.robotics-lab.org` | The single ops interface: an LLM agent that edits the infra repo, drives the lab MCP toolchain, and SSHes into spark/fermi/oppy. **Since 2026-12-21 the server runs on oppy** (migration runbook below); the SSO gate stays on shannon. **Since 2026-12-17 it sits behind the authentik SSO gate** (OIDC proxy outpost, port 9301): the browser is redirected to the authentik login at `https://authentik.robotics-lab.org` (domain form since the 2026-12-17 cutover) until a session exists. Also available as `hands.robotics-lab.org` (re-pointed to the same target). |
 | LiteLLM router | `https://llm.robotics-lab.org` → `:4000` | OpenAI-compatible front door to qwen4 on spark+oppy (qwen3.8 retired 2026-12-17). |
 | Web IDE (code-server) | *RETIRED 2026-12-18* | — | Use OpenHands at `https://openhands.robotics-lab.org` (authentik SSO) or SSH + local editor. The code-server container, proxy host, and authentik app were removed. |
 | Open WebUI | `https://ui.robotics-lab.org` → spark `:3000` | Chat UI, also pointed at the router. |
@@ -368,7 +368,7 @@ redirect contract is also persisted to Vault KV at
 
 ## OpenHands SSO gate (auth, 2026-12-17)
 
-`https://openhands.robotics-lab.org` is fronted by an authentik OIDC proxy outpost (`core_openhands_outpost`, `:9301`, image `ghcr.io/goauthentik/proxy:2026.8.2`). Login: browser → 302 to `http://192.168.0.15:9002/application/o/authorize/` → authentik session → callback → outpost session cookie. Full auth-object details (provider pk 7, `issuer_mode: global`, instance UUID, tokens) are in [mcp-auth-model.md](mcp-auth-model.md#2026-12-17-p02--openhands-sso-gate-authentik-oidc-outpost).
+`https://openhands.robotics-lab.org` is fronted by an authentik OIDC proxy outpost (`core_openhands_outpost`, `:9301`, image `ghcr.io/goauthentik/proxy:2026.8.2`). Login: browser → 302 to `https://authentik.robotics-lab.org/application/o/authorize/` (domain form since the 2026-12-17 cutover; formerly the raw IP) → authentik session → callback → outpost session cookie. Full auth-object details (provider pk 7, `issuer_mode: global`, instance UUID, tokens) are in [mcp-auth-model.md](mcp-auth-model.md#2026-12-17-p02--openhands-sso-gate-authentik-oidc-outpost).
 
 **If users hit `ERR_TOO_MANY_REDIRECTS` on the OpenHands host:**
 
