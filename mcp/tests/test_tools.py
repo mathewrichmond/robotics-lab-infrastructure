@@ -327,6 +327,22 @@ async def test_upsnap_power_requires_confirm_and_writes(backend):
         await m.upsnap_power_action("d1", "shutdown", confirm=True)
 
 
+async def test_upsnap_power_rejects_unknown_action(backend):
+    with pytest.raises(ValueError, match="action must be one of"):
+        await m.upsnap_power_action("d1", "explode", confirm=True)
+
+
+async def test_upsnap_power_uses_upsnap_api_route(backend, monkeypatch):
+    # Real UPSNap API: GET api/upsnap/<action>/<device-id> (not a PocketBase action)
+    monkeypatch.setattr(m, "ALLOW_WRITES", True)
+    backend.on("POST", "auth-with-password", 200, {"token": "upsnap-jwt"})
+    backend.on("GET", "api/upsnap/wake/", 200, {"id": "d1", "name": "spark"})
+    out = await m.upsnap_power_action("d1", "wake", confirm=True)
+    assert out == "wake dispatched for device d1"
+    method, _, path = backend.calls[-1]
+    assert method == "GET" and path == "api/upsnap/wake/d1"
+
+
 # -------------------------------------------------------------- prometheus --
 
 
