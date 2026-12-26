@@ -360,8 +360,11 @@ services:
       MLFLOW_TRACKING_URI: "http://mlflow:5000"
       MINIO_ENDPOINT: "http://minio:9000"          # Internal container name for MinIO access
       TRITON_NFS_PATH: "/triton_models"            # Mount point shared with Triton's model repository
-      TRITON_HTTP_URL: "${TRITON_HTTP_URL:-http://triton:8000}"  # Override for cross-host or proxied access
-      SPARK_OLLAMA_ENDPOINT: "http://192.168.0.163:11434"       # Spark DGX Ollama API for LLM hot-reload
+      # TRITON_HTTP_URL intentionally not set: dispatcher_service.py defaults to
+      # http://192.168.0.163:9000 (spark Triton, post-re-home). The old
+      # "http://triton:8000" default was unreachable from fermi (no shared Docker
+      # network across hosts) — override here only if Triton moves again.
+      SPARK_OLLAMA_ENDPOINT: ""                    # LEGACY — retired 2026-09-20 with Spark's Ollama; code ignores it (GGUF path no-ops). Blank = source of truth.
       AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-labadmin}
     # D3: AWS_SECRET_ACCESS_KEY (alias of the MinIO password) comes from /var/lab/gitops/fermi.env
     env_file:
