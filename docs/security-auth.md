@@ -152,3 +152,54 @@ user who logs in through authentik lands in Vault with a Vault token.
 > **Post-upgrade client-cache pitfall (2026-12-20):** Open WebUI serves the SPA from immutable, hash-named chunks, so any version bump invalidates every cached chunk reference. A browser still holding the previous build's shell (e.g. after the v0.11.4 → v0.14.3 bump) requests dead chunk hashes, gets 404s, and SvelteKit reload-loops forever — the UI hangs on the splash screen with a flickering favicon. This is purely client-side; the fix is a cache-bypassing hard reload (steps in the spark SETUP.md "Open WebUI stuck on the splash screen" troubleshooting entry).
 
 After any provider change, redeploy the owning stack (see the `lab-gitops` skill) — and for shannon, run `python3 ~/gateway-stack/auto_unseal.py` after a forced redeploy (Vault re-seals).
+
+## Integration coverage snapshot (2026-12-21 checkup)
+
+Live-verified against authentik (`authentik_apps` / `authentik_users` MCP tools) and NPM (`npm_hosts`) on 2026-12-21.
+
+### Integrated with unified auth (6 authentik applications)
+
+| App | Mechanism | Status |
+|---|---|---|
+| Open WebUI | native OIDC | ✅ integrated |
+| OpenHands | outpost proxy (forward-auth) | ✅ integrated — ⚠️ gateway path (`shannon.local:9301`) was timing on upstream at checkup while the container itself was healthy; see monitoring doc |
+| lab-mcp | native OAuth2 (device-grant for humans, per-client for machines) | ✅ integrated |
+| lab-mcp-openhands | native OAuth2 (dedicated machine client) | ✅ integrated |
+| MinIO Console | native OIDC — **STS/`mc`/S3-API clients only**, not the console login (release limitation, see caveat above) | ✅ partial by design |
+| LDAP Service | LDAP provider (bind auth for SSSD/PAM/ADM) | ✅ integrated |
+
+### NOT integrated — retains its own auth (intentional for now)
+
+These 14 NPM-fronted or node-local services still use their own credentials. Most are infrastructure planes where the app's own admin auth (or a master key) is the access boundary today; onboarding them is per-app work following the pattern in "Onboarding a new app" above:
+
+| Service | Current auth | Integration note |
+|---|---|---|
+| LiteLLM router | master key | has OIDC support in upstream; good proxy-mode candidate |
+| Portainer CE | local user/API key | no SSO in CE; outpost-proxy candidate (break-glass local admin must be kept) |
+| Prometheus | none (LAN-trust) | low value — read-only metrics; proxy-mode if exposure grows |
+| NPM admin UI | local account | keep local (bootstrapping dependency for the proxy plane itself) |
+| Vault UI | token-based | keep token-based; Vault's own auth method is the boundary |
+| UPSNap | PocketBase account | not on unified auth yet; power actions are MCP-gated in the meantime |
+| Dockge | local account | compose editor — proxy-mode candidate |
+| Homebridge | PIN | non-Lab service; leave |
+| pgAdmin | local account | DBA tool; proxy-mode candidate |
+| MLflow (fermi) | none | currently *broken* (probe/PGPASSWORD regression) — fix before considering SSO |
+| FiftyOne | none | proxy-mode candidate |
+| netdata | local/dashboard token | per-node daemon; low value |
+| Triton (http/grpc) | none | inference server; no user-facing login concept |
+| code-server (where present) | per-user VS Code auth | maps to LDAP users already via SSSD on Linux nodes |
+
+### Directory state at checkup
+
+- **3 real human accounts** (akadmin, labadmin, matr) + 1 test account (`mcp-tier-test2`) + 6 service accounts (3 `client_credentials` MCP clients + 3 outpost service-accounts). Service accounts are expected; the test account should be removed or clearly marked before real onboarding.
+
+## User onboarding readiness checklist
+
+Before adding real users:
+
+1. **Tier-group hygiene (the #1 gotcha).** MCP login and LDAP binds are gated on membership in the tier groups bound to the `ldap-service` app: `mcp-users`, `mcp-operators`, `mcp-admins` (and `lab-admins` additionally gates OpenHands). A user with a valid password but **no** tier-group membership gets a uniform 401 ("LDAP bind failed") — it looks like a bad password but is a group-access problem. Define the groups first, then add users to them.
+2. **Decide each new user's tier at creation time** — base tier (any tier-group member), operator (day-to-day inspection + container/power actions when writes enabled), admin (Vault read/write, root-equivalent; keep minimal).
+3. **Remove or repurpose `mcp-tier-test2`** so the directory has no ambiguous accounts once real users arrive.
+4. **Mint human MCP tokens via the device grant** (`scripts/lab-mcp-device-login.py`), not static tokens — static tokens are break-glass only and trip `LabMCPBreakGlassAuth` by design.
+5. **Browser SSO expectations:** only the outpost-proxy app (OpenHands) shares cookie SSO; native-OIDC apps each open their own session (see logout semantics above).
+6. **Do not proxy critical infrastructure through the outpost without a break-glass path** — if authentik or the outpost is down, proxy-mode apps are unreachable. Keep local admin accounts for Portainer, NPM, and Vault.
