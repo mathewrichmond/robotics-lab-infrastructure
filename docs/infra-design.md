@@ -9,15 +9,16 @@ This document provides a high-level architectural overview of the robotics-lab-i
 
 ## Architecture Summary
 
-The lab operates as a **three-tier infrastructure** with dedicated roles per physical node:
+The lab operates as a **four-node infrastructure** with dedicated roles per physical node:
 
 | Node | Hardware | Role | Key Services |
 | :--- | :--- | :--- | :--- |
-| **shannon.local** (192.168.0.15) | Mac Mini Intel i3 | Gateway / Identity / Secrets / **Agent Ops** | Nginx Proxy Manager, HashiCorp Vault, Authentik SSO/LDAP, Prometheus, Portainer CE + GitOps, **LiteLLM router `:4000` + OpenHands agent `:3001` (re-homed from spark 2026-10-06)**, Dockge, lab_mcp |
+| **shannon.local** (192.168.0.15) | Mac Mini Intel i3 | Gateway / Identity / Secrets / **Agent Ops** | Nginx Proxy Manager, HashiCorp Vault, Authentik SSO/LDAP, Prometheus, Portainer CE + GitOps, **LiteLLM router `:4000`, OpenHands SSO outpost `:9301`**, Dockge, lab_mcp |
 | **fermi.local** (192.168.0.148) | Asustor AS5404T NAS | Storage / Training | MinIO S3, MLflow Tracking, FiftyOne Viewer, Model Dispatcher, PostgreSQL |
-| **spark-902f.local** (192.168.0.163/.165) | NVIDIA DGX Spark | Inference / Compute | vLLM (+ LMCache), Triton (opt-in), Open WebUI, Vector Shipper, Netdata *(OpenHands retired here 2026-10-06 → shannon)* |
+| **spark-902f.local** (192.168.0.163/.165) | NVIDIA DGX Spark | Inference / Compute | vLLM (+ LMCache), Triton (opt-in), Open WebUI, Vector Shipper, Netdata *(OpenHands retired here 2026-10-06)* |
+| **oppy.local** (192.168.0.17/.156) | Ubuntu workstation, RTX 5090 | Inference / Agent Ops | vLLM (+ LMCache), **OpenHands agent `:3001`** (re-homed shannon → oppy 2026-12-21; SSO outpost stays on shannon `:9301`) |
 
-The lab operates a continuous training → serving → execution → feedback loop across Fermi (training/storage) and Spark (inference/compute). See [Pipeline Diagram](pipeline-diagram.md) for the full flow.
+The lab operates a continuous training → serving → execution → feedback loop across Fermi (training/storage), Spark + oppy (inference/compute), and shannon (gateway/agent ops). See [Pipeline Diagram](pipeline-diagram.md) for the full flow.
 
 ---
 

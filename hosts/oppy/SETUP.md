@@ -51,11 +51,11 @@ VLLM_LINEAR_BACKEND=triton
 VLLM_ENGRAM_CONFIG='{"disk_offload":true}'   # PLE table can't be pinned here (16–18 GiB single-pin ceiling)
 ```
 
-These values are defined in [hosts/oppy/.env](.env) **and** as git-safe defaults in [docker-compose.yml](docker-compose.yml) — for a GitOps deploy the compose defaults ARE the production values (see below), so change both together.
+These values are defined in the host-local `hosts/oppy/.env` (git-ignored; see [.env.template](.env.template)) **and** as git-safe defaults in [docker-compose.yml](docker-compose.yml) — for a GitOps deploy the compose defaults ARE the production values (see below), so change both together.
 
 ## Deployment: Portainer GitOps (current, 2026-10-06)
 
-The workload stack is deployed from `main` by the **`oppy-stack` GitOps workflow** (Portainer CE on shannon, 60 s poll). The local `docker compose` commands in this guide manage the SAME project because `docker-compose.yml` pins `name: oppy-stack`.
+The workload stack is deployed from `main` by the **`oppy-stack` GitOps workflow** — deliberate promotes only (peg `oppy=main`: every promote deploys the tip of `main`; the merge does not deploy by itself and the old 60 s poll is permanently paused — see [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md)). The local `docker compose` commands in this guide manage the SAME project because `docker-compose.yml` pins `name: oppy-stack`.
 
 Hard rules for this file (violating any of them takes vLLM down on the next 60 s sync):
 
@@ -170,8 +170,7 @@ Until then, leave the profile off. Do not treat the A2000 as a live part of the 
 
 - [hosts/oppy/docker-compose.yml](docker-compose.yml) — GitOps workload artifact (project `oppy-stack`)
 - [hosts/oppy/agent-compose.yml](agent-compose.yml) — Portainer edge agent (project `oppy-agent`, D4)
-- [hosts/oppy/.env](.env)
-- [hosts/oppy/.env.template](.env.template)
+- `hosts/oppy/.env` — host-local, git-ignored; committed template: [hosts/oppy/.env.template](.env.template)
 - [hosts/oppy/vllm-entrypoint.sh](vllm-entrypoint.sh)
 - [docs/scaling-inference-nodes.md](../../docs/scaling-inference-nodes.md)
 - [hosts/oppy/config/litellm-config.yaml](config/litellm-config.yaml) — ⚠ retired 2026-12-17 (stale qwen3.8 lanes); production router config is [hosts/shannon/services/litellm/config.yaml](../shannon/services/litellm/config.yaml)
