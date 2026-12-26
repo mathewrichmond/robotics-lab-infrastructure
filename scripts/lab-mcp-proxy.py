@@ -19,7 +19,10 @@ Configuration (env):
     LAB_MCP_PROXY_STATUS   human-readable auth status file for tooling/logs
                            (default ~/.copilot/lab-mcp-auth-status.txt)
     LAB_MCP_DEVICE_URL     device authorization endpoint
-    LAB_MCP_TOKEN_URL      token endpoint
+                           (default https://authentik.robotics-lab.org/...  — the
+                           device-approval URL is rewritten to this origin so the
+                           browser challenge uses the hostname, not the IP)
+    LAB_MCP_TOKEN_URL      token endpoint (same domain default)
     LAB_MCP_SCOPE          default "openid profile" (profile => groups claim => tiers)
     LAB_MCP_MACHINE        "1" to mark the cached token as a machine credential
                            (expired machine tokens re-mint via client_credentials
@@ -54,8 +57,8 @@ DEFAULT_MCP_URL = "http://shannon.local:9100/mcp"
 DEFAULT_OAUTH_ENV = os.path.join(HOME, ".copilot", "lab-mcp-oauth.env")
 DEFAULT_TOKEN_FILE = os.path.join(HOME, ".copilot", "lab-mcp-tokens.json")
 DEFAULT_STATUS_FILE = os.path.join(HOME, ".copilot", "lab-mcp-auth-status.txt")
-DEFAULT_DEVICE_URL = "http://192.168.0.15:9002/application/o/device/"
-DEFAULT_TOKEN_URL = "http://192.168.0.15:9002/application/o/token/"
+DEFAULT_DEVICE_URL = "https://authentik.robotics-lab.org/application/o/device/"
+DEFAULT_TOKEN_URL = "https://authentik.robotics-lab.org/application/o/token/"
 DEFAULT_SCOPE = "openid profile"
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
@@ -88,6 +91,43 @@ def _open_browser(url: str) -> None:
         log("opened approval URL in default browser (LAB_MCP_NO_BROWSER=1 to disable)")
     except OSError:
         pass
+
+
+def browser_authority(cfg_url: str) -> str:
+    """Origin (scheme://host[:port]) the human-facing browser approval URL should
+    use, derived from the configured device URL.
+
+    authentik builds `verification_uri_complete` from its own request metadata,
+    so even when we call it by hostname it may still hand back an IP-based URL.
+    Password managers match saved credentials by origin, so we rewrite the
+    approval URL's origin back to the configured one (the canonical form is
+    https://authentik.robotics-lab.org). Operator overrides that point straight
+    at an IP (break-glass paths) keep the IP form untouched."""
+    host = (urllib.parse.urlparse(cfg_url).hostname or "").lower()
+    if not host or host[0].isdigit() or ":" in host:
+        return ""  # IP literal (or unparseable): deliberately not rewritten
+    try:
+        p = urllib.parse.urlparse(cfg_url)
+        port = p.port
+        return "{}://{}:{}".format(p.scheme, host, port if port and port != 443 else 443)
+    except ValueError:
+        return ""
+
+
+def rewrite_verify_url(url: str, authority: str) -> str:
+    """Rewrite an authentik device-verification URL's scheme+host to the browser
+    authority. Fail-open: unparseable input is returned unchanged so a broken
+    rewrite can never wedge the device flow."""
+    if not url or not authority:
+        return url
+    try:
+        p = urllib.parse.urlsplit(url)
+        if not p.scheme or not p.netloc:
+            return url
+        a = urllib.parse.urlsplit(authority)
+        return url.replace(p.scheme + "://" + p.netloc, a.scheme + "://" + a.netloc, 1)
+    except ValueError:
+        return url
 
 
 def load_client_creds(env_path: str) -> tuple[str, str]:
@@ -141,6 +181,8 @@ class TokenManager:
         self.cid, self.csec = creds
         self.device_url = device_url
         self.token_url = token_url
+        # Origin the human approval URL should present to the browser ("" = keep as-is)
+        self.browser_auth = browser_authority(device_url)
         self.scope = scope
         self.device_timeout = device_timeout
         self.lock = threading.Lock()
@@ -254,7 +296,9 @@ class TokenManager:
         resp = _post_form(self.device_url, {"client_id": self.cid, "scope": self.scope})
         if "device_code" not in resp:
             raise RuntimeError(f"device endpoint error: {resp.get('error_description', resp)}")
-        verify_url = resp.get("verification_uri_complete") or resp.get("verification_uri", "")
+        verify_url = rewrite_verify_url(
+            resp.get("verification_uri_complete") or resp.get("verification_uri", ""),
+            self.browser_auth)
         expires = int(resp.get("expires_in", 60))
         interval = max(int(resp.get("interval", 5) or 5), 5)
         log("device approval required — open within ~%ds:" % expires)
