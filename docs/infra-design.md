@@ -35,6 +35,12 @@ The lab operates a continuous training → serving → execution → feedback lo
 - **[Closed-Loop AI Pipeline](pipeline-diagram.md)** — Mermaid diagram of the training → serving → execution → feedback loop with webhook-driven model hot-reload
 - **[Gateway Operational Manual](gateway-manual.md)** — Step-by-step operational procedures for shannon.local (Colima, Vault unsealing, Docker stack lifecycle)
 
+### Agent Knowledge & Automation
+- **[Skills index](../.claude/skills/README.md)** — `.claude/skills/` is the single source of truth for agent knowledge (all three interfaces — VS Code/Copilot, OpenHands, Open WebUI — read it from the repo). Start with `lab-dev-workflow` (the full dev loop incl. promote + verify), then `lab-services-mcp` for MCP access.
+- **[OpenHands microagent](../hosts/shannon/services/openhands/mcpconfig/microagents/lab-ops.md)** — Always-active context for the OpenHands lab-ops agent. Not live from the repo; sync to `~/gateway-stack/services/openhands/mcpconfig/microagents/` on the gateway host after edits.
+- **[MCP server & README](../mcp/README.md)** — The lab-mcp endpoint (`http://shannon.local:9100/mcp`), tool inventory, and role/tier model behind all skills.
+- **[CI/CD & deployment contract](ci-dag-deployment.md)** — Peg model v2: merges deploy nothing; promotes ship changes; probes verify.
+
 ### Infrastructure as Code Reference
 - **Ansible Playbooks** (`provisioning/ansible/playbook.yml`) — Orchestrates gateway + compute + storage groups via roles
 - **Group Variables** (`provisioning/ansible/group_vars/*.yml`) — Canonical source for fermi_directories (7 entries with CoW flags), colima resource limits, gateway directory ledger

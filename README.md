@@ -162,6 +162,8 @@ Once these local snapshots are dropped onto your host filesystems, you can confi
 
 ## Complete Service Inventory
 
+> Canonical, always-current registry: [docs/service-registry.md](docs/service-registry.md). The snapshot below is a quick reference — if it ever disagrees, the registry wins.
+
 ### Shannon (Primary Lab Node)
 | Service | Port(s) | Description |
 |---------|---------|-------------|
@@ -406,37 +408,3 @@ The `chattr +C` command only applies to **empty** directories. To ensure proper 
 | `onboard-node.yml` | Full node onboarding with SSSD, Docker, Wake-on-LAN, and Portainer Edge Agent |
 | `validate-storage.yml` | Storage validation to verify Btrfs CoW attributes are correctly set |
 
----
-
-## Complete Service Inventory
-
-### Shannon (Primary Lab Node)
-| Service | Port(s) | Description |
-|---------|---------|-------------|
-| Portainer | 9000, 9443 | Container management UI |
-| Nginx Proxy Manager | 80, 81, 443 | Reverse proxy for services with Let's Encrypt certificates |
-| Vault | 8200, 8201 | Secure credential and API token engine |
-| Prometheus | 9090 | Monitoring and metrics aggregation |
-| Authentik | 9000, 9002, 9443, 9445 | Identity provider with PostgreSQL backend |
-| UpSnap | Host network | Green power control plane for Wake-on-LAN |
-| Uptime Kuma | N/A | Centralized health and uptime alerting |
-
-### Fermi (NAS Node)
-| Service | Port(s) | Description |
-|---------|---------|-------------|
-| PostgreSQL | 5432 | Main database for lab services |
-| pgAdmin | 80 | Database administration UI |
-
-### Spark-902f (AI/ML Node)
-| Service | Port(s) | Description |
-|---------|---------|-------------|
-| Ollama | 11434 | Local LLM runtime |
-| OpenWebUI | 3000 | Web interface for Ollama models |
-| Netdata | 19999 | Real-time hardware, thermal, and VRAM monitoring |
-
-### Infrastructure Services
-| Service | Port(s) | Description |
-|---------|---------|-------------|
-| SSSD | N/A | System Security Services Daemon for centralized identity |
-| LDAP Outpost | 389, 6636 | Authentik LDAP service for authentication |
-| Portainer Edge Agent | 9001 | Agent for remote host management |
