@@ -34,7 +34,9 @@ last deployed state), not the deployment target:
   redeploys, alert issue FIRST. Never rewrites `main` history. The node stays
   pinned until `ci-node-mode.sh <node> --mode main` clears the pin.
 
-Changes to code still go through a PR (`ci-pr-validate.yml` gates every PR);
+Changes to code still go through a PR (`ci-pr-validate.yml` gates every PR;
+`lifecycle-validate.yml` additionally checks compose files, `labctl.sh`, and
+the ansible playbook when those paths change — neither deploys);
 merging lands the code, and a promote ships it to whichever nodes you choose
 (shannon LAST fleet-wide). Portainer CE on shannon remains the deploy engine:
 a **GitOps source** (`lab-infra`) + one **GitOps workflow per host** (artifact

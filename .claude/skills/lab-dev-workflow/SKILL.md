@@ -19,12 +19,22 @@ common agent failure in this lab. A change is only done when it is either
    (`feat(...)`, `fix(ci)`, `docs(...)`) with the
    `Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`
    trailer unless the user says otherwise.
-2. **PR.** Open a pull request. `.github/workflows/ci-pr-validate.yml` gates
-   every PR (bash syntax, compose parse, probes/manifest sanity) — it runs on
-   docs-only PRs too. Fix red checks before requesting merge.
+2. **PR.** Open a pull request. Two checks gate every PR — fix red checks
+   before requesting merge:
+   - `.github/workflows/ci-pr-validate.yml` — bash syntax, compose parse,
+     probes/manifest sanity. Deliberately has NO paths-ignore: it runs on
+     docs-only PRs too (a required status check must never be skipped).
+   - `.github/workflows/lifecycle-validate.yml` — when the PR touches
+     `hosts/**/*compose*.yml`, `scripts/labctl.sh`,
+     `scripts/validate-composes.sh`, or the ansible playbook: compose
+     validation for every file in the repo, shellcheck on changed scripts
+     (fatal; repo-wide is advisory), `labctl` syntax + ansible syntax check.
 3. **Merge.** Landing the PR puts code on `main`. **Nothing deploys.** No
    timer, no poll, no auto-deploy exists — the Portainer GitOps source poll is
-   deliberately paused.
+   deliberately paused. Two push-to-main workflows exist and neither deploys:
+   `build-images.yml` (auto when `ci/images.manifest` or a tracked Dockerfile
+   changes — pre-builds into the lab registry) and `lifecycle-validate.yml`
+   (compose/script lint). Full workflow map below.
 4. **Promote — pick the path for your interface:**
    - **Agents (VS Code/Copilot with lab-gateway MCP, OpenHands):** call the
      MCP tool `deploy_promote(node, sha?, confirm=true)` on
@@ -56,6 +66,24 @@ common agent failure in this lab. A change is only done when it is either
    (operator-only — NOT available over MCP; ask the user). A `git revert` on
    `main` does NOT undeploy anything. Full contract:
    [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md).
+
+## GitHub Actions workflow map
+
+| Workflow | Trigger | What it does | Deploys? |
+|---|---|---|---|
+| `ci-pr-validate.yml` | every PR to `main` | validate/build-sanity gate (bash, compose parse, probes/manifest). No paths-ignore — runs even on docs-only PRs. | No |
+| `lifecycle-validate.yml` | PRs + push to `main` touching composes/`labctl.sh`/ansible | compose validation repo-wide, shellcheck (changed=fatal, repo-wide=advisory), ansible syntax check | No |
+| `build-images.yml` | push to `main` touching `ci/images.manifest`, `scripts/ci-build-images.sh`, `mcp/**`, `hosts/fermi/services/mlflow/**`; + manual dispatch | hash-gated pre-build/push of images to the lab registry `192.168.0.15:5000/lab/*` (warm cache before a promote, recover after a registry reset) | No — images only |
+| `promote.yml` | workflow_dispatch only (humans via `gh`/UI; MCP `deploy_promote` starts it) | **the only path that puts code on a host**: validate → build → repin `deploy/<node>` + redeploy → probe → record mode (pin back on failure) | **YES** |
+| `ci-deploy.yml` | workflow_dispatch only (DEPRECATED) | manual validate+build escape hatch over `main`; kept for sanity checks / warming the image cache. Does NOT deploy. | No |
+
+Rules of thumb: a promote failing or a node out of sync → `lab-gitops`.
+Image gotcha: `build-images.yml` only auto-fires on its trigger paths — the
+auto-build rows today are `mcp/` and `hosts/fermi/services/mlflow/` (plus
+manifest/script changes). Changing the dispatcher Dockerfile or any other
+local-build context on `main` does NOT auto-rebuild; force it with
+`gh workflow run build-images.yml` (hash-gated, near-free when unchanged)
+before the next promote, or the host will keep running the old image.
 
 ## When a promote is NOT needed
 
