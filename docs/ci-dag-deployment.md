@@ -195,9 +195,12 @@ Flags: `--dry-run`, `--no-deploy`, `--no-issue`, `--to <sha>`.
   missing; `mirror` rows push only when the tag is missing (promote runs are
   near-free).
 - Standalone workflow `.github/workflows/build-images.yml` (push on
-  manifest/Dockerfile changes + manual dispatch) for pre-building before a
-  promote or recovering after a registry reset — same engine the promote build
-  stage uses.
+  `ci/images.manifest`, `scripts/ci-build-images.sh`, `mcp/**`,
+  `hosts/fermi/services/mlflow/**` + manual dispatch) for pre-building before
+  a promote or recovering after a registry reset — same engine the promote
+  build stage uses. Its push paths only cover the `mcp/` and mlflow contexts;
+  a change to another `local` context (e.g. `hosts/fermi/services/dispatcher`)
+  does NOT auto-rebuild — force it with `gh workflow run build-images.yml`.
 - Registry: `192.168.0.15:5000/lab/*` (D11).
 
 ## What happened to the old pieces
