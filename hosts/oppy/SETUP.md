@@ -57,7 +57,7 @@ These values are defined in the host-local `hosts/oppy/.env` (git-ignored; see [
 
 The workload stack is deployed from `main` by the **`oppy-stack` GitOps workflow** — deliberate promotes only (peg `oppy=main`: every promote deploys the tip of `main`; the merge does not deploy by itself and the old 60 s poll is permanently paused — see [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md)). The local `docker compose` commands in this guide manage the SAME project because `docker-compose.yml` pins `name: oppy-stack`.
 
-Hard rules for this file (violating any of them takes vLLM down on the next 60 s sync):
+Hard rules for this file (violating any of them takes vLLM down on the next promote redeploy):
 
 - **No relative binds.** The workflow stages ONLY `hosts/oppy/docker-compose.yml`; a `./…` bind resolves against a nonexistent file, the deploy tears down the running project, then fails to create the new containers. Use `${LAB_REPO_DIR:-/home/labadmin/src/robotics-lab-infrastructure}/hosts/oppy/…` absolute paths (same as spark-902f). This exact mistake caused the 2026-10-06 incident (vLLM down from 09:50 until the binds were fixed).
 - **No variables without a git-safe default** — no `.env` travels with a GitOps deploy (D3). Every `${VAR}` must carry a `:-default` where the default IS the production value.
@@ -163,7 +163,7 @@ Until then, leave the profile off. Do not treat the A2000 as a live part of the 
 | `modelopt` loader errors | Ensure the path is the local NVFP4 checkpoint, not the NFS FP8 model |
 | 100 GbE missing from host config | Check the live interface: `ip -brief addr show` and confirm `192.168.0.156` is on `enp65s0f1np1` |
 | `docker` permission errors | Add `labadmin` to the `docker` group and re-login |
-| vLLM disappears minutes after a commit to `main` | The GitOps deploy of the new artifact failed (2026-10-06 pattern: network+volume created, zero containers, old project torn down). Audit the commit for the three compose rules above (relative binds, missing git-safe defaults, agent in the workload). Fix-forward on `main`; the next 60 s sync redeploys. |
+| vLLM disappears minutes after a promote | The GitOps deploy of the new artifact failed (2026-10-06 pattern: network+volume created, zero containers, old project torn down). Audit the deployed commit for the three compose rules above (relative binds, missing git-safe defaults, agent in the workload). Fix-forward on `main`; the next promote redeploys. |
 | Edge agent not registered in Portainer | It is the `oppy-agent` project (agent-compose.yml + `.env` in `/home/labadmin/oppy-agent/` on the host) — `docker compose -f agent-compose.yml up -d` there. It must never be added back into `docker-compose.yml` (D4). |
 
 ## Related files
