@@ -65,7 +65,7 @@ common agent failure in this lab. A change is only done when it is either
 6. **Roll back if a deploy is bad:** `scripts/ci-rollback.sh <node>`
    (operator-only — NOT available over MCP; ask the user). A `git revert` on
    `main` does NOT undeploy anything. Full contract:
-   [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md).
+   [docs/ci-dag-deployment.md](../../../docs/ci-dag-deployment.md).
 
 ## GitHub Actions workflow map
 
@@ -122,9 +122,9 @@ before the next promote, or the host will keep running the old image.
 - [`lab-portainer-containers`](../lab-portainer-containers/SKILL.md) +
   [`lab-prometheus-monitoring`](../lab-prometheus-monitoring/SKILL.md) — the
   post-deploy verification tools.
-- [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md) — the live
+- [docs/ci-dag-deployment.md](../../../docs/ci-dag-deployment.md) — the live
   deployment contract (operator runbook, failure semantics, image build
-  contract). [docs/gitops-central-ops-plan.md](../../docs/gitops-central-ops-plan.md)
+  contract). [docs/gitops-central-ops-plan.md](../../../docs/gitops-central-ops-plan.md)
   is historical (superseded deploy model) — design context only.
 - Image changes: every compose image ref must be served by the lab registry
   (`192.168.0.15:5000`) and re-pushed after any Dockerfile change BEFORE the

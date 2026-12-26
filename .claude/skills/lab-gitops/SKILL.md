@@ -46,8 +46,8 @@ that host's edge endpoint), but the source's 60 s poll is **PAUSED permanently**
 redeploys issued by a promote. Do NOT resume the poll. Manual escape hatch:
 `scripts/ci-redeploy.sh <node>` on shannon, then `scripts/ci-postdeploy-tests.sh
 --node <node>`. Contract:
-[docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md);
-original design + cutover history: [docs/gitops-central-ops-plan.md](../../docs/gitops-central-ops-plan.md).
+[docs/ci-dag-deployment.md](../../../docs/ci-dag-deployment.md);
+original design + cutover history: [docs/gitops-central-ops-plan.md](../../../docs/gitops-central-ops-plan.md).
 
 **Live state:** all five workflows LIVE: `spark-stack`, `fermi-stack`,
 `oppy-stack`, `shannon-stack` (local endpoint, control plane split out to
@@ -108,4 +108,4 @@ loopback/bridge access works; GitOps is unaffected — the agent is outbound).
 
 ## Cutover / rollback contract (operator actions — agents should NOT run these)
 
-Cutover order matters (a workflow, once created, is live): refresh agent key → seed env file → stop the old project → let GitOps deploy. Rollback of a bad deploy: `scripts/ci-rollback.sh <node>` pins that node at its previous `deployments/pegs.env` recorded state (`--to <sha>` to pick a specific one), redeploys, runs the probe suite, and files an alert issue FIRST — `main` history is never rewritten, and a `git revert` on `main` does NOT undeploy anything. The node stays pinned until `scripts/ci-node-mode.sh <node> --mode main` clears the pin. Full runbook: [docs/ci-dag-deployment.md](../../docs/ci-dag-deployment.md). Write-path tools for cutover are deliberately absent from the MCP server — humans do cutover; promote/rollback are scripted. **The one exception (2026-12-19):** *promote* is available to developer-tier agents via the MCP `deploy_promote` tool (least-privilege Actions-only GitHub token, `confirm=true` per call) — agents may deploy, but rollback, cutover, and mode changes remain operator-only.
+Cutover order matters (a workflow, once created, is live): refresh agent key → seed env file → stop the old project → let GitOps deploy. Rollback of a bad deploy: `scripts/ci-rollback.sh <node>` pins that node at its previous `deployments/pegs.env` recorded state (`--to <sha>` to pick a specific one), redeploys, runs the probe suite, and files an alert issue FIRST — `main` history is never rewritten, and a `git revert` on `main` does NOT undeploy anything. The node stays pinned until `scripts/ci-node-mode.sh <node> --mode main` clears the pin. Full runbook: [docs/ci-dag-deployment.md](../../../docs/ci-dag-deployment.md). Write-path tools for cutover are deliberately absent from the MCP server — humans do cutover; promote/rollback are scripted. **The one exception (2026-12-19):** *promote* is available to developer-tier agents via the MCP `deploy_promote` tool (least-privilege Actions-only GitHub token, `confirm=true` per call) — agents may deploy, but rollback, cutover, and mode changes remain operator-only.
