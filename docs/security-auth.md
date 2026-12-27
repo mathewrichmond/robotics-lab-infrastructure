@@ -60,7 +60,7 @@ Web apps and services are onboarded into authentik with one of **three integrati
 >
 > For both, the outpost gate is the access control and the app's own login is functional; this is intentional, not a regression. Do not "fix" it by forcing SSO — upgrade the app (if a version adds header trust) or leave as-is.
 >
-> **Wave-1 live state:** the repo side is landed (`sso_outpost` service, `sso_status` MCP tool, CI probes); the authentik objects + NPM reroute are operator steps — [remote-ops-runbook.md](remote-ops-runbook.md) §"Admin-plane SSO — wave 1". Until that runbook completes, `sso_status` will report the apps missing; that is expected, not a regression.
+> **Wave-1 live state (verified 2026-12-27):** the repo side is landed (`sso_outpost` service, `sso_status` MCP tool, CI probes) and the authentik objects exist. Dockge (`dockge.robotics-lab.org`, NPM rule 5), Prometheus (rule 4), Vault (rule 1) and proxy (rule 6) route through the outpost and are gated end-to-end; Portainer OAuth login is verified working, but NPM rule 3 still forwards `portainer.robotics-lab.org` **raw** to `:9000` instead of `:9302`, so the domain-level gate is not yet in place (the outpost itself is correctly configured for the domain — the reroute is a pending NPM rule edit). The NPM API is down ([remote-ops-runbook.md](remote-ops-runbook.md) §"NPM API outage"), so reroutes are operator-only (NPM UI or after API recovery); tracked in issue #102.
 
 ### Browser-facing authority: the domain, never the IP (2026-12-18)
 
