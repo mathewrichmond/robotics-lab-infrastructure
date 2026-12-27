@@ -293,13 +293,19 @@ services:
     restart: unless-stopped
     # Durable guard against PID/thread exhaustion leaking into the shared Colima VM.
     # Observed re-leak (up to ~159k PIDs) starved Postgres fork slots ("could not fork … Resource temporarily unavailable").
-    # Hard-cap this container's process+thread count so a leak can't take down other services.
+    # Hard-cap this container's process count so a leak can't take down other services.
+    # 2026-12-27: upsnap ping/scan children are `timeout`-wrapped execs that exit without
+    # being reaped when its Go supervisor misses SIGCHLD; at pids=4096 the zombies filled
+    # the cap within ~30 min and every exec failed ("fork/exec /bin/sh: resource temporarily
+    # unavailable"). Colima's VM (Ubuntu 24.04, systemd) does not reap container
+    # orphans, so the zombies accumulate inside the container. 65536 makes a leak a
+    # non-event (VM threads-max is 159810); the cap still exists purely as a last resort.
     ulimits:
-      nproc: 4096
+      nproc: 65536
     deploy:
       resources:
         limits:
-          pids: 4096
+          pids: 65536
     volumes:
       - /Users/labadmin/gateway-data/upsnap:/app/pb_data  # durable host bind (2026-12-21); was named volume gateway-stack_upsnap_data. An earlier /var/gateway-data bind desynced on Colima SSHFS (2026-09-13) — ~/gateway-data is the virtiofs tree that has stayed durable since.
       - /Users/labadmin/gateway-data/upsnap-keys:/keys:ro   # Break-glass SSH key (/keys/maint) for remote poweroff of Spark/Fermi (2026-12-21: durable host bind; was named volume gateway-stack_upsnap_keys). Reseed after swapping the key with `docker run --rm -v gateway-stack_upsnap_keys:/k -v ~/.ssh/labadmin-maintenance:/local:ro alpine sh -c 'cp /local /k/maint && chmod 600 /k/maint'` then `cp -a /Users/labadmin/gateway-data/upsnap-keys/. <volume-mount>` — or simpler: place the key directly at ~/gateway-data/upsnap-keys/maint mode 600.
