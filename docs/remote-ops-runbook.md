@@ -338,6 +338,41 @@ the LAN throughout — never firewall them as part of this work.
    `sso_outpost` container can stay up harmlessly; delete it only with
    `docker compose` semantics (a promote), never an ad-hoc `docker rm`.
 
+## Upsnap — bring-up + authentik integration (done 2026-12-27)
+
+Upsnap (gateway compose service `upsnap`, PocketBase-based UPS/NIC monitor on
+`:8090`, data volume `upsnap_data`) is now fully up: store re-seeded (8
+devices + 8 service ports), bootstrap superuser created, MCP tools
+`upsnap_devices`/`upsnap_ports`/`upsnap_power_action` verified end-to-end
+(wake dispatched + "Wake triggered" in container logs), and the domain is
+behind the Admin Plane outpost (wave-2 proxy app, slug `upsnap`, provider
+"Upsnap Proxy" pk 56, client_id `KC6UBMH0w1HfysJzxgBtID4xfekjXwPIBLhrO8iL`).
+NPM rule 9 → `192.168.0.15:9302`; raw `:8090` remains break-glass (and is
+what the MCP tools scrape). Details in [security-auth.md](security-auth.md)
+§SSO matrix. Two operational gotchas found the hard way:
+
+* **Zombie-PID leak (fixed in PR #106):** upsnap wraps every ping command in
+  `timeout` and its Go supervisor never reaps children, so
+  `[timeout] <defunct>` zombies accumulate (~4k/h). The container's pids
+  cgroup limit (was 4096) fills in ~30 min and `docker exec` starts failing
+  with `fork/exec /bin/sh: resource temporarily unavailable` lab-side. The
+  compose now sets `ulimits.nproc` + `deploy.resources.limits.pids` to
+  **65536**; verify headroom with
+  `docker exec upsnap sh -c 'ls /proc/1/task/1/children | wc -w'` (should
+  stay well under the cap; `docker restart upsnap` clears the leak as a
+  stopgap).
+* **API-created providers need the outpost m2m row:** POSTing
+  `/api/v3/providers/proxy/` with `outpost_set` set in 2026.8.2 silently
+  does NOT create the `authentik_outposts_outpost_providers` m2m row —
+  the outpost then never loads the app (`400 no app for hostname`). PATCH
+  of `outpost_set` is also silently ignored. Check with
+  `GET /api/v3/providers/proxy/<pk>/` (`outpost_set` must be non-empty);
+  if empty, insert the row directly
+  (`INSERT INTO authentik_outposts_outpost_providers (outpost_id, provider_id)`
+  via `docker exec authentik_postgres psql`) and `docker restart
+  core_sso_outpost` to force a config reload. The outpost's own refresh
+  interval is 300 s, so a restart is the fast path.
+
 ## Vault OIDC — reproduction runbook (operator)
 
 Vault authenticates users through its **`jwt` auth method** pointed at an
