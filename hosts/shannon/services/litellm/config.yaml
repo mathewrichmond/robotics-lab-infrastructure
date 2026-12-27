@@ -95,12 +95,13 @@ litellm_settings:
   # onto Qwen4's off|low|high|xhigh scale and drops unknown values.
   #
   # Completion-window guard (added 2026-12-18): clients tune
-  # max_completion_tokens to spark's 256K window (262144); oppy's 96K
-  # max_model_len hard-rejects the sum with a 400 LiteLLM won't fail over
+  # max_completion_tokens to spark's 256K window (262144); oppy's
+  # max_model_len (71680 since the 2026-12-20 re-fit, was 98304)
+  # hard-rejects the sum with a 400 LiteLLM won't fail over
   # ("No fallback was attempted"). This callback (plugins/
   # completion_window_guard.py) pre-call clamps max_completion_tokens /
   # max_tokens so prompt+completion fits the SMALLEST window in the group
-  # (oppy's 98304), making every request valid on both nodes. Prompt-side
+  # (oppy's 71680), making every request valid on both nodes. Prompt-side
   # overflow stays the pre-call context check's job (routes those to spark).
   #
   # Inference telemetry (added 2026-12-22, Phase 1 metadata-only): this

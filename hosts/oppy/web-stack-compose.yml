@@ -157,7 +157,7 @@ services:
       - /home/labadmin/.ssh:/config/ssh:ro
     environment:
       TZ: America/Los_Angeles
-      LLM_MODEL: ${OPENHANDS_LLM_MODEL:-openai/qwen3.8}
+      LLM_MODEL: ${OPENHANDS_LLM_MODEL:-openai/qwen4}  # qwen3.8 lane retired 2026-12-17
       LLM_API_BASE: http://litellm:4000/v1
       LLM_API_KEY: ${LITELLM_MASTER_KEY:?set in .env}
       LLM_NATIVE_TOOL_CALLING: "true"
