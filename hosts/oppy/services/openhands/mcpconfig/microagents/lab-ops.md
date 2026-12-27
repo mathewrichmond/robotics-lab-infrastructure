@@ -87,3 +87,7 @@ are DGX compute; shannon is this gateway.
   AND containers are Running/Healthy — merged-but-not-deployed is the classic
   agent failure; don't report done until the change is live and verified.
 - If something looks destructive, state the blast radius and ask before proceeding.
+- Never re-run an identical command expecting a different answer. If a command
+  returns no new information, change approach: read the file directly, grep a
+  different symbol, or state the finding and move on. Repeating the same action
+  is how runs get killed by the loop detector (`AgentStuckInLoopError`).
