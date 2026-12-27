@@ -237,7 +237,18 @@ This is the same failure class as the 2026-10-05 incident (see
 else in the wave-1 SSO work depends on them (the `sso_outpost` cutover uses
 NPM UI edits, not the API).
 
-## Admin-plane SSO — wave 1 (cutover runbook, pending operator)
+## Admin-plane SSO — wave 1 (cutover runbook; mostly done 2026-12-27 — step 7 reroutes remain)
+
+**Progress (verified 2026-12-27):** steps 1–6 are complete (outpost instance,
+providers, bindings all live; `sso_status` confirms dockge/prometheus OK).
+Step 7 is PARTIALLY done: NPM rules 5 (dockge), 4 (prometheus), 1 (vault), 6
+(proxy) → :9302 ✔. Remaining: NPM rule 3 still forwards
+`portainer.robotics-lab.org` raw to :9000 (outpost config for the domain is
+correct — probing :9302 with the portainer Host header 302s to authentik).
+`docker.robotics-lab.org` (rule 14, raw :5001) is a separate decision — see
+the note above and issue #102. The NPM API is down (§"NPM API outage"), so
+step 7 must be done via the NPM UI at `http://shannon.local:81` (UI + live
+proxy are unaffected) or after API recovery.
 
 **Goal:** authentik proxy SSO in front of Portainer, Dockge, and Prometheus
 (`portainer.robotics-lab.org`, `dockge.robotics-lab.org`,
