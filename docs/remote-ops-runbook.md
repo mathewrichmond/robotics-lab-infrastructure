@@ -373,6 +373,36 @@ what the MCP tools scrape). Details in [security-auth.md](security-auth.md)
   core_sso_outpost` to force a config reload. The outpost's own refresh
   interval is 300 s, so a restart is the fast path.
 
+### Upsnap native OIDC (wave 3, done 2026-12-27)
+
+Upsnap's own PocketBase OAuth2 now talks to authentik directly (the wave-2
+outpost forward-auth gate remains in front, so users authenticate twice by
+design — gate at the edge, then the PB "Log in with authentik (SSO)" button).
+
+- **authentik objects:** application `upsnap-oidc` (slug `upsnap`, pk
+  `645346b8-a7c9-48d4-98a9-42a381528c08`) with OAuth2 provider pk **57**
+  "Upsnap OIDC". Strict redirect URIs:
+  `https://upsnap.robotics-lab.org/api/oauth2-redirect` (+ http variant).
+  The wave-2 proxy provider pk 56 "Upsnap Proxy" stays active for the gate.
+- **PocketBase side:** the `users` collection oauth2 config (providers[0]:
+  name `oidc`, `mappedFields.username=username`, PKCE off,
+  `https://authentik.robotics-lab.org/application/o/{authorize,token,userinfo}/`)
+  was set via the superuser API
+  (`PATCH /api/collections/users` with an `oauth2` field). `GET` never
+  returns the client secret — if the token exchange ever 400s with
+  `invalid_client`, re-read the secret from provider pk 57 and re-PATCH.
+- **DNS gotcha (2026-12-27 incident):** PB's server-side token/userinfo
+  calls hung and surfaced as "Missing or invalid authentication." because
+  `authentik.robotics-lab.org` resolves to the PUBLIC IP (24.130.63.161)
+  which does not hairpin into the Colima VM — same split-horizon problem
+  `sso_outpost` documents. Fix: `extra_hosts:
+  ["authentik.robotics-lab.org:192.168.0.15"]` on the upsnap service
+  (PR #110). Verify reachability from inside the container:
+  `docker exec upsnap curl -sk -m 8 -o /dev/null -w "%{http_code}\n"
+  -X POST https://authentik.robotics-lab.org/application/o/token/ -d
+  "grant_type=client_credentials"` — a fast `400` means reachable;
+  `000`/hang means the pin is missing or wrong.
+
 ## Vault OIDC — reproduction runbook (operator)
 
 Vault authenticates users through its **`jwt` auth method** pointed at an

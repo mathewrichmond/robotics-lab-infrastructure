@@ -291,6 +291,13 @@ services:
     container_name: upsnap
     network_mode: host # Broadcasts WoL magic packets on the local VLAN
     restart: unless-stopped
+    # Split-horizon DNS pin (same rationale as sso_outpost): upsnap runs on host
+    # networking inside the Colima VM, whose upstream DNS returns the PUBLIC IP for
+    # robotics-lab.org (no LAN hairpin) — so PocketBase's OAuth2 token/userinfo
+    # calls to https://authentik.robotics-lab.org hang. Pin the domain to the LAN
+    # gateway. Needed for the native OIDC login (authentik app `upsnap-oidc`).
+    extra_hosts:
+      - "authentik.robotics-lab.org:192.168.0.15"
     # Durable guard against PID/thread exhaustion leaking into the shared Colima VM.
     # Observed re-leak (up to ~159k PIDs) starved Postgres fork slots ("could not fork … Resource temporarily unavailable").
     # Hard-cap this container's process count so a leak can't take down other services.
