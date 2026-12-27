@@ -303,8 +303,24 @@ services:
     volumes:
       - /Users/labadmin/gateway-data/upsnap:/app/pb_data  # durable host bind (2026-12-21); was named volume gateway-stack_upsnap_data. An earlier /var/gateway-data bind desynced on Colima SSHFS (2026-09-13) — ~/gateway-data is the virtiofs tree that has stayed durable since.
       - /Users/labadmin/gateway-data/upsnap-keys:/keys:ro   # Break-glass SSH key (/keys/maint) for remote poweroff of Spark/Fermi (2026-12-21: durable host bind; was named volume gateway-stack_upsnap_keys). Reseed after swapping the key with `docker run --rm -v gateway-stack_upsnap_keys:/k -v ~/.ssh/labadmin-maintenance:/local:ro alpine sh -c 'cp /local /k/maint && chmod 600 /k/maint'` then `cp -a /Users/labadmin/gateway-data/upsnap-keys/. <volume-mount>` — or simpler: place the key directly at ~/gateway-data/upsnap-keys/maint mode 600.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      # Idempotent superuser bootstrap on every start: the image entrypoint is
+      # [/app/upsnap] with cmd serve — without this wrapper a wiped/recreated pb_data
+      # silently falls back to the __pbinstaller@example.com account and any client
+      # using the canonical creds (same values the lab MCP server caches from its
+      # env) gets 401 until an operator runs `superuser upsert` by hand (seen
+      # 2026-12-26 after the corruption rebuild). UPSNAP_SUPERUSER_* come from the
+      # shared env file; empty values fall through to plain serve.
+      - |
+        if [ -n "$${UPSNAP_SUPERUSER_EMAIL:-}" ] && [ -n "$${UPSNAP_SUPERUSER_PASSWORD:-}" ]; then
+          /app/upsnap superuser upsert "$$UPSNAP_SUPERUSER_EMAIL" "$$UPSNAP_SUPERUSER_PASSWORD" || true
+        fi
+        exec /app/upsnap serve
     environment:
       - TZ=America/Los_Angeles
+    env_file:
+      - /var/lab/gitops/shannon.env   # provides UPSNAP_SUPERUSER_EMAIL/PASSWORD (canonical, Vault-rendered secret/upsnap)
 
   # --- HOMEKIT BRIDGE (HAP) — LOCAL IoT INTEGRATION ---
   homebridge:
