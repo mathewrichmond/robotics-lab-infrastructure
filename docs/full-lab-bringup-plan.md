@@ -1,10 +1,10 @@
 # Full Lab Bringup Plan & Progress Tracker
 
-## Status: IN PROGRESS — Phase 0 Complete (Shannon Gateway Recovery)  
-**Last Updated:** 2026-08-10  
+## Status: HISTORICAL — point-in-time bringup tracker (Phase 0 era)  
+**Last Updated:** 2026-08-10 (content); 2026-12 cleanup of retired services  
 **Goal:** Get all services running and integrated across ALL nodes so you can start ML research instead of infrastructure work.
 
-> **Superseded items (2026-10-06/07):** this is a point-in-time bringup tracker. The OpenHands rows are stale — OpenHands was **re-homed from spark to shannon** (`dev_openhands`, `openhands.robotics-lab.org`) and spark's `spark_openhands` TODO is **superseded / cancel**. The `router.robotics-lab.org` plan became `llm.robotics-lab.org` (LIVE on shannon :4000). Current service locations: `docs/service-registry.md`, `docs/proxy-mapping.md`, `docs/remote-ops-runbook.md`.
+> **HISTORICAL DOCUMENT (superseded).** This tracker was written during bringup (Phase 0, 2026-08). Every node has since been deployed and is managed through the GitOps/promote pipeline — the "Not yet deployed" statuses below are obsolete. For the **current** truth use: `docs/service-registry.md` (where everything runs now), `docs/proxy-mapping.md` (routing), `docs/remote-ops-runbook.md` (ops), `docs/ci-dag-deployment.md` (deploy contract). Key deltas since this doc was written: **Ollama is retired** (GGUF serving is gone; LLM serving = vLLM on spark + oppy behind the LiteLLM router `llm.robotics-lab.org` :4000; Triton is an opt-in profile on spark); **OpenHands moved spark → shannon → oppy** (now `dev_openhands` on oppy, :3001); `router.robotics-lab.org` became `llm.robotics-lab.org`. Keep this file for the original architecture rationale only.
 
 ---
 
@@ -13,8 +13,8 @@
 | Node | Hostname | IP | Role | OS | Services Currently Running |
 |------|----------|-----|------|-----|---------------------------|
 | **shannon.local** | 192.168.0.15 | Gateway / Identity / Secrets | macOS / Colima Runtime | ✅ Portainer, NPM Proxy, Prometheus (Vault recovering) | [Recovery Plan](./gateway-stack-recovery-plan.md) |
-| **fermi.local** | 192.168.0.148 | Storage / Training NAS | Asustor ADM Linux | ⬜ Not yet deployed — needs setup.sh | PostgreSQL, pgAdmin, MariaDB, MinIO S3, MLflow, FiftyOne, Model Dispatcher |
-| **spark-902f.local** | 192.168.0.163/.165 | Inference / Compute (DGX Spark) | Ubuntu Server Linux | ⬜ Not yet deployed — needs setup.sh | Triton, Ollama, Open WebUI, OpenHands, Vector Shipper, Netdata |
+| **fermi.local** | 192.168.0.148 | Storage / Training NAS | Asustor ADM Linux | ✅ Deployed (GitOps `fermi-stack`) | PostgreSQL, pgAdmin, MariaDB, MinIO S3, MLflow, FiftyOne, Model Dispatcher |
+| **spark-902f.local** | 192.168.0.163/.165 | Inference / Compute (DGX Spark) | Ubuntu Server Linux | ✅ Deployed (GitOps `spark-stack`) | Triton (opt-in), vLLM, Open WebUI, Vector Shipper, Netdata (Ollama retired; OpenHands moved to oppy) |
 | **oppy.local** | 192.168.0.17 (2.5GbE) / .156 100GbE data (DOWN — switches overheating, fan pending) | Second vLLM Inference Workstation (RTX 5090 32GB + A2000 12GB) | Ubuntu 26.04 (x86_64) — re-imaged from Windows 2026-10-01 | 🔄 First bring-up in progress (2026-10-01): NVIDIA driver + Docker done; sudo prereqs (nvidia docker runtime, docker group, Fermi NFS mount) + `hosts/oppy/setup.sh` pending; LiteLLM router (`--profile router`) + 100GbE link deferred | vLLM :8000 / metrics :9005 (5090), Netdata :19999, LiteLLM router :4000 (opt-in), OpenSSH :22, Portainer Edge (`oppy-edge-node-01`) |
 
 ### Pipeline Flow
@@ -34,12 +34,10 @@ flowchart LR
     subgraph "Serving Phase"
         H -- TensorRT .engine --> I[Triton Inference Server ports 9000/9001/9002 (opt-in profile)]
         H -- HF safetensors --> V[vLLM standalone server port 8000 + metrics 9005]
-        H -- GGUF Modelfile --> J[Ollama on Spark port 11434]
     end
     subgraph "Execution Phase"
         I --> K[Robots Execute Spatial/Planner Inference]
-        J --> L[Agents Execute LLM Tasks]
-        V --> L
+        V --> L[Agents Execute LLM Tasks]
         K --> A
         L --> M[Telemetry Feedback]
         M --> B
@@ -154,7 +152,7 @@ cd /path/to/robotics-lab-infrastructure/hosts/spark-902f
 cp .env.template .env && ${EDITOR:-nano} .env
 
 # Verify Ansible Vault has required secrets for compute node:  
-ansible-vault view ../provisioning/ansible/vars/vault.yml | grep -E 'minio_root|triton|ollama'    # Should show non-empty values matching Fermi's MINIO credentials!
+ansible-vault view ../provisioning/ansible/vars/vault.yml | grep -E 'minio_root|triton'    # Should show non-empty values matching Fermi's MINIO credentials!
 
 # CRITICAL: MinIO root user/password in Spark vars/vault.yml MUST match fermi/.env  
 # This enables Vector Shipper to authenticate with Fermi's S3 telemetry-mcap bucket for feedback loop
@@ -176,9 +174,9 @@ ansible-playbook -i inventory.ini playbook.yml --limit compute --tags compute
 |---------|------|-----|---------------------|----------|
 | vLLM standalone LLM server (spark_vllm) | 8000 / metrics 9005 | http://192.168.0.163:8000/v1/models | `curl -s http://localhost:8000/v1/models` → JSON with model list | [ ] TODO — weights must be pulled to Fermi NAS first; see SETUP.md "VLLM image pin" |
 | Triton Inference Server (spark_triton, opt-in profile) | 9000/9001/9002 | https://triton.robotics-lab.org | `curl http://localhost:9000/v2/health/ready` → `{"status":"READY"}` | [ ] TODO |
-| Ollama (spark_ollama) | 11434 | Internal only | `curl http://localhost:11434/api/tags` → JSON with model list | [ ] TODO |
+| ~~Ollama (spark_ollama)~~ | ~~11434~~ | — | *Retired — GGUF serving removed; LLM serving is vLLM + Triton* | [x] cancelled |
 | Open WebUI (spark_webui) | 3000/8080 | https://spark-admin.robotics-lab.org/ | Open browser — should show LLM dashboard login | [ ] TODO |
-| OpenHands Agent (spark_openhands) | 3001 | Internal only | `curl http://localhost:3001/health` → HTTP 200 "healthy" | [ ] TODO |
+| ~~OpenHands Agent (spark_openhands)~~ | ~~3001~~ | — | *Moved spark → shannon → oppy (`dev_openhands` on oppy, :3001)* | [x] cancelled |
 | Vector Shipper (spark_vector_shipper) | 514 | Internal only (syslog/telemetry) | Check logs for successful S3 sink connection to fermi MinIO | [ ] TODO |
 | Netdata (spark_netdata) | 19999 | http://spark-902f.local:19999/ | Open browser — should show GPU metrics dashboard | [ ] TODO |
 
@@ -193,8 +191,8 @@ docker logs spark_vector_shipper | grep "telemetry-mcap"    # Should log success
 # Verify Triton model repository is accessible via NFS mount from fermi:/volume1/model-mgr/weights  
 ls /mnt/nas/model_weights/    # Should show .engine files written by Model Dispatcher on fermi
 
-# Verify Open WebUI can reach Ollama locally (no external API calls)  
-docker logs spark_webui | grep "OLLAMA_BASE_URL"    # Should point to http://ollama:11434
+# Verify Open WebUI reaches the LLM router (no direct Ollama — retired)  
+docker logs spark_webui | grep -i "OPENAI_BASE_URL\|litellm"    # Should point at the LiteLLM router (llm :4000), not http://ollama:11434
 ```
 
 ---
@@ -251,7 +249,7 @@ ssh labadmin@spark-902f.local "id"    # Should show UID matching inventory.ini c
 # 1. Check MLflow webhook configuration points to Model Dispatcher on fermi port 5050  
 docker exec nas_mlflow env | grep -i webhook    # Should show WEBHOOK_URL=http://model-dispatcher:5050 or http://fermi.local:5050
 
-# 2. Verify Model Dispatcher can reach Triton (re-homed to :9000) and Ollama/vLLM on spark for hot-reload operations:  
+# 2. Verify Model Dispatcher can reach Triton (re-homed to :9000) and vLLM on spark for hot-reload operations:  
 docker exec nas_model_dispatcher python3 -c "import requests; print(requests.get('http://192.168.0.163:9000/v2/health/ready').status_code)"    # Should return 200 when triton profile is up
 
 # 3. Test end-to-end: Manually trigger a model reload via dispatcher API:  
@@ -331,10 +329,10 @@ docker exec spark_triton python3 -c "import tensorrt; print('TensorRT version:',
 # Check GPU utilization during active inference:  
 nvidia-smi dmon -s u -d 1 | head -5    # Should show non-zero GPU utilization % when model is loaded and processing requests
 
-# Verify Ollama can load and serve LLM models locally (no external API dependency):  
-curl http://localhost:11434/api/generate \
+# Verify vLLM serves LLM models locally (no external API dependency):  
+curl http://localhost:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
-  -d '{"model": "gemma2", "prompt": "Hello world"}'    # Should return generated text response using local GPU
+  -d '{"model": "loaded-model", "messages": [{"role": "user", "content": "Hello world"}]}'    # Should return generated text response using local GPU
 ```
 
 ### Step 4 — Final Readiness Checklist
@@ -346,7 +344,7 @@ curl http://localhost:11434/api/generate \
 | **Storage** | NFS mounts accessible on spark (.165 10GbE path), MinIO buckets auto-created on fermi | [ ] TODO | `showmount -e fermi.local`, `mc ls local/` |
 | **Training** | MLflow + PostgreSQL backend running, can track experiments and store artifacts in S3 | [ ] TODO | Submit test experiment run via API or UI |
 | **Dispatch** | Model Dispatcher webhook listener active on fermi:5050, hot-reloads Triton models | [ ] TODO | Trigger manual reload, check Triton model status endpoint |
-| **Inference** | Triton serving models with GPU acceleration, Ollama running local LLMs | [ ] TODO | Run inference request through HTTP API, verify GPU utilization |
+| **Inference** | Triton serving models with GPU acceleration, vLLM serving LLMs behind the router | [ ] TODO | Run inference request through HTTP API, verify GPU utilization |
 | **Feedback** | Vector Shipper shipping telemetry from spark to fermi MinIO `telemetry-mcap` bucket | [ ] TBD | Check for recent .json.gz files in bucket after pipeline test |
 | **Observability** | Prometheus scraping all services (including Triton metrics), Netdata dashboards on each node | [ ] TODO | Verify targets in prometheus.yml, check Netdata panels show live data |
 

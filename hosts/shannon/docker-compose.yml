@@ -369,10 +369,12 @@ services:
   # authentik, UPSnap, Prometheus) to any host on the LAN over HTTP — no SSH into shannon needed.
   # network_mode: host so it binds :9100 directly and reaches every sibling service by localhost/LAN IP
   # exactly like upsnap does; clients connect to http://shannon.local:9100/mcp with a bearer token.
-  # Build context is /Users/labadmin/mcp (synced from repo mcp/ by hosts/shannon/setup.sh).
-  # D11/GitOps: GitOps cannot build — the image is built ON THE HOST and pushed
-  # to the lab registry (hosts/shannon/deploy-mcp.sh does build → tag → push →
-  # forced redeploy). Re-run deploy-mcp.sh after ANY mcp/ source change.
+  # Build context: CI owns this image. Every promote's build leg (ci-build-images.sh,
+  # per ci/images.manifest) hash-detects mcp/ changes, rebuilds and pushes
+  # :v1 to the lab registry, and the shannon redeploy force-pulls it — a shannon
+  # promote after ANY mcp/ source change is all that's needed. GitOps cannot build;
+  # hosts/shannon/deploy-mcp.sh is the break-glass on-host path (CI down / rapid
+  # iteration) and its smoke tests deliberately trip the LabMCPBreakGlassAuth alert.
   lab_mcp:
     image: 192.168.0.15:5000/lab/lab-mcp-server:v1
     container_name: lab_mcp
