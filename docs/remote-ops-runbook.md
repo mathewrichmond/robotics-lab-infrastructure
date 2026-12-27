@@ -402,6 +402,26 @@ design — gate at the edge, then the PB "Log in with authentik (SSO)" button).
   -X POST https://authentik.robotics-lab.org/application/o/token/ -d
   "grant_type=client_credentials"` — a fast `400` means reachable;
   `000`/hang means the pin is missing or wrong.
+- **"No devices added" after login (2026-12-27 gotcha):** Upsnap's
+  `devices` collection is rule-gated (`listRule`/`viewRule`:
+  `@request.auth.id ?= @collection.permissions.user.id && id ?=
+  @collection.permissions.read.id`), so a user with no matching
+  `permissions` row sees an empty dashboard even when the store has data.
+  The direct-SQL seed (seed_sqlite.py) writes device rows but no
+  permissions row and no user password, so an OIDC login can land on the
+  seeded user row yet fail password auth. Repairs (all via the PB superuser
+  API, credentials in `~/gateway-stack/.env`):
+  1. `PATCH /api/collections/users/records/<uid>` with
+  `{"password":..., "passwordConfirm":...}` using the
+  `UPSNAP_SUPERUSER_PASSWORD` (superuser token from
+  `POST /api/collections/_superusers/auth-with-password`) so the seeded
+  row (`labadmin@robotics-lab.org`) can authenticate.
+  2. `PATCH /api/collections/permissions/records/<pid>` with
+  `{"power": [<all device ids>]}` (read was already seeded with all 8) so
+  Wake/Shut down buttons work for that user.
+  Verify with a normal-user token
+  (`POST /api/collections/users/auth-with-password` →
+  `GET /api/collections/devices/records` should return 8 items).
 
 ## Vault OIDC — reproduction runbook (operator)
 
