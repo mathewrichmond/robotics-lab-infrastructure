@@ -196,10 +196,10 @@ Flags: `--dry-run`, `--no-deploy`, `--no-issue`, `--to <sha>`.
   near-free).
 - Standalone workflow `.github/workflows/build-images.yml` (push on
   `ci/images.manifest`, `scripts/ci-build-images.sh`, `mcp/**`,
-  `hosts/fermi/services/mlflow/**` + manual dispatch) for pre-building before
+  `hosts/fermi/services/mlflow/**`, `hosts/fermi/services/dispatcher/**`
+  + manual dispatch) for pre-building before
   a promote or recovering after a registry reset — same engine the promote
-  build stage uses. Its push paths only cover the `mcp/` and mlflow contexts;
-  a change to another `local` context (e.g. `hosts/fermi/services/dispatcher`)
+  build stage uses. A change to any other `local` context
   does NOT auto-rebuild — force it with `gh workflow run build-images.yml`.
 - Registry: `192.168.0.15:5000/lab/*` (D11).
 

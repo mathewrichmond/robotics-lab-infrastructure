@@ -73,15 +73,15 @@ common agent failure in this lab. A change is only done when it is either
 |---|---|---|---|
 | `ci-pr-validate.yml` | every PR to `main` | validate/build-sanity gate (bash, compose parse, probes/manifest). No paths-ignore — runs even on docs-only PRs. | No |
 | `lifecycle-validate.yml` | PRs + push to `main` touching composes/`labctl.sh`/ansible | compose validation repo-wide, shellcheck (changed=fatal, repo-wide=advisory), ansible syntax check | No |
-| `build-images.yml` | push to `main` touching `ci/images.manifest`, `scripts/ci-build-images.sh`, `mcp/**`, `hosts/fermi/services/mlflow/**`; + manual dispatch | hash-gated pre-build/push of images to the lab registry `192.168.0.15:5000/lab/*` (warm cache before a promote, recover after a registry reset) | No — images only |
+| `build-images.yml` | push to `main` touching `ci/images.manifest`, `scripts/ci-build-images.sh`, `mcp/**`, `hosts/fermi/services/mlflow/**`, `hosts/fermi/services/dispatcher/**`; + manual dispatch | hash-gated pre-build/push of images to the lab registry `192.168.0.15:5000/lab/*` (warm cache before a promote, recover after a registry reset) | No — images only |
 | `promote.yml` | workflow_dispatch only (humans via `gh`/UI; MCP `deploy_promote` starts it) | **the only path that puts code on a host**: validate → build → repin `deploy/<node>` + redeploy → probe → record mode (pin back on failure) | **YES** |
 | `ci-deploy.yml` | workflow_dispatch only (DEPRECATED) | manual validate+build escape hatch over `main`; kept for sanity checks / warming the image cache. Does NOT deploy. | No |
 
 Rules of thumb: a promote failing or a node out of sync → `lab-gitops`.
 Image gotcha: `build-images.yml` only auto-fires on its trigger paths — the
-auto-build rows today are `mcp/` and `hosts/fermi/services/mlflow/` (plus
-manifest/script changes). Changing the dispatcher Dockerfile or any other
-local-build context on `main` does NOT auto-rebuild; force it with
+auto-build rows today are `mcp/`, `hosts/fermi/services/mlflow/`, and
+`hosts/fermi/services/dispatcher/` (plus manifest/script changes). Changing
+any other local-build context on `main` does NOT auto-rebuild; force it with
 `gh workflow run build-images.yml` (hash-gated, near-free when unchanged)
 before the next promote, or the host will keep running the old image.
 
@@ -91,11 +91,12 @@ before the next promote, or the host will keep running the old image.
   `*.md` anywhere): no running service consumes them; merging is the finish
   line. State this explicitly in your completion report.
 - **Exception — agent-facing knowledge that is mounted, not deployed:**
-  - `hosts/shannon/services/openhands/mcpconfig/microagents/lab-ops.md` is the
-    OpenHands always-active context. Editing the repo copy does NOT update the
-    running agent — the file must be synced to the gateway/oppy host path
-    `~/gateway-stack/services/openhands/mcpconfig/microagents/` (scp from the
-    repo clone) before the next OpenHands session sees it.
+  - `hosts/oppy/services/openhands/mcpconfig/microagents/lab-ops.md` is the
+    OpenHands always-active context (OpenHands runs on **oppy**, not shannon —
+    it moved there 2026-12-21; only the SSO outpost remains on shannon).
+    Editing the repo copy does NOT update the running agent — the file must be
+    synced to `~/gateway-stack/services/openhands/mcpconfig/microagents/` on
+    oppy from oppy's repo clone before the next OpenHands session sees it.
   - VS Code/Copilot skills load straight from the working tree — an edit is
     live immediately, no deploy.
 - **The shannon gateway stack IS a GitOps workflow** (`shannon-stack`), but a

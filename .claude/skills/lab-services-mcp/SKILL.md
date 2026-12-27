@@ -95,6 +95,6 @@ Tools you don't have permission for aren't listed or callable at all from your c
 
 ## Operational notes
 
-- Server runs as container `lab_mcp` inside shannon's Colima Docker stack (`~/gateway-stack/`, repo copy at `hosts/shannon/docker-compose.yml`). Redeploy: `hosts/shannon/deploy-mcp.sh`.
+- Server runs as container `lab_mcp` inside shannon's Colima Docker stack (`~/gateway-stack/`, repo copy at `hosts/shannon/docker-compose.yml`). Redeploy path: CI — any shannon promote rebuilds the image when `mcp/` changed (`ci/images.manifest`) and force-pulls `:v1`. `hosts/shannon/deploy-mcp.sh` is break-glass only (builds on-host; its smoke tests intentionally trip the `LabMCPBreakGlassAuth` alert).
 - Backend credential wiring lives in `~/gateway-stack/.env` on shannon (VAULT_TOKEN, PORTAINER_API_KEY / USERNAME+PASSWORD, AUTHENTIK_API_TOKEN, UPSNAP_SUPERUSER_EMAIL/PASSWORD). If a tool returns "missing backend credential", the operator must set that var and restart the container — you cannot fix it from the client side.
 - Tools return HTTP status + parsed JSON (truncated to ~20 KB) as text; treat non-2xx payloads as error context, not data.

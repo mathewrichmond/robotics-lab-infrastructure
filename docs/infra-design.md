@@ -38,7 +38,7 @@ The lab operates a continuous training → serving → execution → feedback lo
 
 ### Agent Knowledge & Automation
 - **[Skills index](../.claude/skills/README.md)** — `.claude/skills/` is the single source of truth for agent knowledge (all three interfaces — VS Code/Copilot, OpenHands, Open WebUI — read it from the repo). Start with `lab-dev-workflow` (the full dev loop incl. promote + verify), then `lab-services-mcp` for MCP access.
-- **[OpenHands microagent](../hosts/shannon/services/openhands/mcpconfig/microagents/lab-ops.md)** — Always-active context for the OpenHands lab-ops agent. Not live from the repo; sync to `~/gateway-stack/services/openhands/mcpconfig/microagents/` on the gateway host after edits.
+- **[OpenHands microagent](../hosts/oppy/services/openhands/mcpconfig/microagents/lab-ops.md)** — Always-active context for the OpenHands lab-ops agent (runs on oppy since 2026-12-21). Not live from the repo; sync to `~/gateway-stack/services/openhands/mcpconfig/microagents/` on oppy after edits.
 - **[MCP server & README](../mcp/README.md)** — The lab-mcp endpoint (`http://shannon.local:9100/mcp`), tool inventory, and role/tier model behind all skills.
 - **[CI/CD & deployment contract](ci-dag-deployment.md)** — Peg model v2: merges deploy nothing; promotes ship changes; probes verify.
 

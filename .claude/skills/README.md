@@ -25,6 +25,6 @@ Agent skills documenting how to use the robotics lab's canonical MCP endpoint (`
 
 After changing anything under `mcp/`:
 
-1. Redeploy: `hosts/shannon/deploy-mcp.sh` (syncs sources, rebuilds image, smoke-tests auth + handshake).
+1. Deploy: promote shannon — the promote's build leg rebuilds + pushes the image automatically when `mcp/` changed (`ci/images.manifest`), and the redeploy force-pulls it. Verify via `GET http://shannon.local:9100/health` (`version` field). Only if CI is down, use break-glass `hosts/shannon/deploy-mcp.sh` (smoke tests intentionally trip the `LabMCPBreakGlassAuth` alert) and finish with a normal CI release.
 2. Diff this directory against the new `@mcp.tool` signatures in `mcp/mcp_server.py`; fix arg names/ranges/default values where they drifted.
 3. Commit both together so a future reader can trust that docs match code at that commit.
