@@ -3,12 +3,13 @@
 Why: OpenAI-style clients (VS Code Copilot via the LiteLLM extension,
 OpenHands, ...) tune `max_completion_tokens` to the LARGEST window in the
 `qwen4` group — 262144, spark's 256K. The qwen4 group is mixed-window:
-spark serves 256K but oppy only 96K (max_model_len=98304). With weighted
+spark serves 256K but oppy only ~70K (max_model_len=71680, re-fit
+2026-12-20; was 98304/96K until then). With weighted
 routing (2026-12-18) ~70% of requests land on oppy, and vLLM hard-rejects
 prompt+completion overruns with a 400 that LiteLLM will NOT fail over:
 
     OpenAIException - max_completion_tokens=262144 cannot be greater
-    than max_model_len=98304. ... No fallback was attempted.
+    than max_model_len=<oppy window>. ... No fallback was attempted.
 
 (the router's pre-call context check filters on PROMPT tokens vs
 max_input_tokens only — it never sees the client's completion request).
@@ -45,10 +46,11 @@ from litellm.integrations.custom_logger import CustomLogger
 # larger-window model must NOT be clamped at oppy's cap, so filter by group.
 GUARDED_MODEL_PREFIXES = ("qwen4",)
 
-# oppy max_model_len (96K window). The guard sizes requests to fit the
-# SMALLEST deployment in the group; keep in sync if oppy's --max-model-len
-# changes (see hosts/oppy vllm compose flags).
-SMALLEST_WINDOW_TOKENS = 98304
+# oppy max_model_len (~70K window, re-fit 2026-12-20 — was 98304 from
+# 2026-12-17). The guard sizes requests to fit the SMALLEST deployment in
+# the group; keep in sync if oppy's --max-model-len changes (see
+# hosts/oppy/docker-compose.yml VLLM_MAX_MODEL_LEN).
+SMALLEST_WINDOW_TOKENS = 71680
 
 # Headroom for chat-template overhead / tokenizer drift between the
 # chars/3 estimate and vLLM's real count.
