@@ -1,0 +1,29 @@
+---
+- name: Validate Infrastructure Storage Configuration
+  hosts: compute
+  become: true
+
+  tasks:
+    # ========================================================
+    # FERMI STORAGE VALIDATION (Btrfs CoW Check)
+    # ========================================================
+    - name: Validate Btrfs CoW Disable on Fermi
+      when: inventory_hostname == 'fermi.local'
+      block:
+        - name: Verify Btrfs directories exist
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            mode: "0755"
+          loop:
+            - "/volume1/dataset-library"
+            - "/volume1/model-registry"
+
+        - name: Check CoW attribute on Fermi directories
+          ansible.builtin.command: lsattr -d /volume1/* 2>/dev/null || echo "lsattr not available or no Btrfs attributes found"
+          register: lsattr_result
+          changed_when: false
+
+        - name: Display CoW attribute status
+          ansible.builtin.debug:
+            msg: "Btrfs CoW Status:\n{{ lsattr_result.stdout }}"

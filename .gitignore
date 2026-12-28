@@ -1,0 +1,50 @@
+# macOS Local File Metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Development Workstation Artifacts
+*.log
+*.tmp
+*.bak
+*.swp
+.idea/
+.vscode/
+.venv/
+venv/
+
+# GitOps Cryptographic & Environment State Protections
+.env
+*.env
+# Deployment peg bookkeeping is inert metadata (full SHAs, no secrets) and must be committed.
+!deployments/pegs.env
+secrets/
+# NOTE: provisioning/ansible/.vault_pass.txt is intentionally TRACKED as an inert placeholder template.
+# Set your real passphrase locally (replace the sentinel line), chmod 600, then run:
+#   git update-index --skip-worktree .vault_pass.txt
+# ...so local edits stay out of `git status` and are never committed or clobbered by pulls.
+certs/*.pem
+certs/*.key
+
+# Auto-generated Portainer Edge agent credentials — regenerate via gateway role or scripts/portainer-edge-setup.sh (idempotent, same node name → same key)
+provisioning/ansible/host_vars/
+
+# Cached portable CPython release tarballs for Python-less nodes (Fermi/Asustor).
+# Downloaded on demand by scripts/seed-host-python.sh; never commit the binary blob.
+provisioning/ansible/static/
+
+# Fail-Safe Container Storage Anchor: Block Data Plane Leakage
+**/data/*
+**/db/*
+**/postgres/*
+**/vault/vault/*
+**/prometheus/data/*
+.aider*
+__pycache__/
+
+# python build artifacts (mcp editable installs)
+*.egg-info/
+
+# Migration artifacts (may embed credential hashes / provider tokens) — never commit
+provisioning/backups/

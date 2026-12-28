@@ -1,0 +1,77 @@
+# =============================================================================
+# Vector Telemetry Shipper Configuration (deployed via Ansible template)
+# -----------------------------------------------------------------------------
+# Reads JSON telemetry logs from /var/log/telemetry/*.json, filters for high-loss
+# or anomaly events (loss_score > 0.35 || .anomaly == true), compresses with gzip,
+# and ships to MinIO S3 bucket configured below. Values are templated from
+# Ansible group/host vars when available.
+# =============================================================================
+
+[sources.inference_logs]
+type = "file"
+include = ["/var/log/telemetry/*.json"]
+ignore_older = 86400  # Skip files older than 24 hours (seconds)
+# Persist read offsets (data_dir) so a shipper restart does NOT re-ingest
+# (and duplicate) already-shipped events. Volume-backed in docker-compose.yml.
+data_dir = "/var/lib/vector/checkpoints"
+
+[transforms.filter_high_loss]
+type = "filter"
+inputs = ["parse_inference_json"]
+condition = '(to_float(.loss_score) ?? 0.0) > 0.35 || (to_bool(.anomaly) ?? false) || exists(.event_type)'
+
+[transforms.parse_inference_json]
+type = "remap"
+inputs = ["inference_logs"]
+source = ". = parse_json!(.message)"
+
+# Flatten file-source envelopes so the NFS audit log is clean JSON-lines
+# (payload timestamp drives hourly partitioning). Telemetry events are JSON
+# objects by contract; non-JSON lines are dropped here (same semantics as the
+# MinIO parse path).
+[transforms.datasets_line]
+type = "remap"
+inputs = ["inference_logs"]
+source = '''
+msg = to_string!(.message)
+parsed = parse_json!(msg)
+. = parsed
+'''
+
+[sinks.nas_minio_s3]
+type = "aws_s3"
+inputs = ["filter_high_loss"]
+
+# Endpoint & bucket (override via group_vars/host_vars)
+endpoint = "{{ vector_minio_endpoint | default('http://192.168.0.148:9000') }}"
+bucket = "{{ vector_minio_bucket | default('telemetry-mcap') }}"
+region = "{{ vector_minio_region | default('us-east-1') }}"
+
+# Key layout fields MUST live in this table — placed after the
+# [sinks.nas_minio_s3.batch] header they'd be parsed as batch subtable
+# fields and silently ignored (falls back to default date=%F key).
+key_prefix = "{{ vector_key_prefix | default('spark-902f/%Y/%m/%d/') }}"
+filename_extension = "json.gz"
+
+auth.access_key_id = "{{ vector_minio_access_key | default(minio_root_user | default('MINIO_ROOT_USER')) }}"
+auth.secret_access_key = "{{ vector_minio_secret_key | default(minio_root_password | default('MINIO_ROOT_PASSWORD')) }}"
+
+compression = "gzip"
+encoding.codec = "json"
+
+[sinks.nas_minio_s3.batch]
+max_bytes = 1048576
+max_events = 100
+timeout_secs = 5
+
+[sinks.nas_minio_s3.healthcheck]
+enabled = true
+
+# Full (pre-filter) telemetry log on the NFS datasets export — bind-mounted
+# rw into the container at /datasets/telemetry (see host docker-compose.yml).
+[sinks.datasets_file]
+type = "file"
+inputs = ["datasets_line"]
+
+path = "/datasets/telemetry/{{ vector_shipper_node | default(inventory_hostname) }}/%Y/%m/%d/%H.json"
+encoding.codec = "json"

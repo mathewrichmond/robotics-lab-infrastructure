@@ -1,0 +1,115 @@
+# =============================================================================
+# controller-compose.yml — Shannon gateway CONTROL PLANE (Portainer CE + edge
+# agent), standalone project "shannon-controller".
+#
+# WHY THIS IS OUTSIDE the GitOps-managed shannon-stack (2026-12-17):
+# Portainer's GitOps deploy executes its own compose IN-PROCESS. When the
+# portainer service itself is part of the deployed stack, Portainer's bundled
+# compose engine decides the running containers are stale (they were created
+# by an external compose — legacy ansible, the cutover migrator, or any
+# operator fix — and its config-hash/version semantics never match) and stops
+# + removes them BEFORE creating replacements... including its own container.
+# The deploy dies mid-flight ("Deployment interrupted by server restart") with
+# most of the gateway down. Observed repeatedly on 2026-12-17 even after
+# container labels (project / config_files / working_dir / image IDs) were
+# made byte-identical to what Portainer stages. The deploy vehicle must not
+# live in the stack it deploys — same principle as D4 for edge agents and the
+# lab-registry bootstrap-cycle split (see registry-compose.yml).
+#
+# Operating notes:
+#   - Start/stop:  docker compose -f controller-compose.yml up -d / down
+#     (from the repo clone; project containers carry restart: always so the
+#     daemon brings them back after reboots).
+#   - Data: pinned LIVE volume names (gateway-stack_*) — data survived every
+#     project rename; NEVER unpin.
+#   - The /var/lab/gitops bind mount is load-bearing: Portainer executes the
+#     node stacks' compose inside this container, so per-host env files
+#     (/var/lab/gitops/<host>.env) must resolve HERE (D3).
+#   - GitOps still owns everything in docker-compose.yml (16 services); a
+#     shannon-stack redeploy can no longer touch these two containers.
+#   - Portainer runs on its OWN network (controller_net), NOT the stack's
+#     shannon-stack_lab_network (2026-12-24 fix): sharing that network made a
+#     forced redeploy unable to tear the stack network down (portainer held it),
+#     wedging the whole gateway. See the networks: block below.
+# =============================================================================
+name: shannon-controller
+
+services:
+  portainer:
+    image: 192.168.0.15:5000/lab/portainer-ce:2.45.1
+    container_name: portainer
+    restart: always
+    ports:
+      - "9000:9000"
+      - "9443:9443"
+      - "8000:8000"   # Edge agent tunnel — LAN-reachable for remote agents (Spark/Fermi)
+    # First-run admin bootstrap (only honored when /data is empty). The original
+    # admin password was lost; the data dir was wiped 2026-09-16 and re-initialized
+    # with these known credentials. Backup of old data: backups/portainer-data-backup-*.tar.gz
+    # D3: PORTAINER_ADMIN_USERNAME / PORTAINER_ADMIN_PASSWORD / LITELLM_MASTER_KEY
+    # come from the shared env file (alias keys generated from .env). The
+    # LITELLM_MASTER_KEY in the portainer process env also feeds compose
+    # interpolation for the spark-stack GitOps deploys (see hosts/spark-902f).
+    env_file:
+      # HOST-side path (this project runs on the Mac via Colima, not inside
+      # another container). The canonical /var/lab/gitops path only exists
+      # INSIDE the portainer container (see the bind mount below); the host
+      # copy of the seeded env files lives in ~/gateway-stack/gitops/.
+      - ${LAB_GITOPS_HOST_DIR:-/Users/labadmin/gateway-stack/gitops}/shannon.env
+    volumes:
+      # Docker socket — inside Colima's Linux VM, dockerd listens at /var/run/docker.sock.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Durable host bind (2026-12-21 re-architecture): migrated off the
+      # in-VM named volume gateway-stack_portainer_data via cp-while-live into
+      # ~/gateway-data/portainer. GitOps config (endpoints, stacks, users,
+      # deploy history) now survives `colima delete`.
+      - /Users/labadmin/gateway-data/portainer:/data   # durable host bind (2026-12-21 re-architecture): migrated off the in-VM named volume gateway-stack_portainer_data via cp-while-live. GitOps config (endpoints, stacks, users, deploy history) now survives `colima delete`.
+      # GitOps env-file mount (D3, 2026-10-06): Portainer executes compose
+      # projects for GitOps edge deploys IN THIS CONTAINER (docker CLI over
+      # the edge docker proxy), so per-host env_file host paths
+      # (/var/lab/gitops/<host>.env) resolve against THIS container's
+      # filesystem. The gateway-local copies live in
+      # /Users/labadmin/gateway-stack/gitops/ (Mac virtiofs) and are seeded
+      # by scripts/gitops-env-seed.sh alongside the per-host copies — both
+      # sides must stay identical. Read-only: the portainer server never
+      # writes env files.
+      - /Users/labadmin/gateway-stack/gitops:/var/lab/gitops:ro
+    networks:
+      - controller_net
+
+  # portainer_edge_agent — RETIRED 2026-12-21 (Portainer data-wipe recovery).
+  # All three edge endpoints are node agents now (spark=1, fermi=2, oppy=3);
+  # this service's stale key (old fingerprint, env-id 3) collided with oppy's
+  # registration on env-id 3 and permanently broke oppy's ws handshake
+  # ("invalid Edge identifier"). The gateway needs no edge agent of its own.
+  # If a local endpoint is ever re-added: run scripts/portainer-edge-setup.sh
+  # shannon to mint a fresh key, restore this service (git history has it),
+  # and drop --no-deps from the boot-bringup.sh compose invocation.
+  # (Original service definition: see commit before this one.)
+
+networks:
+  controller_net:
+    # DEDICATED controller network (2026-12-24 fix). Previously portainer joined
+    # the GitOps stack's network (shannon-stack_lab_network, external: true) so
+    # "controller <-> service containers can resolve each other by name" — but
+    # NO shannon-stack service references portainer by container name (they reach
+    # it via the published :9000/:9443 ports on localhost, and Portainer drives
+    # deploys in-process over the docker socket). The join was therefore purely a
+    # liability: on a forced GitOps redeploy, Portainer's compose-down removes the
+    # stack containers but CANNOT remove shannon-stack_lab_network while portainer
+    # is still attached ("Network ... Resource is still in use"), the teardown
+    # aborts, and compose-up then fails on a stale-container name conflict
+    # ("/core_litellm is already in use"), wedging the whole gateway (every stack
+    # container stuck in `created`). Giving portainer its own bridge network
+    # decouples the two projects: a stack redeploy can now tear down its network
+    # cleanly while portainer stays up. This is the same D4/D-split principle —
+    # the deploy vehicle must not share a resource with the stack it deploys.
+    driver: bridge
+
+volumes: {}
+  # (2026-12-21 re-architecture) portainer_data migrated to the durable host
+  # bind /Users/labadmin/gateway-data/portainer (see the service volumes above).
+  # The named volume gateway-stack_portainer_data is retired; keep it on the
+  # daemon until a backup run confirms the new path. portainer_edge_data was
+  # dropped 2026-12-21 with the retired gateway edge agent — never recreate
+  # that service without re-reading the retirement note above.

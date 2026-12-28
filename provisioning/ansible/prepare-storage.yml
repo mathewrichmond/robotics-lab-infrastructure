@@ -1,0 +1,96 @@
+---
+- name: Infrastructure Volume Pre-Flight Provisioning
+  hosts: compute
+  become: true
+
+  tasks:
+    # Durable gateway-data lives on the Mac system volume (virtiofs into the VM); the VM root disk is ephemeral.
+    shannon_directories:
+      - { path: "/Users/labadmin/gateway-data/vault", mode: "0700" }
+      - { path: "/Users/labadmin/gateway-data/nginx/data", mode: "0750" }
+      - { path: "/Users/labadmin/gateway-data/nginx/config", mode: "0750" }
+      - { path: "/Users/labadmin/gateway-data/nginx/letsencrypt", mode: "0700" }
+      - { path: "/Users/labadmin/gateway-data/nginx/database", mode: "0700" }
+      - { path: "/Users/labadmin/gateway-data/authentik/media", mode: "0755" }
+      - { path: "/Users/labadmin/gateway-data/authentik/postgres", mode: "0700" }
+      # NOTE (2026-09-13): upsnap data is NO LONGER bind-mounted — it lives in the named Docker volume `gateway-stack_upsnap_data` (see hosts/shannon/docker-compose.yml). The old bind-path copy was a desynced orphan, renamed aside as a backup inside the Colima VM; do not re-add a line.
+      - { path: "/Users/labadmin/gateway-data/prometheus", mode: "0755" }
+
+    fermi_directories:
+      - "/volume1/dataset-library"   # ML datasets — HDD pool (CoW enabled)
+      - "/volume1/model-registry"    # Model weights/artifacts — HDD pool (CoW enabled)
+
+    spark_directories:
+      # (Ollama retired 2026-09-20 — /var/infra-data/ollama removed; vLLM is the
+      #  sole LLM engine, weights come from the Fermi NFS model-mgr export.)
+      - { path: "/var/infra-data/netdata", mode: "0755" }
+      # Robot inference telemetry — vector-shipper source (sinks: MinIO + NFS datasets)
+      - { path: "/var/log/telemetry", mode: "0755" }
+
+  tasks:
+    # ========================================================
+    # SHANNON CORE VOLUME CONFIGURATION
+    # ========================================================
+    - name: Provision Control Mappings on Shannon
+      when: inventory_hostname == 'shannon.local'
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ labadmin_uid }}"
+        group: "{{ labadmin_gid }}"
+        mode: "{{ item.mode }}"
+      loop: "{{ shannon_directories }}"
+
+    # ========================================================
+    # FERMI STORAGE VOLUME CONFIGURATION (Hardened Validation)
+    # ========================================================
+    - name: Handle Flat Storage Mappings on Fermi
+      when: inventory_hostname == 'fermi.local'
+      block:
+        - name: Ensure Fermi Target Storage Folders Exist
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            owner: "{{ labadmin_uid }}"
+            group: "{{ labadmin_gid }}"
+            mode: "0775"
+          loop: "{{ fermi_directories }}"
+
+        - name: Audit Directory Emptiness Before Applying Btrfs Attributes
+          ansible.builtin.find:
+            paths: "{{ item }}"
+            recurse: false
+            hidden: true
+            file_type: any
+          register: directory_audits
+          loop: "{{ fermi_directories }}"
+          loop_control:
+            index_var: dir_idx
+
+        - name: Apply No-CoW Attribute Safely to Empty Btrfs Folders
+          ansible.builtin.command:
+            cmd: "chattr +C {{ item }}"
+          register: chattr_execution
+          changed_when: true
+          failed_when: false
+          when: directory_audits.results[dir_idx].files | length == 0
+          loop: "{{ fermi_directories }}"
+
+        - name: Log Security Notification for Non-Empty Directories
+          ansible.builtin.debug:
+            msg: "WARNING: Path [{{ item }}] is not empty. Skipping 'chattr +C' to protect historical data fragmentation tables."
+          when: directory_audits.results[dir_idx].files | length > 0
+          loop: "{{ fermi_directories }}"
+
+    # ========================================================
+    # AI COMPUTE COMPONENT TARGET SELECTION
+    # ========================================================
+    - name: Provision Fast Cache Directories on Compute Nodes
+      # Note: oppy.local (formerly 'isaac.local' @ .186) is a Windows 11 simulation
+      # workstation — chattr +C / fast-cache dirs do not apply; excluded by design.
+      when: inventory_hostname == 'spark-902f.local'
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        mode: "{{ item.mode }}"
+      loop: "{{ spark_directories }}"

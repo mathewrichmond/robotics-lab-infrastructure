@@ -1,0 +1,65 @@
+---
+# ============================================================================
+# Global Safety & Identity Baseline (group_vars/all)
+# ----------------------------------------------------------------------------
+# These variables are available to ALL hosts across the lab infrastructure.
+# They define shared identity mappings, break-glass fallbacks, and storage
+# base paths used by compute, gateway, and storage roles alike.
+# ============================================================================
+
+# --- User Synchronization Strategy ------------------------------------------
+# All nodes use UID 1000 / GID 1000 (Linux standard) for the labadmin user.
+# This eliminates cross-node permission conflicts on NFS-mounted volumes.
+# On Shannon (macOS), a group and user with these IDs are created during provisioning.
+
+labadmin_user: "labadmin"
+# Per-host labadmin UID/GID — overridden by host vars in inventory.ini for each node.
+# LDAP/SSSD is the primary identity source; local UIDs only matter for break-glass fallback
+# and Docker volume ownership. NFS relies on fermi's all_squash+anonuid=1000 mapping, so
+# client-side UIDs do not need to match across hosts (Spark=1001, Shannon=504, Fermi=1000).
+labadmin_uid: "{{ hostvars[inventory_hostname].labadmin_uid | default(1000) }}"
+labadmin_gid: "{{ hostvars[inventory_hostname].labadmin_gid | default(1000) }}"
+
+# --- Maintenance / Break-Glass SSH Key Configuration -------------------------
+# The canonical maintenance public key is stored encrypted in vars/vault.yml as
+# vault_breakglass_public_key. It is provisioned into labadmin's authorized_keys on
+# ALL host groups by the roles/ssh-keys/ role (included in playbook.yml). This gives
+# every node a local fallback login path when SSSD/LDAP or Shannon are unreachable —
+# no separate break-glass user is needed; labadmin handles both LDAP and local keys.
+maintenance_pub_key: "{{ vault_breakglass_public_key | default('', true) }}"  # Pulled from encrypted vars/vault.yml; empty (and key injection skipped) when secrets are not loaded this run
+
+# --- SSH Connection Key (templated so it resolves to the current user's HOME) --
+# ansible_ssh_private_key_file cannot use $HOME directly in INI inventory values, because
+# Ansible does NOT evaluate Jinja2 lookups in raw .ini entries — they'd be passed literally.
+# Instead we define it here as a variable (which IS evaluated at connection time) and remove
+# the per-host ansible_ssh_private_key_file from inventory.ini. This lets any user run setup.sh
+# without editing paths for their specific username.
+maintenance_ssh_key: "{{ lookup('env', 'HOME') + '/.ssh/labadmin-maintenance' }}"
+
+# Apply the templated key path to Ansible's SSH connection magic variable so that
+# ansible_ssh_private_key_file is set globally (evaluated at connection time from HOME).
+ansible_ssh_private_key_file: "{{ maintenance_ssh_key }}"
+
+# Legacy aliases retained for backward compatibility with existing templates/scripts.
+breakglass_user: "labadmin_local"      # Deprecated — kept for reference only; no separate user is created.
+breakglass_pub_key: "{{ maintenance_pub_key }}"
+
+# --- Storage Base Paths -----------------------------------------------------
+infra_data_dir: "/var/infra-data"  # Canonical data root for compute node mounts
+
+# --- NFS Export & Mount Configuration (data-driven, no hardcoded IPs) ---------
+nfs_server_ip: "192.168.0.148"        # Fermi NAS control-plane IP
+dataset_library_export_path: "/volume1/dataset-library"   # HDD pool — ML datasets
+model_registry_export_path: "/volume1/model-registry"      # HDD pool — model weights
+
+# Hosts that SELF-MANAGE their Fermi NFS mounts rather than the generic Ansible
+# nfs-fstab.j2 lines — excludes them from the fstab/mount tasks in roles/common
+# to prevent duplicate/conflicting entries. (spark: setup-nfs-mount.sh 10GbE
+# route-pinned spec; oppy: manual 2.5GbE /mnt/nas/model_weights in
+# hosts/oppy/SETUP.md — the 100GbE data-path cutover is still pending.)
+spark_hosts:
+  - spark-902f.local
+  - oppy.local
+
+# Per-host labadmin home directory — /home on Linux, /Users on macOS (Shannon gateway)
+labadmin_home_dir: "{{ '/Users/' + labadmin_user if ansible_system == 'Darwin' else '/home/' + labadmin_user }}"

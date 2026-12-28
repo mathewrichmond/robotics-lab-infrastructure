@@ -1,0 +1,275 @@
+---
+# =============================================================================
+# mgmt-stack — Repo-Driven Stack Convergence (compute + storage hosts)
+# ----------------------------------------------------------------------------
+# Makes each node's service stack match the repository (source of truth):
+#
+#   1. Ensures the lab repo clone exists (git clone if missing).
+#   2. If the clone has LOCAL DRIFT (uncommitted tracked changes), saves a
+#      timestamped patch next to the clone (repo-drift-<host>-<ts>.patch)
+#      and discards the drift — the repo is canonical. Untracked files
+#      (host-local .env, runtime data) are NEVER touched.
+#   3. git fetch + reset --hard origin/<mgmt_repo_branch>.
+#   4. If the node's docker-compose.yml changed (or mgmt_stack_force=true)
+#      and a real .env exists, runs `docker compose up -d --remove-orphans`
+#      in hosts/<node>/ — the same command the local setup.sh used, now
+#      driven centrally.
+#   5. Creates hosts/<node>/.env from .env.template if (and only if) missing,
+#      then warns (and withholds compose-up) until the operator fills secrets.
+#   6. Reports the resulting container state.
+#
+# Host vars (set in mgmt-inventory.ini):
+#   mgmt_repo_clone_dir : absolute path of the repo clone on the node
+#   mgmt_stack_dir      : repo-relative compose dir (hosts/<node>)
+#
+# Toggle off per run:  -e mgmt_stack_enabled=false
+# Force recreate even if compose unchanged:  -e mgmt_stack_force=true
+# =============================================================================
+
+# Role vars live in vars/main.yml (mgmt_stack_enabled, mgmt_deploy_node, ...).
+- block:
+    # --- 0. Resolve the node's deployment ref (peg-model v2) -----------------
+    # deployments/pegs.env on origin/main holds the node's mode: "main"
+    # (follow main) or a full sha (pin override). This read needs the repo
+    # state, so on first run we clone main first, then resolve the real
+    # target; an explicit mgmt_repo_branch override skips the lookup.
+    - name: Check for existing repo clone (pre-ref-resolution)
+      ansible.builtin.stat:
+        path: "{{ mgmt_repo_clone_dir }}/.git"
+      register: repo_clone_pre
+      when: (mgmt_repo_branch | default('') | length == 0)
+
+    - name: Clone main first (first time only — mode lives in the repo)
+      ansible.builtin.git:
+        repo: "{{ mgmt_repo_url }}"
+        dest: "{{ mgmt_repo_clone_dir }}"
+        version: main
+      when:
+        - (mgmt_repo_branch | default('') | length == 0)
+        - not repo_clone_pre.stat.exists
+
+    - name: Read the node's deployment mode from pegs.env
+      ansible.builtin.command:
+        cmd: git -C "{{ mgmt_repo_clone_dir }}" fetch {{ mgmt_repo_remote }} main
+      changed_when: false
+      when: (mgmt_repo_branch | default('') | length == 0)
+
+    - name: Resolve mgmt_target_ref from deployments/pegs.env
+      ansible.builtin.set_fact:
+        mgmt_target_ref: >-
+          {{ (lookup('pipe',
+               'git -C ' ~ mgmt_repo_clone_dir ~ ' show origin/main:deployments/pegs.env'
+               ~ ' 2>/dev/null | grep -E "^' ~ mgmt_deploy_node ~ '=" | cut -d= -f2'
+               ~ ' | tr -d "[:space:]"') | default('', true) | trim) or 'main' }}
+      when: (mgmt_repo_branch | default('') | length == 0)
+
+    - name: Effective branch/ref for this converge
+      ansible.builtin.set_fact:
+        mgmt_repo_branch: "{{ mgmt_repo_branch | default('', true) if (mgmt_repo_branch | default('') | length > 0) else mgmt_target_ref | default('main', true) }}"
+
+    - name: Report the resolved deployment mode
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: node={{ mgmt_deploy_node }} ref={{ mgmt_repo_branch }}{{ ' (PINNED — override; clear with scripts/ci-node-mode.sh ' ~ mgmt_deploy_node ~ ' --mode main)' if mgmt_repo_branch != 'main' else '' }}"
+
+    # --- 0b. Keep the bookkeeping deploy branch in step ----------------------
+    # deploy/<node> is bookkeeping under v2 (its tip = last deployed state;
+    # Portainer artifacts reference it). A mode=main converge means the node
+    # just followed main, so fast-forward the branch to match — best-effort:
+    # the node may lack push rights, and the record of truth is pegs.env.
+    - name: Fast-forward deploy/{{ mgmt_deploy_node }} bookkeeping branch (best-effort)
+      ansible.builtin.command:
+        cmd: git -C "{{ mgmt_repo_clone_dir }}" push origin "HEAD:refs/heads/deploy/{{ mgmt_deploy_node }}"
+      when:
+        - (mgmt_deploy_node | default('') | length > 0)
+        - mgmt_repo_branch == 'main'
+      ignore_errors: true
+      changed_when: false
+
+    # --- 1. Repo clone ------------------------------------------------------
+    - name: Check for existing repo clone
+      ansible.builtin.stat:
+        path: "{{ mgmt_repo_clone_dir }}/.git"
+      register: repo_clone
+
+    - name: Clone the lab repo (first time only)
+      ansible.builtin.git:
+        repo: "{{ mgmt_repo_url }}"
+        dest: "{{ mgmt_repo_clone_dir }}"
+        version: "{{ mgmt_repo_branch }}"
+      when: not repo_clone.stat.exists
+
+    # --- 2. Preserve local drift as a patch, then discard -------------------
+    - name: Check for uncommitted local changes in the clone
+      ansible.builtin.command: git -C "{{ mgmt_repo_clone_dir }}" status --porcelain
+      register: git_status
+      changed_when: false
+
+    - name: Save local drift as a timestamped patch before converging
+      ansible.builtin.command: >
+        git -C {{ mgmt_repo_clone_dir }} diff
+        > {{ mgmt_repo_clone_dir | dirname }}/repo-drift-{{ inventory_hostname }}-{{ now().strftime('%Y%m%d-%H%M%S') }}.patch
+      when: git_status.stdout | length > 0
+
+    - name: Discard uncommitted local changes (repo is canonical)
+      ansible.builtin.command: git -C "{{ mgmt_repo_clone_dir }}" checkout -- .
+      when: git_status.stdout | length > 0
+
+    - name: Note preserved drift
+      ansible.builtin.debug:
+        msg: >-
+          LOCAL DRIFT DETECTED on {{ inventory_hostname }} — a patch was
+          saved at {{ mgmt_repo_clone_dir | dirname }}/repo-drift-{{ inventory_hostname }}-*.patch
+          before converging to origin/{{ mgmt_repo_branch }}. If the changes
+          were intentional, review and apply it (git apply / git am).
+      when: git_status.stdout | length > 0
+
+    # --- 3. Converge to origin ------------------------------------------------
+    - name: Record pre-update compose checksum
+      ansible.builtin.command: sha256sum "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/docker-compose.yml"
+      register: compose_before
+      changed_when: false
+      failed_when: false
+
+    - name: Fetch latest from origin
+      ansible.builtin.command:
+        cmd: git -C "{{ mgmt_repo_clone_dir }}" fetch {{ mgmt_repo_remote }} "{{ mgmt_repo_branch }}"
+      changed_when: false
+
+    - name: Reset clone to origin/{{ mgmt_repo_branch }}
+      ansible.builtin.command: git -C "{{ mgmt_repo_clone_dir }}" reset --hard "{{ mgmt_repo_remote }}/{{ mgmt_repo_branch }}"
+
+    - name: Record post-update compose checksum
+      ansible.builtin.command: sha256sum "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/docker-compose.yml"
+      register: compose_after
+      changed_when: false
+      failed_when: false
+
+    - name: Determine whether the compose file changed
+      ansible.builtin.set_fact:
+        compose_changed: >-
+          {{ (compose_before.stdout | length > 0
+              and compose_after.stdout | length > 0
+              and compose_before.stdout.split()[0] != compose_after.stdout.split()[0])
+             or ((compose_before.stdout | length > 0) != (compose_after.stdout | length > 0)) }}
+
+    # --- 3b. Canonical GitOps env file (D3 in docs/gitops-central-ops-plan.md) --
+    # Workload compose files feed their true secrets via per-service `env_file:`
+    # pointing at a canonical host path (secrets never go into git; the compose
+    # spec has no top-level env_file). Seed it ONCE from the node's existing .env
+    # so GitOps deploys never fail on a missing file; Phase 4 replaces this with
+    # a Vault render. Never overwrites an existing canonical file (it may have
+    # been Vault-rendered or hand-adjusted). Owner is the local labadmin user
+    # because the compose CLI (run as labadmin) must read it.
+    - name: Check for canonical GitOps env file
+      ansible.builtin.stat:
+        path: "{{ mgmt_stack_env_path }}"
+      register: gitops_env_file
+
+    - name: Check for node .env to seed the canonical file from
+      ansible.builtin.stat:
+        path: "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/.env"
+      register: gitops_seed_env
+
+    - name: Seed canonical GitOps env file from node .env (first time only)
+      ansible.builtin.copy:
+        src: "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/.env"
+        dest: "{{ mgmt_stack_env_path }}"
+        mode: "0600"
+        owner: "{{ labadmin_uid | default(1000) }}"
+        group: "{{ labadmin_gid | default(1000) }}"
+        remote_src: true
+        set_dir_permissions: true
+      become: true
+      when:
+        - not gitops_env_file.stat.exists
+        - gitops_seed_env.stat.exists
+
+    - name: Note missing canonical GitOps env file (nothing to seed from)
+      ansible.builtin.debug:
+        msg: >-
+          {{ mgmt_stack_env_path }} is missing on {{ inventory_hostname }} and
+          there is no .env at {{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/.env
+          to seed from. If this host's stack compose uses a top-level env_file,
+          its deploy will fail compose parsing until the file exists.
+      when:
+        - not gitops_env_file.stat.exists
+        - not gitops_seed_env.stat.exists
+
+    # --- 4. .env guard (create from template only if missing) ------------------
+    - name: Check for host .env file
+      ansible.builtin.stat:
+        path: "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/.env"
+      register: host_env
+      # Recorded BEFORE any template copy, so `host_env` reflects whether a
+      # real .env existed prior to this run.
+
+    - name: Create .env from .env.template (first deploy on this node)
+      ansible.builtin.command: cp "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/.env.template" "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/.env"
+      when: not host_env.stat.exists
+
+    - name: Warn that fresh .env needs real secrets
+      ansible.builtin.debug:
+        msg: >-
+          CREATED {{ mgmt_stack_dir }}/.env on {{ inventory_hostname }} from the
+          template — it still contains placeholders, so the stack deploy below
+          was WITHHELD. Fill in the secrets, then re-run with
+          `-e mgmt_stack_force=true` to deploy.
+      when: not host_env.stat.exists
+
+    # --- 5. Compose up when needed ---------------------------------------------
+    - name: Deploy/refresh the Docker Compose stack
+      ansible.builtin.shell: |
+        set -o pipefail
+        cd "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}"
+        docker compose up -d --remove-orphans
+      become: true
+      when:
+        - (compose_changed | bool) or (mgmt_stack_force | bool)
+        - host_env.stat.exists or (mgmt_stack_force | bool)
+
+    # --- 5b. Portainer edge agent (agent-compose.yml, D4) -------------------------
+    # The edge agent is the deploy vehicle for GitOps workflows and must never be
+    # part of the GitOps-managed workload stack (chicken-and-egg + its EDGE_KEY
+    # is a secret that never goes into git). Converge it separately; it reads
+    # EDGE_ID/EDGE_KEY from the same .env (auto-loaded by compose).
+    - name: Check for agent compose file (Portainer edge agent)
+      ansible.builtin.stat:
+        path: "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/agent-compose.yml"
+      register: agent_compose_file
+
+    - name: Deploy/refresh the Portainer edge agent (agent-compose.yml)
+      ansible.builtin.shell: |
+        set -o pipefail
+        cd "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}"
+        docker compose -f agent-compose.yml up -d --remove-orphans
+      become: true
+      when:
+        - agent_compose_file.stat.exists
+        - host_env.stat.exists
+
+    - name: Note agent compose present but .env missing (agent not deployed)
+      ansible.builtin.debug:
+        msg: >-
+          {{ mgmt_stack_dir }}/agent-compose.yml exists but the host .env is
+          missing — the Portainer edge agent was NOT (re)deployed. Fill in the
+          .env (EDGE_ID/EDGE_KEY from scripts/gitops-setup.sh output) and re-run.
+      when:
+        - agent_compose_file.stat.exists
+        - not host_env.stat.exists
+
+    # --- 6. Report ---------------------------------------------------------------
+    - name: Report running containers after convergence
+      ansible.builtin.shell: "docker ps --format '{.Names}\\t{.Status}\\t{.Ports}'"
+      become: true
+      changed_when: false
+      register: container_report
+
+    - name: Show container report
+      ansible.builtin.debug:
+        msg: "{{ container_report.stdout_lines | default(['(no containers)']) | join('\n') }}"
+  when: mgmt_stack_enabled | bool
+
+- name: Stack convergence skipped for this host
+  ansible.builtin.debug:
+    msg: "mgmt-stack skipped (mgmt_stack_enabled=false)"
+  when: not (mgmt_stack_enabled | bool)

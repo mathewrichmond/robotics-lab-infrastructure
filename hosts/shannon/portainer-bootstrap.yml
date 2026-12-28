@@ -1,0 +1,13 @@
+services:
+  portainer_bootstrap:
+    image: portainer/portainer-ce:2.21.5 # Fixed production target tag
+    container_name: portainer_seed
+    restart: always
+    ports:
+      - "9000:9000"
+      - "9443:9443"
+    volumes:
+      # Map directly to your verified user-space Colima socket path
+      - /Users/labadmin/.colima/default/docker.sock:/var/run/docker.sock
+      # Map to Shannon's permanent flash storage for management database safety
+      - /var/gateway-data/portainer:/data

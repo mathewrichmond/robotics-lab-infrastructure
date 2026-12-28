@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 💬 Questions & discussion
+    url: https://github.com/mathewrichmond/robotics-lab-infrastructure/discussions
+    about: Ask questions and discuss ideas in GitHub Discussions instead of opening an issue.
+  - name: 🔒 Report a security vulnerability
+    url: https://github.com/mathewrichmond/robotics-lab-infrastructure/security/advisories/new
+    about: Please report vulnerabilities privately via security advisories, not public issues (see SECURITY.md).

@@ -1,0 +1,11 @@
+---
+- name: Restart SSSD
+  ansible.builtin.systemd:
+    name: sssd
+    state: restarted
+    enabled: true
+
+- name: Restart SSH
+  ansible.builtin.systemd:
+    name: sshd
+    state: restarted

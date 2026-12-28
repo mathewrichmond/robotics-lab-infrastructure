@@ -1,0 +1,27 @@
+[sssd]
+services = nss, pam, ssh, sudo
+domains = default
+
+[domain/default]
+id_provider = ldap
+auth_provider = ldap
+chpass_provider = ldap
+access_provider = ldap
+
+ldap_uri = ldap://192.168.0.15:389
+ldap_search_base = dc=ldap,dc=goauthentik,dc=io
+ldap_user_search_base = ou=users,dc=ldap,dc=goauthentik,dc=io
+ldap_group_search_base = ou=groups,dc=ldap,dc=goauthentik,dc=io
+
+ldap_default_bind_dn = cn=ldap-service-account,ou=users,dc=ldap,dc=goauthentik,dc=io
+ldap_default_authtok = {{ vault_authentik_ldap_token }}
+
+ldap_schema = rfc2307bis
+ldap_user_object_class = user
+ldap_user_name = cn
+ldap_group_object_class = group
+ldap_group_name = cn
+
+default_shell = /bin/bash
+fallback_homedir = /home/%u
+ldap_user_ssh_public_key = sshPublicKey

@@ -1,0 +1,9 @@
+---
+# Spark (DGX Spark) — central-management per-host vars
+# (loaded for the [spark_902f] host group in mgmt-inventory.ini; kept out of
+# host_vars/ which the gateway role's Portainer bootstrap overwrites)
+mgmt_repo_clone_dir: /home/labadmin/robotics-lab-infrastructure
+mgmt_stack_dir: hosts/spark-902f
+# Deploy peg: reboots converge to the node's deploy branch, not main
+# (branch = deploy/<node>; moved only by scripts/ci-promote.sh).
+mgmt_deploy_node: spark

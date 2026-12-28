@@ -1,0 +1,14 @@
+# =============================================================================
+# spark-nfs-watchdog.timer — check Fermi NFS reachability every 30s.
+# =============================================================================
+[Unit]
+Description=Run the spark-nfs-watchdog Fermi NFS check every 30s
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

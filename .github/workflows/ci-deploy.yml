@@ -1,0 +1,83 @@
+name: "CI Validate (manual)"
+
+# =============================================================================
+# ci-deploy.yml — DEPRECATED trigger surface; kept as a manual escape hatch.
+# -----------------------------------------------------------------------------
+# DEPLOYMENT NOW GOES THROUGH .github/workflows/promote.yml (deploy-branch
+# model — see docs/ci-dag-deployment.md): merging to main deploys NOTHING and
+# a promote is the only thing that moves deploy/<node> pegs + redeploys a host.
+#
+# This workflow no longer runs on push to main. It exists so an operator can
+# still force a full validate -> build pass over main by hand when they want a
+# quick sanity check (or to warm the image cache before a promote). It does
+# NOT deploy anything: use the Promote workflow for that.
+# =============================================================================
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-validate
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bash syntax (ci scripts)
+        run: |
+          for f in scripts/ci-*.sh scripts/gitops-autoupdate.sh; do
+            bash -n "$f" || { echo "::error::syntax error in $f"; exit 1; }
+          done
+
+      - name: Compose files parse
+        run: |
+          # env_file entries point at absolute lab-host paths (/var/lab/gitops/*.env)
+          # that only exist on the hosts; stub them (parents included) so `config`
+          # can resolve refs.
+          for f in $(grep -hoE '/[A-Za-z0-9_./-]+\.env' hosts/*/docker-compose.yml | sort -u); do
+            [ -f "$f" ] || { sudo mkdir -p "$(dirname "$f")" && sudo touch "$f"; }
+          done
+          for f in hosts/*/docker-compose.yml; do
+            docker compose -f "$f" config -q || { echo "::error::$f invalid"; exit 1; }
+          done
+
+      - name: CI config sanity (probes + manifest)
+        run: |
+          python3 - <<'PY'
+          import sys
+          try:
+              import yaml
+          except ImportError:
+              import subprocess; subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "pyyaml"])
+              import yaml
+          probes = yaml.safe_load(open("ci/probes.yml"))
+          assert probes and probes.get("probes"), "ci/probes.yml: no probes"
+          for p in probes["probes"]:
+              assert p.get("name"), f"probe without name: {p}"
+          manifest = [l for l in open("ci/images.manifest") if l.strip() and not l.startswith("#")]
+          for line in manifest:
+              parts = line.strip().split("|")
+              assert len(parts) == 6, f"bad manifest line: {line}"
+              assert parts[0] in ("local", "mirror"), f"bad kind: {line}"
+          print(f"probes={len(probes['probes'])} manifest={len(manifest)} OK")
+          PY
+
+  build:
+    name: build images (cache warm)
+    needs: validate
+    runs-on: [self-hosted, ci]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build/push per ci/images.manifest
+        # the runner service PATH lacks /usr/local/bin, where shannon's docker CLI lives
+        run: PATH="/usr/local/bin:$PATH" bash scripts/ci-build-images.sh

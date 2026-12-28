@@ -1,0 +1,78 @@
+# Central Prometheus scrape config (Shannon gateway).
+# Rendered by the gateway role into {{ gateway_stack_dir }}/prometheus-config/prometheus.yml
+# and consumed by the core_prometheus container.
+#
+# Per-host exporters (all on :19999, matching the existing convention):
+#   gateway : self-scrape (Prometheus container's own /metrics)
+#   fermi   : netdata container (hosts/fermi/docker-compose.yml)
+#   spark   : netdata container (hosts/spark-902f/docker-compose.yml)
+#   oppy    : netdata container (hosts/oppy/docker-compose.yml)
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+# No Alertmanager yet (P2 follow-up): alerts evaluate and are visible at /alerts
+# in the Prometheus UI; routing is a later step.
+
+scrape_configs:
+  - job_name: "gateway"
+    static_configs:
+      - targets: ["localhost:9090"]
+  # Netdata note (verified 2026-09-28): the pinned netdata images (v2.11.1 on
+  # spark, v2.0.3 on fermi) do NOT route the bare /metrics path — it returns the
+  # HTML dashboard, which is why these jobs sat "down" with 'unsupported
+  # Content-Type text/html'. The working Prometheus endpoint in those versions
+  # is /api/v1/allmetrics?format=prometheus (text/plain; version=0.0.4).
+  - job_name: "fermi"
+    metrics_path: /api/v1/allmetrics
+    params:
+      format: [prometheus]
+    static_configs:
+      - targets: ["192.168.0.148:19999"]
+  - job_name: "spark"
+    metrics_path: /api/v1/allmetrics
+    params:
+      format: [prometheus]
+    static_configs:
+      - targets: ["192.168.0.163:19999"]
+  - job_name: "oppy"
+    metrics_path: /api/v1/allmetrics
+    params:
+      format: [prometheus]
+    static_configs:
+      - targets: ["192.168.0.17:19999"]
+  # vLLM per-engine /metrics (host :9005) for both inference nodes — feeds the
+  # LiteLLM router's future load-aware (tier-3) routing: queue depth, running/
+  # waiting requests, prefix-cache hit rate, KV utilization.
+  - job_name: "vllm"
+    static_configs:
+      - targets: ["192.168.0.163:9005"]
+        labels: { node: "spark-902f" }
+      - targets: ["192.168.0.17:9005"]
+        labels: { node: "oppy" }
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]
+  # lab_mcp auth telemetry (P2 break-glass alerting): counts authentications by
+  # credential type; static = break-glass MCP_AUTH_TOKEN entry.
+  - job_name: "lab-mcp"
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["192.168.0.15:9100"]
+        labels: { host: "shannon" }
+  # LiteLLM gateway proxy (added 2026-12-22, inference-telemetry phase 1):
+  # request counters + key/team usage for litellm_* series. Auth gate on
+  # /metrics is disabled via litellm_settings.require_auth_for_metrics_endpoint
+  # (hosts/shannon/services/litellm/config.yaml) so no secret is templated
+  # here; :4000 stays LAN-internal (not proxied through NPM).
+  - job_name: "litellm"
+    # Trailing slash: litellm mounts /metrics via Starlette Mount, which 307-
+    # redirects /metrics -> /metrics/ (prometheus does not follow redirects on
+    # scrape targets, so point directly at the mount).
+    metrics_path: /metrics/
+    static_configs:
+      - targets: ["192.168.0.15:4000"]
+        labels: { host: "shannon" }

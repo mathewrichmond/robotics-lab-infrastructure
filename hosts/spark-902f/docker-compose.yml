@@ -1,0 +1,338 @@
+# =============================================================================
+# SPARK WORKLOAD STACK — GitOps-managed via Portainer (docs/gitops-central-ops-plan.md)
+# ------------------------------------------------------------------------------
+# - `name:` pins the compose project so local/ansible deploys and Portainer
+#   GitOps deploys manage the SAME project (container_names are pinned; two
+#   projects would collide). Cutover/rollback: stop the old project first.
+# - ENV MODEL FOR GITOPS (D3): Portainer deploys this file straight from git,
+#   so NO .env travels with it. Therefore every ${VAR} in this file carries a
+#   safe git-default (`${VAR:-...}`) that IS the production value — a GitOps
+#   deploy must not depend on host state. The one exception is a true secret
+#   (MINIO_ROOT_PASSWORD for vector-shipper): it uses a per-service env_file
+#   pointing at the canonical host file /var/lab/gitops/spark-902f.env
+#   (seeded once by scripts/gitops-env-seed.sh; rendered from Vault in Phase 4).
+#   NOTE: the compose spec has no top-level env_file — only per-service.
+#   (Local/ansible deploys from the repo clone still auto-load the clone's .env
+#   for interpolation; Phase 4 converges both paths onto the Vault render.)
+# - The Portainer edge agent is NOT in this file: it is the deploy vehicle and
+#   must never be deployed by the stack it deploys (D4). It lives in
+#   agent-compose.yml, managed by Ansible (roles/mgmt-stack).
+# - Repo-relative binds (vllm entrypoint, vector config) use absolute paths
+#   under the lab repo clone, because Portainer fetches only the compose file
+#   into a temp dir — `./file` binds would resolve to nothing there.
+# =============================================================================
+name: spark-stack
+
+services:
+
+  # =========================================================================
+  # TRITON INFERENCE SERVER (Spatial/Planner Models — Model 3)
+  # -------------------------------------------------------------------------
+  # Hot-reloaded by fermi's model-dispatcher via MLflow webhooks. Uses explicit
+  # control mode so the dispatcher can call /v2/repository/models/{name}/load
+  # atomically without restarting the container. NFS mount points to Fermi NAS
+  # (/volume1/model-mgr/weights) where the dispatcher writes Triton layouts.
+  #
+  # DGX Spark (GB10/aarch64): behind compose profile "triton" and NOT started by
+  # default `docker compose up -d` — nvcr.io/nvidia/tritonserver:24.01-py3 has no
+  # linux/arm64 manifest on this host. Enable once an arm64-capable tag is pinned:
+  #   docker compose --profile triton up -d
+  # =========================================================================
+  triton:
+    image: ${TRITON_IMAGE:-nvcr.io/nvidia/tritonserver:24.01-py3}  # Pinned stable tag — override via .env
+    profiles:
+      - "triton"   # opt-in only (see header note) — amd64-only upstream image today
+    container_name: spark_triton
+    restart: unless-stopped
+    runtime: nvidia
+    ports:
+      - "9000:8000" # HTTP API (inference + model control) — RE-HOMED from :8000 so vLLM owns the LLM range; see note below
+      - "9001:8001" # gRPC API
+      - "9002:8002" # Prometheus Metrics
+    volumes:
+      # NFS mount pointing to NAS Fermi (/volume1/model-mgr/weights) — dispatcher writes here
+      - /mnt/nas/model_weights:/models
+    # --model-control-mode=explicit lets fermi's model-dispatcher load models atomically via API calls
+    # (hot-reload through MLflow webhooks) without restarting the container.
+    command: >
+      tritonserver
+      --model-repository=/models
+      --model-control-mode=explicit
+      --allow-http=true
+      --allow-grpc=true
+      --repository-poll-interval-s=30
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  # =========================================================================
+  # VLLM — STANDALONE LLM INFERENCE SERVER (Qwen3.8 + future HF models)
+  # -------------------------------------------------------------------------
+  # Replaces Ollama as the primary LLM engine for VS Code / Cline / OpenHands /
+  # OpenWebUI concurrency workloads. Native OpenAI-compatible HTTP API on :8000,
+  # PagedAttention + continuous batching built in (no FIFO slot queueing like
+  # Ollama's static NUM_PARALLEL). Weights come from Fermi NAS via NFS at
+  # /mnt/nas/model_weights/<name>/<version>/ (HF safetensors layout), NOT from
+  # the existing Ollama GGUF blob store — formats are not interchangeable.
+  #
+  # DGX Spark GB10/aarch64 pin note: Docker Hub `vllm/vllm-openai` publishes a
+  # separate arm64 image family under `-aarch64-cuXXX-ubuntu2404` tags; plain
+  # versioned tags (`v0.x.y`) are amd64-only and will NOT run on this host.
+  # cu130 matches driver 580 / "CUDA Version 13.0" reported by nvidia-smi here.
+  # Verified via registry manifest inspection (os=linux arch=arm64, CUDA_VERSION=13.0.2)
+  # before pinning — do not regress to an amd64 tag without re-verifying the same way.
+  vllm:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:qwen4@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286}   # qwen4 pin (2026-12-16, re-confirmed 2026-12-17 after a bad mis-scoped rollback): the `qwen4` tag's manifest-list digest — spark arm64 → image `b20a53a612d5` 26.7 GB pre-pulled. Pin by digest, not the tag: upstream re-pushed the tag 2026-12-16.
+    container_name: spark_vllm
+    ports:
+      - "${VLLM_HOST_PORT:-8000}:8000"   # OpenAI-compatible HTTP API (matches outline client config verbatim)
+      - "9005:8000"                       # Prometheus metrics endpoint for netdata / external scrapers (vLLM serves /metrics on API port 8000; ":8005" never bound — found 2026-12-17)
+    volumes:
+      # HF-format weights from Fermi NAS — dispatcher/MLflow writes new versions here.
+      # Read-only inside the container so a bad write can't corrupt live serving state;
+      # hot-swap is done by pointing VLLM_MODEL_NAME at a fresh <name>/<version> dir and restarting,
+      # or via vLLM's own model-reload path once we adopt it explicitly in Phase 4+.
+      - type: bind
+        source: ${VLLM_WEIGHTS_DIR:-/mnt/nas/model_weights}
+        target: /models
+        read_only: true
+      # Multi-model entrypoint: resolves VLLM_MODEL_NAME (+ optional comma-separated
+      # VLLM_EXTRA_MODELS) to local weight dirs under /models and serves them all in
+      # ONE engine process — vLLM's continuous-batching scheduler then shares the KV
+      # pool across every model's requests (the "many agents, few models" design goal).
+      # ABSOLUTE path (not ./): Portainer GitOps deploys the compose from a temp dir
+      # where relative binds would not exist; the repo clone stays fresh via mgmt-stack.
+      - ${LAB_REPO_DIR:-/home/labadmin/robotics-lab-infrastructure}/hosts/spark-902f/vllm-entrypoint.sh:/usr/local/bin/vllm-entrypoint.sh:ro
+    runtime: nvidia          # GPU passthrough (same registration discipline as ollama service)
+    environment:
+      - HF_HOME=/hf-cache                       # tokenizer/config cache lives inside container; weights come from the mount below
+      - TOKENIZERS_PARALLELISM=false            # avoid fork-safety warnings under multi-worker serving
+      - VLLM_LOGGING_LEVEL=${VLLM_LOGGING_LEVEL:-INFO}
+      - VLLM_WEIGHTS_PATH=${VLLM_WEIGHTS_PATH:-/models/weights}   # Fermi's /volume1/model-mgr export has a top-level weights/ dir inside it (see TRITON_NFS_PATH on Fermi side); without this, vllm-entrypoint.sh scans /models/<name>/ directly and never finds <name>/<version>/config.json one level deeper — root cause of the "no weight dir found" crash-loop even with weights present on disk.
+      - VLLM_MODEL_NAME=${VLLM_MODEL_NAME:-qwen4/fp8-v2026-12}   # qwen4: EXPLICIT versioned path — the entrypoint's auto "latest version" resolve would pick the `nvfp4-v2026-12` Fermi staging dir (sorts after `fp8-`) visible on this NFS mount; GB10 needs the FP8 checkpoint. FP8 weights verified 54 files / 60.2 GB.
+      - VLLM_EXTRA_MODELS=${VLLM_EXTRA_MODELS:-}   # e.g. "llava-qwen,phi4" — comma-separated logical names
+      - VLLM_SERVED_NAMES=${VLLM_SERVED_NAMES:-qwen4}  # client-facing name for the primary model: bare `qwen4` (probe battery + router alias use this) even though VLLM_MODEL_NAME is the versioned path
+      # These two MUST be injected here too (not just in .env): compose only passes vars listed in `environment:` into the container at runtime; vllm-entrypoint.sh reads them from its own ENV with fallbacks of 262144 / 0.78. GB10 unified-memory ceiling: the startup free-memory hard check fails above utilization ≈ 0.727 when other residents hold memory ("Free memory ... less than desired GPU memory utilization" crash-loop). 0.60 after the 2026-09-28 lockups; 0.50 as of 2026-10-05 because the whole-box lockups RECUR at 0.60 (see .env VLLM_GPU_MEMORY_UTILIZATION comment + apply-mem-fixes.sh).
+      - VLLM_MAX_MODEL_LEN=${VLLM_MAX_MODEL_LEN:-262144}   # 2026-10-01: 128k -> 256k = model's native max_position_embeddings (no rope scaling)
+      - VLLM_GPU_MEMORY_UTILIZATION=${VLLM_GPU_MEMORY_UTILIZATION:-0.75}   # qwen4 recipe value (runbook "qwen4 engine notes"); passed the Phase-2 gate 2026-12-17.
+      # GB10/sm_120 WORKAROUND (v0.29.0-cu129 line): the CUTLASS W8A8-FP8 block-scaled GEMM crashes in profile_run ("cutlass_gemm_caller ... Error Internal") on this model arch — NOT a torch.compile issue (--enforce-eager still routes through CutlassFp8BlockScaledMMKernel and crashed identically). Real fix = --linear-backend b12x (NVIDIA native cuBLASLt SM12x kernels), wired via VLLM_LINEAR_BACKEND below; vllm-entrypoint.sh defaults to it too. Set to auto only after re-testing parity on a fixed image line. MUST be injected here, not just .env: compose only passes vars listed under `environment:` into the container at runtime.
+      - VLLM_LINEAR_BACKEND=${VLLM_LINEAR_BACKEND:-triton}   # ⚠ default is triton here (NOT b12x): base image lacks the vllm[b12x] extra; cutlass crashes on sm_120. See .env comment.
+      - VLLM_TOOL_PARSER=${VLLM_TOOL_PARSER:-qwen4}       # qwen4 tool-call parser (qwen3.8 used qwen3_xml; see .env comment)
+      - VLLM_REASONING_PARSER=${VLLM_REASONING_PARSER:-qwen4}  # qwen4 reasoning parser — routes CoT into separate `reasoning` field
+      # --- Shared KV cache: DECOMMISSIONED 2026-12-17 -------------------------
+      # The cross-node shared prefix-KV cache (per-host LMCache MP servers +
+      # shared Valkey L2 over the 100G DAC; built AND disabled 2026-10-07) has
+      # been REMOVED from this host's compose by operator decision. Reason:
+      # the qwen4 rollout runs spark on FP8 while the only qwen4 format that
+      # fits oppy is NVFP4, and shared KV blocks are raw KV bytes that demand
+      # IDENTICAL weights on both nodes — FP8 vs NVFP4 can never interoperate
+      # (docs/qwen4-oppy-fit-and-kv-compat.md §3). Sharing is revisitable only
+      # if both nodes converge on one quantization (Path A there); the design
+      # record + re-enable procedure survive in docs/scaling-inference-nodes.md
+      # and docs/shared-kv-readiness-plan.md. Removing the `lmcache` +
+      # `valkey` services freed their 8 GiB pinned-L1 pool (spark_lmcache) and
+      # the L2 store (spark_valkey), plus the servers' CUDA contexts.
+      # Safe-off latch KEPT (hard-set empty, no `:-` default): vllm-entrypoint.sh
+      # only adds --kv-transfer-config when this is non-empty, so the engine
+      # uses its local prefix cache only.
+      - 'VLLM_KV_TRANSFER_CONFIG='
+      # Kept (inert): the lmcache version the entrypoint would upgrade to if
+      # the connector were ever re-enabled (no-op at the target version).
+      - LMCACHE_VERSION=${LMCACHE_VERSION:-0.5.5}
+      # Pin fp8 KV dtype (production value on both hosts: halves per-token KV
+      # cost, negligible quality loss <150K context). Was also the cross-host
+      # shared-KV byte-identity requirement until that feature was
+      # decommissioned 2026-12-17; the pin itself stays for the memory reason.
+      - VLLM_KV_CACHE_DTYPE=${VLLM_KV_CACHE_DTYPE:-fp8}
+      # --- qwen4 engine env (runbook "qwen4 engine notes") ---
+      # MTP speculative decoding: qwen4 ships mtp_num_hidden_layers=1 in the
+      # checkpoint; 3 draft tokens, N-gram index shared across MTP iterations.
+      # Hard-set literal (like the KV-transfer line above): no `${:-}` default
+      # because the JSON braces would break compose interpolation.
+      - 'VLLM_SPECULATIVE_CONFIG={"method":"mtp","num_speculative_tokens":3,"index_share_for_mtp_iteration":true}'
+      # Rust frontend (qwen4 recipe) + generous first-boot ready timeout:
+      # N-gram table offload to host RAM + CUDA-graph capture makes the first
+      # cold start take up to an hour (VLLM_ENGINE_READY_TIMEOUT_S).
+      - VLLM_USE_RUST_FRONTEND=1
+      - VLLM_ENGINE_READY_TIMEOUT_S=3600
+      # Free-form pass-through of extra `vllm serve` flags wired into the
+      # entrypoint (EXTRA_ARGS block): qwen4 indexer-KV fp8 + prefix caching
+      # + no flashinfer autotune. Default IS the qwen4 flag set; override via
+      # host env for other models (empty string disables).
+      - 'VLLM_EXTRA_ARGS=${VLLM_EXTRA_ARGS:---enable-prefix-caching --disable-flashinfer-autotune --attention-config.indexer_kv_dtype fp8}'
+    entrypoint: ["bash", "/usr/local/bin/vllm-entrypoint.sh"]   # MUST override image ENTRYPOINT (["vllm","serve"]) — otherwise Docker appends this as args to `vllm serve`, producing "unrecognized arguments" and a crash-loop. See Known Caveats / bring-up notes if you ever change how models are resolved.
+    healthcheck:
+      # ⚠ image ships only `python3` (no bare `python`) — the original CMD used python and could NEVER pass. Fixed 2026-09-20.
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; r=urllib.request.urlopen('http://localhost:8000/v1/models', timeout=5); sys.exit(0 if r.status==200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 3600s  # qwen4: first cold start can take up to 1h (N-gram table offload + CUDA-graph capture; VLLM_ENGINE_READY_TIMEOUT_S=3600).
+    restart: unless-stopped
+    networks:
+      - lab_network
+      - lab_network_10g
+
+  # ─── Ollama RETIRED 2026-09-20 ────────────────────────────────────────────
+  # The former `ollama` service (spark_ollama, :11434) has been removed — vLLM is
+  # the sole LLM inference engine and the bare-metal `ollama` systemd service was
+  # disabled the same day. Port :11434 is now free on this host. The ~122GB GGUF
+  # store at /usr/share/ollama/.ollama is kept on disk as a weight archive only
+  # (no longer served; formats are not interchangeable with vLLM's HF weights).
+  # ──────────────────────────────────────────────────────────────────────────
+
+  open-webui:
+    image: ${OPEN_WEBUI_IMAGE:-192.168.0.15:5000/lab/open-webui:v0.14.3}  # Pinned tag (lab registry copy of ghcr.io/open-webui/open-webui:v0.14.3, pushed 2026-12-18; spark daemon has insecure-registries for the gateway registry) — override via .env
+    container_name: spark_webui
+    ports:
+      - "3000:8080"
+    volumes:
+      - /var/infra-data/open-webui:/app/backend/data
+      # NFS mount of Fermi's dataset-mgr export (/volume1/dataset-mgr @ .148), pinned to the 10GbE data NIC via spark-fermi-nfs-route.service. Tuned rsize/wsize=1M, noatime for high-throughput large-dataset transfers. See SETUP.md Phase 5 + Known Caveats (bandwidth ceiling).
+      - type: bind
+        source: /mnt/datasets
+        target: /datasets
+        read_only: true
+        consistency: cached
+    environment:
+      # LLM via the gateway's LiteLLM router (shannon 192.168.0.15:4000) —
+      # fanned out across spark-902f + oppy vLLM with failover. The router
+      # authenticates on LITELLM_MASTER_KEY (sent as the OpenAI api_key). The
+      # key is delivered via the per-host env_file (D3), NOT via ${LITELLM_MASTER_KEY}
+      # interpolation: GitOps edge deploys do NOT interpolate ${LITELLM_MASTER_KEY}
+      # from the portainer server process env (verified 2026-10-06 — the webui
+      # container came up with the vllm-local fallback and the router rejected
+      # it), so the OPENAI_API_KEY value lives in /var/lab/gitops/spark-902f.env
+      # (byte-identical copies on the gateway + node; see skills/lab-gitops D3).
+      - OPENAI_API_BASE_URL=http://192.168.0.15:4000/v1
+      - WEBUI_AUTH=${WEBUI_AUTH:-true}
+      # Web search (the ":internet access" tooling for chats). DuckDuckGo engine
+      # needs NO API key (user decision 2026-12-20; Tavily/Brave were the
+      # alternatives but require signup). These are env overrides applied at
+      # container start; the admin UI can still change them at runtime, but the
+      # env keeps the intended default across container re-creations.
+      - ENABLE_WEB_SEARCH=true
+      - WEB_SEARCH_ENGINE=duckduckgo
+      - WEB_SEARCH_RESULT_COUNT=3
+    # D3 per-host env_file: provides OPENAI_API_KEY (== LITELLM master key).
+    # Loaded at container runtime (not compose-interpolated), so it survives
+    # the GitOps edge-deploy path. See skills/lab-gitops D3.
+    env_file:
+      - /var/lab/gitops/spark-902f.env
+    depends_on:
+      - vllm
+    restart: always
+    networks:
+      - lab_network
+      - lab_network_10g
+
+  # ─── OpenHands RETIRED FROM SPARK 2026-10-06 ────────────────────────────────
+  # The openhands service moved to the gateway (hosts/shannon/docker-compose.yml,
+  # service `openhands`, container dev_openhands) as the lab's single remote
+  # agent interface: LLM via the gateway's LiteLLM router, maintenance-key
+  # SSH into all lab hosts, git pull/push of this repo, and lab MCP admin
+  # tools. Spark keeps vLLM as an inference node; the old
+  # /var/infra-data/openhands + /home/labadmin/.local/state/openhands-store
+  # state dirs stay on disk as archives only.
+  # 2026-10-07: the two orphaned EXITED `openhands-runtime-*` sandbox
+  # containers (spawned by the old spark OpenHands; NOT GitOps-managed, so a
+  # redeploy would never remove them) were deleted via the spark-labadmin
+  # maintenance key: docker rm (filtered by image + status=exited).
+  # Live container set is now exactly: vllm, lmcache, webui, vector-shipper,
+  # netdata, portainer-edge-agent.
+  # ────────────────────────────────────────────────────────────────────────────
+
+  netdata:
+    image: ${NETDATA_IMAGE:-netdata/netdata:v2.11.1}  # Pinned stable tag — override via .env
+    container_name: spark_netdata
+    ports:
+      - "19999:19999"
+    environment:
+      - TZ=America/Los_Angeles
+      - PGID=${PGID:-1000}
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - apparmor:unconfined
+    # Image HEALTHCHECK (health.sh) fails here: with /proc:/proc:ro, every
+    # docker exec errors out (apparmor profile transition needs write access
+    # to /proc/thread-self/attr/apparmor/exec) -> permanent "unhealthy".
+    # Liveness is observable via HTTP :19999 + parent streaming; restart:
+    # always covers crashes.
+    healthcheck:
+      disable: true
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /proc:/proc:ro
+      - /sys:/sys:ro
+      - /etc/os-release:/etc/os-release:ro
+      - netdata_data:/etc/netdata  # Persistent alarm config and state
+    restart: always
+    networks:
+      - lab_network
+      - lab_network_10g
+
+  # =========================================================================
+  # VECTOR TELEMETRY SHIPPER (Inference Feedback Loop — Model 4)
+  # -------------------------------------------------------------------------
+  # Ships high-loss/anomaly inference events from robot telemetry to Fermi NAS.
+  # Reads JSON logs written by the closed-loop pipeline, filters for loss_score > 0.35
+  # or anomaly=true, compresses with gzip, and sinks to MinIO bucket 'telemetry-mcap'.
+  # =========================================================================
+  vector-shipper:
+    image: ${VECTOR_IMAGE:-timberio/vector:0.36.0-alpine}  # Pinned stable tag — override via .env
+    container_name: spark_vector_shipper
+    restart: unless-stopped
+    ports:
+      - "514:514" # Syslog input for any local syslog sources (optional)
+    volumes:
+      # Telemetry logs from robot inference pipeline — JSON per event
+      - /var/log/telemetry:/var/log/telemetry:ro  # Read-only — vector only reads & ships
+      # Full telemetry event log persisted to Fermi's dataset-mgr NFS export
+      # (/volume1/dataset-mgr/telemetry/spark-902f → container /datasets/telemetry).
+      # /mnt/datasets is an x-systemd.automount (fstab noauto) — resolving this
+      # bind at container start triggers the mount. The datasets_file sink in
+      # config/vector.toml writes here (see also the spark-stack.service
+      # ExecStartPre that force-mounts both NFS exports at boot).
+      - /mnt/datasets/telemetry:/datasets/telemetry:rw
+      # Persistent file-source checkpoints (data_dir) — prevents re-ingesting
+      # (and duplicating) already-shipped events after a shipper restart.
+      - /home/labadmin/.local/state/vector-checkpoints:/var/lib/vector/checkpoints:rw
+      # Vector configuration file — ABSOLUTE path for the same GitOps reason as the vLLM entrypoint above.
+      - ${LAB_REPO_DIR:-/home/labadmin/robotics-lab-infrastructure}/hosts/spark-902f/config/vector.toml:/etc/vector/vector.toml:ro
+    # The ONLY GitOps-era env_file in this stack (D3): the MinIO password is a
+    # real secret that must not live in git. Absolute path => resolved on the
+    # host filesystem by whatever runs compose (Portainer agent or local CLI).
+    # The file is seeded by scripts/gitops-env-seed.sh and kept by roles/mgmt-stack.
+    env_file:
+      - /var/lab/gitops/spark-902f.env
+    environment:
+      # MinIO S3 credentials for Fermi NAS (192.168.0.148).
+      # ⚠ MINIO_ROOT_PASSWORD is deliberately NOT declared here: per the compose
+      # spec, values in `environment:` OVERRIDE env_file values (even empty ones).
+      # The password comes from the env_file above, which vector.toml consumes at
+      # vector runtime (a missing env file fails compose up fast, as intended).
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER:-labadmin}
+    command: ["--config", "/etc/vector/vector.toml"]
+    networks:
+      - lab_network
+
+  # NOTE: the Portainer edge agent moved to agent-compose.yml (same directory) on
+  # 2026-10-02 as part of the GitOps cutover — see docs/gitops-central-ops-plan.md D4.
+  # It is deployed by Ansible (roles/mgmt-stack), not by this (GitOps-managed) file.
+
+networks:
+  lab_network:
+    driver: bridge
+  # Dedicated SFP/10GbE network segment for high-speed NFS dataset transfers (Spark .165 ↔ Fermi)
+  lab_network_10g:
+    driver: bridge
+
+volumes:
+  netdata_data:
+
+# GitOps E2E probe 2026-10-06: comment-only change — must deploy as a no-op (no container recreates).

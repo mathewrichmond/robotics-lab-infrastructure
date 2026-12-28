@@ -1,0 +1,16 @@
+# /etc/fstab entries for compute node NFS mounts from Fermi NAS ({{ nfs_server_ip }})
+# Rendered by Ansible from templates/nfs-fstab.j2
+# All mounts use vers=4 with noexec,nosuid for security and consistent UID mapping
+
+{% if inventory_hostname in spark_hosts %}
+# Spark-specific 10GbE optimized mount — managed by setup-nfs-mount.sh instead.
+# Ansible skips /mnt/datasets on Spark to avoid fstab entry conflicts; the shell
+# script handles the tuned rsize/wsize=1M,noatime spec over the SFP+ data path.
+
+{% else %}
+# Dataset library — ML training data, model weights, raw robotics datasets (HDD pool)
+{{ nfs_server_ip }}:{{ dataset_library_export_path }}    /mnt/datasets    nfs4    rw,sync,vers=4,_netdev,noexec,nosuid  0  0
+
+{% endif %}
+# Model registry — MLflow artifacts and base model checkpoints (HDD pool)
+{{ nfs_server_ip }}:{{ model_registry_export_path }}     /mnt/models      nfs4    rw,sync,vers=4,_netdev,noexec,nosuid  0  0

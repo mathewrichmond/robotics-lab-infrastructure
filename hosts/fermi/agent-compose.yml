@@ -1,0 +1,64 @@
+# =============================================================================
+# FERMI PORTAINER EDGE AGENT — deploy vehicle, NOT part of the GitOps workload stack
+# -----------------------------------------------------------------------------
+# docs/gitops-central-ops-plan.md D4: the agent must never be deployed by the
+# stack it deploys (chicken-and-egg: the workflow's first deploy would have no
+# way to (re)create its own agent, and EDGE_KEY is a per-endpoint secret that
+# never goes into git).
+#
+# Managed by Ansible (roles/mgmt-stack), which `docker compose -f agent-compose.yml
+# up -d`s this file whenever the clone converges. Fermi's docker socket is
+# root-only, so run it with sudo:
+#   sudo docker compose -f agent-compose.yml up -d
+# EDGE_ID/EDGE_KEY come from the adjacent .env (auto-loaded by compose for var
+# interpolation) — refresh them from `scripts/gitops-setup.sh` output whenever
+# Portainer endpoints are recreated.
+#
+# Outbound-only tunnel to Shannon's Portainer edge endpoint server (:8000).
+#
+# ASUSTOR-ONLY DEVIATION (2026-10-06): fermi runs `network_mode: host` instead
+# of the lab_network bridge used by spark/oppy. fermi's docker bridge NAT does
+# not reach the LAN: the agent container's poll to http://portainer:9000
+# (== 192.168.0.15:9000) timed out for 11+ min while the fermi HOST reached
+# the same address instantly — so the agent rides the host network stack
+# directly (proven-good path). Consequences:
+#   * `portainer` (baked into the EDGE_KEY as `http://portainer:9000|
+#     portainer:8000|...`) resolves via the fermi host's /etc/hosts line
+#     `192.168.0.15 portainer` (fermi-edge-hostnet-fix.sh adds it; PERSIST IT —
+#     Asustor may regenerate /etc/hosts; a boot unit should re-add it).
+#   * the agent's API port 9001 binds on the fermi host (LAN-only concern).
+# If Asustor's bridge NAT is ever fixed, this file may revert to the bridge +
+# extra_hosts shape used by hosts/spark-902f/agent-compose.yml.
+# =============================================================================
+name: fermi-agent
+services:
+  portainer_edge_agent:
+    image: ${PORTAINER_EDGE_AGENT_IMAGE:-portainer/agent:2.21.5}
+    container_name: fermi-portainer-edge-agent
+    restart: unless-stopped
+    environment:
+      EDGE: "1"
+      AGENT_CLUSTER_ADDR: "unix:///var/run/docker.sock"
+      EDGE_ID: ${PORTAINER_EDGE_AGENT_ID}
+      EDGE_KEY: ${PORTAINER_EDGE_KEY}
+      # Asustor-only: with host networking the agent API binds 0.0.0.0:PORT on
+      # the NAS host itself; the default 9001 is already taken there (2026-10-06
+      # first host-net attempt crash-looped with 'bind: address already in
+      # use'). 29001 is a quiescent pick; the gateway never dials this port
+      # directly (all gateway->agent traffic rides the agent's outbound
+      # WebSocket tunnel), so it is safe to move.
+      AGENT_PORT: "29001"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/lib/docker/volumes:/var/lib/docker/volumes
+      - /var/infra-data/portainer/edge-agent:/data
+      # The agent's compose resolver runs INSIDE this container, so D3 env_file
+      # paths (absolute host paths, /var/lab/gitops/fermi.env) must be visible
+      # here: bind the host's GitOps env dir read-only. (If the host dir
+      # doesn't exist yet, the docker daemon creates it root-owned at start —
+      # the cutover's sudo step pre-creates it and seeds fermi.env; nothing is
+      # ever written through this mount.)
+      - /var/lab/gitops:/var/lab/gitops:ro
+    # Asustor-only: host networking (bridge NAT broken on fermi — see header).
+    # `portainer` hostname resolves via the host /etc/hosts line, not extra_hosts.
+    network_mode: host

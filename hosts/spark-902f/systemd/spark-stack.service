@@ -1,0 +1,88 @@
+# =============================================================================
+# spark-stack.service — bring the Spark robotics-lab Docker stack up at boot
+# -----------------------------------------------------------------------------
+# Installs to: /etc/systemd/system/spark-stack.service
+#   sudo install -m 0644 /home/labadmin/robotics-lab-infrastructure/hosts/spark-902f/systemd/spark-stack.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now spark-stack.service
+#
+# Why this unit exists:
+#   - `restart: unless-stopped`/`always` only revives containers that were
+#     RUNNING at shutdown; a container stopped before a reboot stays stopped.
+#     `docker compose up -d --force-recreate` here is idempotent and guarantees
+#     the full default-profile stack (vLLM, OpenWebUI, OpenHands, Netdata,
+#     Vector, Portainer Edge) is up after every boot. Triton stays opt-in
+#     (--profile triton) and is NOT started by this unit.
+#
+# Reboot-recovery design (hardened 2026-09-22 after a hard reboot left the
+# stack half-dead). Failure modes this unit defends against:
+#
+#   1. STALE NFS BINDS: the docker daemon auto-starts containers at boot
+#      BEFORE the NFS automounts are active. Docker binds are captured at
+#      container start, so 4 of 6 services (vllm weights, open-webui,
+#      openhands, vector-shipper) can come up bound to an EMPTY local dir and
+#      silently fail (this is what kept vLLM down after the 2026-09-22 reboot).
+#      Fix: ExecStartPre force-mounts both Fermi exports FIRST, and ExecStart
+#      uses `up -d --force-recreate` so every NFS-bound container is
+#      re-created with the mounts active. (Plain `up -d` never recreates an
+#      already-running container and cannot heal a stale bind.)
+#
+#   2. BAD IMAGE PINS: if .env pins a tag that is not local, `up -d` pulls;
+#      a failed pull ABORTS after compose has already stopped+recreated the
+#      affected services -> half-dead stack, unit failed, no retry (exactly
+#      what the 2026-09-22 v1.7.9/v0.21.3 pins caused). Fix: the
+#      boot-check-images.sh preflight aborts BEFORE any container is touched
+#      if a default-profile image is missing locally. All pinned tags MUST be
+#      present locally (pull them in a network-connected window first).
+#
+#   3. TRANSIENT BOOT-TIME FAILURES: NAS/route not ready, mount unit fails
+#      (it did at 2026-09-22 boot). Fix: Restart=on-failure + RestartSec=30
+#      with StartLimitBurst=20 over 30min — the whole unit retries while the
+#      NAS comes up instead of dying once. The mount ExecStartPre keeps its
+#      '-' (non-fatal) prefix so a NAS outage degrades to "NFS services
+#      crash-loop until the mount unit is started" rather than unit-failed.
+#
+#   Ordering: after docker.service + the 10GbE NFS route service so the NFS
+#   mounts have a data path. fstab entries are noauto + x-systemd.automount
+#   (300s idle timeout) — the unit's force-mount keeps them pinned while the
+#   stack is up.
+# =============================================================================
+[Unit]
+Description=Spark robotics-lab Docker stack (vLLM + OpenWebUI + OpenHands + Netdata + Vector + Portainer Edge)
+Documentation=file:///home/labadmin/robotics-lab-infrastructure/hosts/spark-902f/SETUP.md
+Wants=docker.service spark-fermi-nfs-route.service
+After=network-online.target docker.service nv-docker-gpus.service spark-fermi-nfs-route.service
+# Retry budget for the unit as a whole (transient NAS/route/registry issues
+# at boot): 20 attempts over 30 minutes, then give up and stay "failed"
+# (systemctl reset-failed + start recovers manually).
+StartLimitIntervalSec=1800
+StartLimitBurst=20
+# Force-mount both Fermi exports BEFORE any container starts ('-' = non-fatal:
+# a NAS outage must not permanently fail the unit; restart budget covers it).
+ExecStartPre=-/usr/bin/systemctl start mnt-nas-model_weights.mount mnt-datasets.mount
+# Fail fast (before touching ANY container) if a pinned image isn't local.
+ExecStartPre=/home/labadmin/robotics-lab-infrastructure/hosts/spark-902f/boot-check-images.sh
+# 2026-10-05: release containers the docker daemon auto-started at boot (restart
+# policies fire BEFORE this unit) so their pinned names are free. Without this, the
+# `up -d --force-recreate` raced the auto-started containers and failed with
+# "container name ... already in use by container ...", crash-looping the unit to
+# its StartLimitBurst and leaving the stack half-dead. `stop` is a no-op on a cold
+# boot where the daemon hasn't started anything yet.
+ExecStartPre=/usr/bin/docker compose stop
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Re-run the whole unit on failure (mount unit retries, image check re-runs).
+Restart=on-failure
+RestartSec=30s
+WorkingDirectory=/home/labadmin/robotics-lab-infrastructure/hosts/spark-902f
+Environment=HOME=/home/labadmin
+# The ExecStartPre `docker compose stop` has just stopped the auto-started
+# containers, so plain `up -d` creates them fresh with the NFS mounts active.
+# That both heals the stale NFS bind-capture race (failure mode 1) AND avoids the
+# name-conflict that `--force-recreate` hit against still-running containers.
+ExecStart=/usr/bin/docker compose up -d
+ExecStop=/usr/bin/docker compose stop
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,420 @@
+# =============================================================================
+# GitOps (docs/gitops-central-ops-plan.md D3/D4/D5):
+# This file is the artifact of the `fermi-stack` Portainer GitOps workflow
+# (hosts/fermi/docker-compose.yml @ main). The deploy arrives WITHOUT a .env and
+# WITHOUT build contexts, so:
+#   - `name:` pins the compose project so local/ansible deploys and Portainer
+#     GitOps manage the SAME project (no duplicate-container cutover).
+#   - Every ${VAR} carries a git-safe default (the default IS the production
+#     value; overrides happen by editing git — the GitOps way).
+#   - True secrets are fed by per-service `env_file:` pointing at the canonical
+#     host file /var/lab/gitops/fermi.env (seeded by scripts/gitops-env-seed.sh;
+#     Vault-rendered in Phase 4). A missing file fails compose up fast — by design.
+#   - Secrets that must reach INTERPOLATED strings (mlflow backend URI, minio-init
+#     mc alias) are consumed at CONTAINER runtime (env var), never parse time:
+#     PGPASSWORD (libpq fallback) and shell-expanded $MINIO_ROOT_PASSWORD.
+#   - ALL image refs are served by the lab registry (192.168.0.15:5000 on the
+#     gateway; node daemons carry insecure-registries: ["192.168.0.15:5000"]).
+#     GitOps deploys CANNOT build (the build context does not travel with the
+#     staged compose file, and Asustor's BuildKit cannot even list workers),
+#     and every auto-redeploy force-pulls EVERY ref — so no ref may point at
+#     an external registry:
+#       * the operator builds fermi-mlflow / fermi-model-dispatcher ON THE
+#         HOST (docker build from services/<svc>/Dockerfile, or let the
+#         cutover script do it) BEFORE the first GitOps deploy;
+#       * minio is mirrored from quay.io (MinIO's Docker Hub repos were
+#         delisted and the quay mirror now refuses pulls);
+#       * the four Docker Hub images are mirrored as-is (fermi's egress IP
+#         hit Docker Hub's unauthenticated pull quota — `toomanyrequests`).
+#     Rebuild + re-push to the lab registry after any Dockerfile change,
+#     before the next GitOps deploy.
+#   - The Portainer edge agent lives in agent-compose.yml (D4), NOT here.
+#   - ASUSTOR DEVIATION (2026-10-06, PROVEN): Docker's embedded DNS
+#     (127.0.0.11:53 inside container netnamespaces) is NON-FUNCTIONAL on
+#     Asustor ADM bridge networks — `lookup <svc> on 127.0.0.11:53: read udp
+#     ...: connection refused` (observed in nas_minio-init logs + one-shot
+#     probes). Service-name resolution between containers therefore does NOT
+#     work here, even though /etc/resolv.conf points at 127.0.0.11.
+#     Mitigation, implemented below: every service gets a PINNED ipv4_address
+#     on lab_network, and every service that references another service by
+#     name carries extra_hosts "<name>:<pinned-ip>" entries. /etc/hosts is
+#     consulted before DNS, so resolution works without the embedded DNS
+#     (verified on this host: extra_hosts lines DO appear in /etc/hosts on
+#     Asustor bridge containers). If Docker ever fixes the embedded DNS here,
+#     the extra_hosts + ipam pins can be dropped (they are harmless if kept).
+#     Pinned map: db=.3 npm_db=.4 minio=.5 netdata=.6 pgadmin=.7
+#     mlflow=.8 model-dispatcher=.2 minio-init=.10 telemetry-init=.11
+#   - VERIFIED 2026-10-06 (post-cutover): all 8 services up and stable;
+#     mlflow serves on :5000 (gunicorn workers booted, S3 artifact path
+#     verified via boto3 against the minio buckets), minio-init creates the
+#     three buckets, pgadmin stable (root), dispatcher healthy.
+#     Known host-level deviations on this Asustor box: embedded DNS broken
+#     (mitigated above) and ADM firewall blocks LAN inbound to published
+#     ports (host loopback/bridge access works; LAN clients need an ADM
+#     firewall rule per service).
+# =============================================================================
+name: fermi-stack
+
+networks:
+  lab_network:
+    driver: bridge
+    # Asustor DNS mitigation (see header): pin every container to a fixed IP
+    # so the extra_hosts name->ip mappings below stay valid across redeploys.
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.21.0.0/16
+          gateway: 172.21.0.1
+
+services:
+  # =========================================================================
+  # CORE DATABASES (Pinned to Volume 2 / NVMe SSD for Silence & High IOPS)
+  # =========================================================================
+  db:
+    # Docker Hub image mirrored into the lab registry (original tag kept):
+    # see the header note on Hub `toomanyrequests` + forced GitOps pulls.
+    image: 192.168.0.15:5000/lab/postgres:16-alpine
+    container_name: nas_postgres
+    restart: unless-stopped
+    networks:
+      lab_network:
+        ipv4_address: 172.21.0.3  # Asustor DNS mitigation — see header
+    user: "${PUID:-1000}:${PGID:-1000}"
+    # D3: POSTGRES_PASSWORD comes from /var/lab/gitops/fermi.env (the postgres
+    # entrypoint consumes it at startup; an environment: entry would OVERRIDE the
+    # env_file value, so it is intentionally absent here).
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-labadmin}
+      POSTGRES_DB: ${POSTGRES_DB:-grafana}
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+    env_file:
+      - /var/lab/gitops/fermi.env
+    volumes:
+      - /volume2/postgres-data:/var/lib/postgresql/data  # SSD Volume — prevents HDD actuator noise under DB load
+    ports:
+      - "5432:5432"
+    command: ["postgres", "-c", "listen_addresses=*"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-labadmin}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  pgadmin:
+    # Mirrored into the lab registry as lab/pgadmin4 (dpage/pgadmin4:latest)
+    # — see the header note on Hub `toomanyrequests` + forced GitOps pulls.
+    image: 192.168.0.15:5000/lab/pgadmin4:latest
+    container_name: nas_pgadmin
+    restart: unless-stopped
+    networks:
+      lab_network:
+        ipv4_address: 172.21.0.7  # Asustor DNS mitigation — see header
+    # NOTE (2026-10-06): deliberately runs as ROOT. The dpage/pgadmin4 image
+    # crash-looped with `user: 1000:1000` (its entrypoint needs root for
+    # /var/log/pgadmin and `getpwuid(uid 1000)` fails). pgadmin is stateless
+    # (no volumes), so running root has no data-permission impact.
+    # D3: PGADMIN_DEFAULT_PASSWORD comes from /var/lab/gitops/fermi.env (pgadmin
+    # reads it at startup — runtime env, not parse time).
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL:-labadmin@robotics-lab.org}
+    env_file:
+      - /var/lab/gitops/fermi.env
+    ports:
+      - "8080:80"
+    depends_on:
+      - db
+
+  npm_db:
+    # Mirrored into the lab registry as lab/mariadb:10.11 — see the header
+    # note on Hub `toomanyrequests` + forced GitOps pulls.
+    image: 192.168.0.15:5000/lab/mariadb:10.11
+    container_name: npm_db
+    restart: unless-stopped
+    networks:
+      lab_network:
+        ipv4_address: 172.21.0.4  # Asustor DNS mitigation — see header
+    user: "${PUID:-1000}:${PGID:-1000}"
+    ports:
+      - "3306:3306"
+    # D3: MYSQL_ROOT_PASSWORD / MYSQL_PASSWORD come from /var/lab/gitops/fermi.env
+    # (the MariaDB entrypoint consumes them at first init — runtime env, not parse time).
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-npm}
+      MYSQL_USER: ${MYSQL_USER:-npm_user}
+    env_file:
+      - /var/lab/gitops/fermi.env
+    volumes:
+      # SSD Volume: Prevents Nginx Proxy Manager logs from thrashing HDDs
+      - /volume2/mariadb-data:/var/lib/mysql
+
+  # =========================================================================
+  # ML DATASET & OBJECT STORAGE (Pinned to Volume 1 / 84TB HDD Pool)
+  # =========================================================================
+  minio:
+    # Served from the lab registry (gateway 192.168.0.15:5000): MinIO's own
+    # Docker Hub repos were delisted after their pivot to AIStore, and the
+    # quay.io mirror now refuses pulls ("unauthorized: access to the requested
+    # resource is not authorized" — observed 2026-10-06 from fermi's daemon).
+    # Pinned copy in 192.168.0.15:5000/lab/minio (node daemons carry
+    # insecure-registries for it; HTTP registry on the trusted LAN).
+    image: 192.168.0.15:5000/lab/minio:latest
+    container_name: nas_minio
+    restart: unless-stopped
+    networks:
+      lab_network:
+        ipv4_address: 172.21.0.5  # Asustor DNS mitigation — see header
+    # Asustor embedded DNS is dead for EXTERNAL names too (connection refused
+    # from 127.0.0.11:53 — observed 2026-12-18 when OIDC init tried to fetch
+    # the authentik discovery doc; the host's own resolv.conf works, but that
+    # does not help bridge containers), so pin the auth host MinIO must reach.
+    extra_hosts:
+      - "authentik.robotics-lab.org:192.168.0.15"
+    user: "${PUID:-1000}:${PGID:-1000}"
+    command: server /data --console-address ":9001"
+    # D3: MINIO_ROOT_PASSWORD comes from /var/lab/gitops/fermi.env (MinIO reads it at startup).
+    # The MINIO_IDENTITY_OPENID_*_AUTHENTIK vars (also in /var/lab/gitops/fermi.env)
+    # wire the authentik OIDC provider for STS/mc/S3-API clients. They are
+    # ENV-ONLY by design: MinIO resolves env over its config store and never
+    # persists env config back — `mc admin config get` showing an empty stored
+    # AUTHENTIK target is expected, not drift. The browser console (:9001) has
+    # no OIDC login button in any current MinIO release (console-module feature
+    # removal); see docs/security-auth.md "MinIO console caveat". Do not attempt
+    # to "fix" console SSO by migrating these vars into the config store without
+    # the coordinated procedure documented there.
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-labadmin}
+    env_file:
+      - /var/lab/gitops/fermi.env
+    ports:
+      - "9000:9000"  # S3 API Endpoint (Used by PyTorch/Spark data loaders)
+      - "9001:9001"  # MinIO Web Console UI
+    volumes:
+      # HDD Pool Volume: Massive storage space for WebDataset shards, images, and model weights
+      - /volume1/dataset-library:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # --- MinIO Bucket Initialization Helper --------------------------------------
+  # Automatically provisions default S3 buckets on container startup so downstream services
+  # (MLflow, model-dispatcher) can reference them without manual mc commands.
+  minio-init:
+    # Reuses the lab-registry MinIO server image, which bundles the `mc` client
+    # at /usr/bin/mc. (minio/mc has its own repository nowhere reachable anymore
+    # after the AIStore pivot, and the quay.io mirror stopped serving it too —
+    # the image is pinned to the lab registry, same as the minio service above.)
+    image: 192.168.0.15:5000/lab/minio:latest
+    # NOTE: The entire mc script must be a SINGLE argv element passed to `sh -c`.
+    # Previously this was split across multiple args (`entrypoint: ["/bin/sh","-c"]` + a
+    # folded-scalar `command:`), so Compose word-split it and sh only saw "mc" as its command
+    # string — hence mc ran with no real arguments and just printed --help/usage text.
+    # Keeping the whole script inside ONE quoted list item guarantees Compose passes it
+    # through verbatim without further tokenization (list items are never re-split).
+    # D3: the password is shell-expanded at CONTAINER runtime from the
+    # env_file below (compose interpolation CANNOT read env_file, so a parse-time
+    # ${MINIO_ROOT_PASSWORD} here would break the git-only deploy).
+    # Two traps, both observed 2026-10-06:
+    #   1. `$$MINIO_ROOT_PASSWORD` — compose would otherwise INTERPOLATE the
+    #      single-$ form to the empty string (the var is NOT in compose's env),
+    #      leaving mc with no secret -> anonymous access -> "Access Denied".
+    #   2. The expansion MUST stay shell-QUOTED: the password contains
+    #      shell-special characters and an unquoted $MINIO_ROOT_PASSWORD is
+    #      word-split / mangled by sh, again sending mc the wrong secret.
+    # ${MINIO_ROOT_USER:-labadmin} stays a plain compose interpolation (the
+    # username is not a secret; the default IS the production value).
+    entrypoint: ["/bin/sh", "-c", "mc alias set local http://minio:9000 \"${MINIO_ROOT_USER:-labadmin}\" \"$$MINIO_ROOT_PASSWORD\"; mc mb --ignore-existing local/datasets; mc mb --ignore-existing local/models; mc mb --ignore-existing local/telemetry-mcap; exit 0"]
+    env_file:
+      - /var/lab/gitops/fermi.env
+    networks:
+      lab_network:
+        ipv4_address: 172.21.0.10  # Asustor DNS mitigation — see header
+    # embedded DNS is dead on Asustor (header note): the entrypoint's
+    # `http://minio:9000` must resolve via /etc/hosts, not 127.0.0.11.
+    extra_hosts:
+      - "minio:172.21.0.5"
+    depends_on:
+      minio:
+        condition: service_healthy
+
+  # =========================================================================
+  # INFERENCE TELEMETRY SCHEMA INIT (one-shot, added 2026-12-22)
+  # =========================================================================
+  telemetry-init:
+    # Creates the `litellm` database + day-partitioned `inference_telemetry`
+    # table (inference-telemetry phase 1) in the nas_postgres `db` service.
+    # Idempotent: every statement is IF NOT EXISTS, so redeploys are no-ops.
+    # Image is the already-mirrored postgres:16-alpine (psql + pg_isready
+    # included) — no new lab-registry push needed.
+    # D3/D4: the DDL is INLINE in the entrypoint because GitOps stages only
+    # this compose file (a separate .sql bind source would not exist on the
+    # deploy path). Schema shape + policy: docs/inference-telemetry.md.
+    # $$POSTGRES_PASSWORD is shell-expanded at container runtime from
+    # /var/lab/gitops/fermi.env (compose cannot interpolate env_file values at
+    # parse time). NOTE: POSTGRES_USER is compose-interpolated at parse time
+    # (same pattern as the db healthcheck) and defaults to labadmin — if fermi.env
+    # ever carries a non-default POSTGRES_USER, mirror it here.
+    # All psql/createdb calls read stdin from /dev/null: a wrong/missing password
+    # must FAIL FAST, never hang on an interactive Password: prompt (2026-12-22
+    # incident: the first deploy hung the container at the prompt).
+    image: 192.168.0.15:5000/lab/postgres:16-alpine
+    container_name: nas_telemetry_init
+    restart: "no"
+    env_file:
+      - /var/lab/gitops/fermi.env
+    entrypoint: ["/bin/sh", "-c", "set -e; for i in $$(seq 1 15); do pg_isready -h db -U \"${POSTGRES_USER:-labadmin}\" >/dev/null 2>&1 && break; sleep 2; done; U=\"${POSTGRES_USER:-labadmin}\"; export PGPASSWORD=\"$$POSTGRES_PASSWORD\"; if ! psql -h db -U \"$$U\" -d postgres -tAc \"SELECT 1 FROM pg_database WHERE datname='litellm'\" </dev/null | grep -q 1; then createdb -h db -U \"$$U\" litellm </dev/null; fi; psql -h db -U \"$$U\" -d litellm -v ON_ERROR_STOP=1 -c \"CREATE TABLE IF NOT EXISTS inference_telemetry (ts TIMESTAMPTZ NOT NULL, request_id TEXT, call_id TEXT, session_id TEXT, model_name TEXT, deployment_id TEXT, upstream_model TEXT, upstream_node TEXT, api_key_alias TEXT, prompt_tokens INTEGER, completion_tokens INTEGER, total_tokens INTEGER, latency_ms INTEGER, ttft_ms INTEGER, finish_reason TEXT, success BOOLEAN, status_code INTEGER, error_class TEXT, prompt_ref TEXT, response_ref TEXT) PARTITION BY RANGE (ts); CREATE TABLE IF NOT EXISTS inference_telemetry_p_default PARTITION OF inference_telemetry DEFAULT; CREATE INDEX IF NOT EXISTS inference_telemetry_ts_idx ON inference_telemetry (ts); CREATE TABLE IF NOT EXISTS telemetry_retention_log (ts TIMESTAMPTZ NOT NULL DEFAULT now(), dropped_partitions INTEGER NOT NULL DEFAULT 0, expired_partitions INTEGER NOT NULL DEFAULT 0, partitions_total INTEGER NOT NULL DEFAULT 0, size_bytes BIGINT NOT NULL DEFAULT 0, budget_bytes BIGINT NOT NULL DEFAULT 0, note TEXT);\" </dev/null && echo TELEMETRY_SCHEMA_OK"]
+    networks:
+      lab_network:
+        ipv4_address: 172.21.0.11  # Asustor DNS mitigation — see header
+    extra_hosts:
+      - "db:172.21.0.3"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # =========================================================================
+  # OPTIONAL: MLFLOW MODEL & ARTIFACT REGISTRY
+  # =========================================================================
+  mlflow:
+    # PRE-BUILT image — NO `build:` key on purpose (2026-10-06): GitOps stages
+    # ONLY this compose file, so a `build: ./services/mlflow` context cannot be
+    # resolved on the deploy path, and `compose up` would invoke BuildKit and
+    # fail (missing context; Asustor's BuildKit also cannot list workers).
+    # The operator builds the image ON THE HOST from services/mlflow/Dockerfile
+    # (thin derived image adding psycopg2-binary + boto3) BEFORE the first
+    # GitOps deploy — see the cutover script / SETUP.md — then tags + pushes it
+    # to the lab registry (192.168.0.15:5000/lab/fermi-mlflow) so the GitOps
+    # `compose pull` can serve it; rebuild + re-push after any Dockerfile change.
+    image: 192.168.0.15:5000/lab/fermi-mlflow:latest
+    container_name: nas_mlflow
+    restart: unless-stopped
+    networks:
+      lab_network:
+        ipv4_address: 172.21.0.8  # Asustor DNS mitigation — see header
+    # embedded DNS is dead on Asustor (header note): the backend store URI
+    # below (`@db:5432`) and MLFLOW_S3_ENDPOINT_URL (`http://minio:9000`) must
+    # resolve via /etc/hosts, not 127.0.0.11.
+    extra_hosts:
+      - "db:172.21.0.3"
+      - "minio:172.21.0.5"
+    depends_on:
+      db:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully  # Ensures buckets exist before MLflow writes artifacts
+    ports:
+      - "5000:5000"
+    # D3: secrets come from /var/lab/gitops/fermi.env:
+    #   AWS_SECRET_ACCESS_KEY — alias of the MinIO password, consumed by boto3
+    #   PGPASSWORD            — postgres password; the backend URI below carries
+    #                           NO inline password, so psycopg2/libpq falls back
+    #                           to the PGPASSWORD env var from that file.
+    environment:
+      - AWS_ACCESS_KEY_ID=${MINIO_ROOT_USER:-labadmin}
+      - MLFLOW_S3_ENDPOINT_URL=http://minio:9000
+    env_file:
+      - /var/lab/gitops/fermi.env
+    # Artifacts are stored in the MinIO "models" bucket, pre-created by the minio-init service above.
+    command: ["mlflow", "server",
+              "--backend-store-uri=postgresql://${POSTGRES_USER:-labadmin}@db:5432/${POSTGRES_DB:-grafana}",
+              "--default-artifact-root=s3://models/",
+              "--host=0.0.0.0"]
+
+  # NOTE: FiftyOne is NOT run as a NAS service. The official image's default command is an
+  # interactive IPython REPL (no headless server mode exists), so it crash-loops in compose.
+  # Use it interactively on Spark/Oppy against the MinIO 'datasets' bucket or the NFS export
+  # of /volume1/dataset-library instead.
+
+  # =========================================================================
+  # MODEL REGISTRY → INFERENCE SERVING BRIDGE
+  # =========================================================================
+  # Listens to MLflow model promotion webhooks and hot-reloads Triton/Ollama serving engines.
+  # See hosts/fermi/services/dispatcher/dispatcher_service.py for implementation details.
+  model-dispatcher:
+    # PRE-BUILT image — NO `build:` key on purpose (same reason as mlflow:
+    # GitOps stages only the compose file, so a `build:` here would make
+    # `compose up` invoke BuildKit against a context that does not exist on the
+    # deploy path). The operator builds on the host from services/dispatcher/
+    # (Dockerfile + pyproject.toml) before the first GitOps deploy, then pushes
+    # it to the lab registry so the GitOps `compose pull` can serve it.
+    # Stable project-INDEPENDENT image tag: a project-auto-named tag
+    # (<project>_model-dispatcher) would rename itself when the project name
+    # changes and break the next GitOps deploy.
+    image: 192.168.0.15:5000/lab/fermi-model-dispatcher:latest
+    container_name: nas_model_dispatcher
+    restart: unless-stopped
+    networks:
+      lab_network:
+        ipv4_address: 172.21.0.2  # Asustor DNS mitigation — see header
+    # embedded DNS is dead on Asustor (header note): MLFLOW_TRACKING_URI
+    # (http://mlflow:5000) and MINIO_ENDPOINT (http://minio:9000) must resolve
+    # via /etc/hosts, not 127.0.0.11.
+    extra_hosts:
+      - "mlflow:172.21.0.8"
+      - "minio:172.21.0.5"
+    ports:
+      - "5050:5050"   # Expose webhook endpoint for MLflow callbacks
+    environment:
+      MLFLOW_TRACKING_URI: "http://mlflow:5000"
+      MINIO_ENDPOINT: "http://minio:9000"          # Internal container name for MinIO access
+      TRITON_NFS_PATH: "/triton_models"            # Mount point shared with Triton's model repository
+      # TRITON_HTTP_URL intentionally not set: dispatcher_service.py defaults to
+      # http://192.168.0.163:9000 (spark Triton, post-re-home). The old
+      # "http://triton:8000" default was unreachable from fermi (no shared Docker
+      # network across hosts) — override here only if Triton moves again.
+      SPARK_OLLAMA_ENDPOINT: ""                    # LEGACY — retired 2026-09-20 with Spark's Ollama; code ignores it (GGUF path no-ops). Blank = source of truth.
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-labadmin}
+    # D3: AWS_SECRET_ACCESS_KEY (alias of the MinIO password) comes from /var/lab/gitops/fermi.env
+    env_file:
+      - /var/lab/gitops/fermi.env
+    volumes:
+      - /volume1/model-mgr/weights:/triton_models  # Direct mount — dispatcher writes Triton layouts here
+      - /var/log/telemetry:/var/log/telemetry       # Shared telemetry log dir for Vector to ship
+    healthcheck:
+      test: ["CMD", "python", "-c", "import requests,sys; sys.exit(0 if requests.get('http://localhost:5050/healthz', timeout=5).status_code==200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # =========================================================================
+  # NAS SYSTEM MONITORING (Lightweight telemetry for disk I/O, network)
+  # =========================================================================
+  netdata:
+    # Mirrored into the lab registry as lab/netdata:v2.0.3 (pinned tag kept)
+    # — see the header note on Hub `toomanyrequests` + forced GitOps pulls.
+    image: 192.168.0.15:5000/lab/netdata:v2.0.3
+    container_name: nas_netdata
+    restart: unless-stopped
+    networks:
+      lab_network:
+        ipv4_address: 172.21.0.6  # Asustor DNS mitigation — see header
+    ports:
+      - "19999:19999"
+    environment:
+      - TZ=America/Los_Angeles
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # NOTE: intentionally NO /proc or /sys mounts here. On this host (Asustor ADM), mounting
+      # them read-only still crashes netdata at startup because it tries to WRITE the sysctl
+      # `net.ipv4.ip_unprivileged_port_start` during init, which fails with "read-only file system"
+      # even though :ro is set (the write attempt itself is what triggers the fatal error). Netdata's
+      # primary value on a NAS node is Docker container telemetry via docker.sock above — that works
+      # fine without any procfs/sysfs access, so we drop both mounts rather than grant SYS_ADMIN.
+      - netdata_data:/etc/netdata  # Persistent alarm config and state
+  # =========================================================================
+  # PORTAINER EDGE AGENT — moved to agent-compose.yml (D4, 2026-10-06)
+  # ---------------------------------------------------------------------------
+  # The edge agent is the GitOps deploy vehicle and must NEVER be part of the
+  # workload stack it deploys (chicken-and-egg; its EDGE_KEY is a per-endpoint
+  # secret that never goes into git). Deploy it separately on the host — as
+  # ROOT, because Fermi's docker socket is root-only:
+  #   sudo docker compose -f agent-compose.yml up -d
+  # EDGE_ID/EDGE_KEY are read from the adjacent .env (auto-loaded by compose).
+  # =========================================================================
+
+volumes:
+  netdata_data:
+
+# GitOps E2E probe 2026-10-06: comment-only change — must deploy as a no-op (no container recreates).

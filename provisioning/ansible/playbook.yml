@@ -1,0 +1,74 @@
+---
+# Main orchestration playbook — provisions all host groups in the lab.
+#
+# Vault handling: the repo ships an inert placeholder at .vault_pass.txt (tracked in git; operators replace its
+# sentinel line with their real passphrase locally + `git update-index --skip-worktree`). vars/vault.yml is loaded
+# CONDITIONALLY only once that sentinel is gone, so runs proceed even without a usable passphrase — e.g. while
+# Shannon's gateway/vault access is still being recovered. Secret-dependent tasks are individually guarded
+# (see roles/common/tasks/main.yml); re-running once a passphrase exists converges them. All task sets are idempotent.
+
+- name: Provision Gateway Node (ssh-keys + gateway stack)
+  hosts: gateway
+  become: true
+  tasks:
+    - name: Check whether the committed inert .vault_pass.txt placeholder has been replaced with a real passphrase
+      ansible.builtin.stat:
+        path: "{{ playbook_dir }}/.vault_pass.txt"
+      register: vault_password_file_present
+
+    # Only load/decrypt vars/vault.yml once the sentinel line is gone — while it's present, no key can be valid.
+    - name: Load encrypted lab secrets (vars/vault.yml) when a usable passphrase is configured locally
+      ansible.builtin.include_vars: "{{ playbook_dir }}/vars/vault.yml"
+      when: >-
+        vault_password_file_present.stat.exists | default(false)
+        and 'REPLACE_WITH_STRONG_VAULT_PASSPHRASE_AT_LEAST_32_CHARACTERS_LONG' not in lookup('ansible.builtin.file', '{{ playbook_dir }}/.vault_pass.txt') | trim
+
+  roles:
+    - role: ssh-keys
+      tags: [ssh-keys]
+    - role: gateway
+      tags: [gateway]
+
+- name: Provision Compute Nodes (ssh-keys + compute stack)
+  hosts: compute
+  become: true
+  tasks:
+    - name: Check whether the committed inert .vault_pass.txt placeholder has been replaced with a real passphrase
+      ansible.builtin.stat:
+        path: "{{ playbook_dir }}/.vault_pass.txt"
+      register: vault_password_file_present
+
+    # Only load/decrypt vars/vault.yml once the sentinel line is gone — while it's present, no key can be valid.
+    - name: Load encrypted lab secrets (vars/vault.yml) when a usable passphrase is configured locally
+      ansible.builtin.include_vars: "{{ playbook_dir }}/vars/vault.yml"
+      when: >-
+        vault_password_file_present.stat.exists | default(false)
+        and 'REPLACE_WITH_STRONG_VAULT_PASSPHRASE_AT_LEAST_32_CHARACTERS_LONG' not in lookup('ansible.builtin.file', '{{ playbook_dir }}/.vault_pass.txt') | trim
+
+  roles:
+    - role: ssh-keys
+      tags: [ssh-keys]
+    - role: compute
+      tags: [compute]
+
+- name: Provision Storage Node (ssh-keys + storage stack)
+  hosts: storage
+  become: true
+  tasks:
+    - name: Check whether the committed inert .vault_pass.txt placeholder has been replaced with a real passphrase
+      ansible.builtin.stat:
+        path: "{{ playbook_dir }}/.vault_pass.txt"
+      register: vault_password_file_present
+
+    # Only load/decrypt vars/vault.yml once the sentinel line is gone — while it's present, no key can be valid.
+    - name: Load encrypted lab secrets (vars/vault.yml) when a usable passphrase is configured locally
+      ansible.builtin.include_vars: "{{ playbook_dir }}/vars/vault.yml"
+      when: >-
+        vault_password_file_present.stat.exists | default(false)
+        and 'REPLACE_WITH_STRONG_VAULT_PASSPHRASE_AT_LEAST_32_CHARACTERS_LONG' not in lookup('ansible.builtin.file', '{{ playbook_dir }}/.vault_pass.txt') | trim
+
+  roles:
+    - role: ssh-keys
+      tags: [ssh-keys]
+    - role: storage
+      tags: [storage]

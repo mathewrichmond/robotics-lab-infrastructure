@@ -1,0 +1,33 @@
+---
+# mgmt-stack role vars
+mgmt_stack_enabled: true
+# Deployment modes (peg-model v2, docs/ci-dag-deployment.md):
+# A node's deployment state is its record in deployments/pegs.env on main:
+#   NODE=main        the node follows main — its clone converges to origin/main
+#   NODE=<full-sha>  the node is PINNED (rollback/recovery override) — its
+#                    clone converges to that exact sha
+# Merging to main never deploys; only a promote (scripts/ci-promote.sh or the
+# Promote workflow) moves a node's mode/peg and redeploys.
+#
+# The pin/mode is resolved at converge time by mgmt-node-ref (below) from
+# deployments/pegs.env in the local clone — NOT baked into vars, because a
+# static var cannot read the record before the clone exists.
+#
+# mgmt_deploy_node is set per-host in group_vars/<host>.yml and selects both
+# the pegs.env key and the compose dir (hosts/<hostdir>). An explicit
+# mgmt_repo_branch override (full ref or sha) still wins.
+#
+# Node-name -> compose dir mapping (mgmt_deploy_node):
+#   shannon -> hosts/shannon
+#   spark_902f -> hosts/spark-902f
+#   fermi -> hosts/fermi
+#   oppy -> hosts/oppy (Portainer-managed, not in the SSH mesh)
+mgmt_deploy_node: ""
+mgmt_repo_remote: origin
+mgmt_stack_force: false
+mgmt_repo_url: "https://github.com/mathewrichmond/robotics-lab-infrastructure.git"
+# Canonical per-host env file for GitOps-managed stacks (docs/gitops-central-ops-plan.md D3):
+# workload compose files declare a top-level `env_file:` pointing here, because
+# Portainer deploys the compose straight from git (no .env travels with it).
+# Seeded once from the node's existing .env; rendered from Vault in Phase 4.
+mgmt_stack_env_path: "/var/lab/gitops/{{ inventory_hostname_short | default(inventory_hostname) }}.env"

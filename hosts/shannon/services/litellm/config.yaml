@@ -1,0 +1,171 @@
+# =============================================================================
+# LiteLLM router config — GATEWAY copy (shannon.local), canonical home for the
+# OpenAI-compatible front door across the two vLLM inference nodes.
+# ------------------------------------------------------------------------------
+# Placement history: this config first lived on oppy (hosts/oppy/config/
+# litellm-config.yaml, profile "router") for bring-up convenience. The
+# end-state home is shannon.local — the always-on gateway — so the router
+# survives inference-node power events (UPSnap sleep/wake). The config is
+# location-agnostic: both upstreams are absolute control-plane LAN URLs.
+#
+# Upstreams (control-plane LAN; the 100 GbE oppy<->spark link is NOT required
+# for request routing — see docs/scaling-inference-nodes.md):
+#   spark-902f  : 192.168.0.163:8000  (GB10, ~121 GiB unified, 256K context)
+#   oppy 5090   : 192.168.0.17:8000   (RTX 5090, 32 GiB — qwen4 NVFP4, 96K
+#                 window: the 44 GB checkpoint + graphs leave ~1.8 GiB KV)
+#
+# ROUTING NOTES:
+#   * `qwen3.8`  -> lane RETIRED 2026-12-17 (Phase-3 cutover): oppy flipped
+#                   to qwen4 and spark already served qwen4 exclusively, so no
+#                   node could answer qwen3.8 anymore. Clients must use the
+#                   canonical `qwen4` name; the old entries 404'd at the
+#                   upstream and only added failover noise.
+#   * `qwen4`    -> BOTH nodes as of the 2026-12-17 oppy cutover: oppy (NVFP4,
+#                   weight 0.7 — ~13-18x spark's decode tok/s measured at
+#                   cutover) + spark (FP8, weight 0.3). Since 2026-12-18 the
+#                   split is WEIGHTED (simple-shuffle), not latency-based:
+#                   both nodes take steady-state traffic (~70/30) and either
+#                   can absorb the other's load when one goes down.
+#   * `qwen3.8-long` REMOVED 2026-12-17 — no separate long model is hosted:
+#     both engines serve 262K context, so the alias added no capability,
+#     only selector clutter. Big/long-context requests use the canonical
+#     family name like any other request.
+#   * Naming: clients use canonical family names (`qwen3.8`, `qwen4`);
+#     per-host quantization variants are tagged via `model_info` metadata
+#     (family / variant / node / release) — see docs/model-naming-scheme.md.
+#   * Routing is weighted (simple-shuffle + per-deployment `weight`, below) —
+#     it does NOT depend on node metrics. Both nodes' :9005 metrics are still
+#     scraped into shannon's Prometheus for observability/verification. NOTE
+#     (2026-12-17): the :9005 scrape was DOWN since the nodes came up — the
+#     compose files published ":8005" but vLLM serves /metrics on its API
+#     port 8000. Fixed in compose (9005→container :8000); recreate the vllm
+#     services on both nodes for the Prometheus `vllm` job to come back UP.
+#
+# Clients (all pointed at http://192.168.0.15:4000/v1 or llm.robotics-lab.org):
+#   OpenHands (gateway dev plane), OpenWebUI (spark), code-server agents
+#   (Cline/Roo/Continue in the web IDE). Auth: LITELLM_MASTER_KEY (~/gateway-stack/.env),
+#   sent as the OpenAI `api_key` field.
+# =============================================================================
+
+model_list:
+  # --- "qwen4": standard lane (opened 2026-12-16 on spark; oppy NVFP4 added
+  #     at the 2026-12-17 Phase-3 cutover). oppy is the fast node — measured
+  #     ~640 tok/s decode vs spark's ~35-45 at cutover — so it carries the
+  #     larger share (weight 0.7), but simple-shuffle gives spark a real
+  #     steady-state slice (weight 0.3) instead of idle redundancy. oppy's
+  #     window is 96K (measured 32 GiB fit); spark serves 256K — big-context
+  #     requests are routed to spark up front by the router's pre-call
+  #     context-window check (see router_settings below).
+  - model_name: qwen4
+    litellm_params:
+      model: openai/qwen4
+      api_base: http://192.168.0.17:8000/v1     # oppy (RTX 5090, qwen4 NVFP4, 96K) — majority share: fastest node
+      api_key: vllm-local                        # vLLM does no key auth; non-empty satisfies the client
+      timeout: 600
+      weight: 0.7                                # weighted split with spark (see router_settings)
+    model_info:
+      family: qwen4
+      variant: nvfp4
+      node: oppy
+      release: v2026-12
+  - model_name: qwen4
+    litellm_params:
+      model: openai/qwen4
+      api_base: http://192.168.0.163:8000/v1    # spark-902f (GB10, qwen4 FP8, 256K)
+      api_key: vllm-local
+      timeout: 600
+      weight: 0.3                                # takes real steady-state load, not just failover
+    model_info:
+      family: qwen4
+      variant: fp8
+      node: spark-902f
+      release: v2026-12
+
+litellm_settings:
+  # Drop params the target doesn't accept instead of erroring (the two engines
+  # expose slightly different max_model_len caps).
+  drop_params: true
+  num_retries: 2
+  request_timeout: 600
+  # Qwen4 reasoning_effort remap (added 2026-12-17): OpenAI-style clients send
+  # reasoning_effort "medium", which both vLLM engines reject with a 400 that
+  # failover can't fix. This callback (mounted next to this config as
+  # /app/config/qwen_reasoning_effort_map.py — the loader resolves dotted
+  # names relative to the config file's dir) maps minimal/low/medium/high/none
+  # onto Qwen4's off|low|high|xhigh scale and drops unknown values.
+  #
+  # Completion-window guard (added 2026-12-18): clients tune
+  # max_completion_tokens to spark's 256K window (262144); oppy's
+  # max_model_len (71680 since the 2026-12-20 re-fit, was 98304)
+  # hard-rejects the sum with a 400 LiteLLM won't fail over
+  # ("No fallback was attempted"). This callback (plugins/
+  # completion_window_guard.py) pre-call clamps max_completion_tokens /
+  # max_tokens so prompt+completion fits the SMALLEST window in the group
+  # (oppy's 71680), making every request valid on both nodes. Prompt-side
+  # overflow stays the pre-call context check's job (routes those to spark).
+  #
+  # Inference telemetry (added 2026-12-22, Phase 1 metadata-only): this
+  # callback (plugins/inference_telemetry.py) captures per-query METADATA
+  # (no prompt/response text) into fermi's nas_postgres — db `litellm`,
+  # day-partitioned `inference_telemetry` table — for the lab's first
+  # in-house datasets. Async + batched + fail-open (DB outage = telemetry
+  # gap, never an inference outage). Credentials: DATABASE_URL comes from
+  # /var/lab/gitops/shannon.env (node + gateway mirror copies); the logger
+  # stays inert when it is unset. Full design: docs/inference-telemetry.md.
+  callbacks:
+    # Prometheus request metrics (litellm_requests_total etc.) — mounting this
+    # callback is what actually creates the /metrics endpoint on :4000
+    # (litellm 1.114); require_auth_for_metrics_endpoint below only disables
+    # its auth gate. Scraped by the `litellm` job in prometheus.yml
+    # (provisioning/ansible/templates/prometheus.yml.j2).
+    - prometheus
+    - qwen_reasoning_effort_map.reasoning_effort_remapper
+    - completion_window_guard.completion_window_guard
+    - inference_telemetry.inference_telemetry_logger
+  # Metrics endpoint auth (added 2026-12-22): /metrics was master-key-gated
+  # (401), which Prometheus cannot scrape without the secret templated into
+  # its config. Disable the gate so the gateway Prometheus scrapes litellm_*
+  # (job "litellm" in provisioning/ansible/templates/prometheus.yml.j2). The
+  # endpoint stays LAN-internal (:4000 is not proxied through NPM) and
+  # exposes counters only — no request content.
+  require_auth_for_metrics_endpoint: false
+
+router_settings:
+  # Smart single-interface routing across the two nodes (reworked 2026-12-18
+  # for real load balancing; one canonical `qwen4` front door):
+  #
+  #   1. simple-shuffle + weights — requests are split between BOTH healthy
+  #      nodes by their `weight` (oppy 0.7 / spark 0.3, set per deployment
+  #      above), so neither node idles while the other serves everything.
+  #      Replaces latency-based-routing (2026-12-17..18), which pinned ~100%
+  #      of standard traffic to oppy because it decodes ~640 tok/s vs
+  #      spark's ~35-45. Weighted shuffle is deterministic in expectation
+  #      and has NO dependency on node metrics polling. Failover is
+  #      unchanged: a node marked down (allowed_fails/cooldown below) is
+  #      excluded and the survivor takes 100%.
+  #   2. enable_pre_call_checks — context-window-aware filtering: the router
+  #      tokenizes each prompt and drops deployments whose max_input_tokens
+  #      (96K on oppy / 256K on spark, auto-populated from /v1/models at
+  #      startup) can't fit it. >96K prompts go straight to spark instead of
+  #      dying on oppy and bouncing through failover retries. (This can push
+  #      spark slightly above its 0.7/0.3 share — intentional.)
+  #   3. session_affinity       — clients that send a session id
+  #      (x-litellm-session-id header or metadata.session_id) stick to the
+  #      deployment that served their first request for the TTL, preserving
+  #      vLLM prefix-cache locality across turns (KV caches are NOT shared
+  #      between nodes — different architectures). The weighted split applies
+  #      per FIRST request of each session. Falls back to the normal strategy
+  #      when the preferred deployment is down; no-op for clients that send
+  #      no session id.
+  #
+  # KV note: the 100 GbE oppy<->spark link is useless in the request path;
+  # node choice is per-request and cache-local. See docs/scaling-inference-nodes.md.
+  routing_strategy: simple-shuffle
+  enable_pre_call_checks: true
+  optional_pre_call_checks:
+    - session_affinity
+  deployment_affinity_ttl_seconds: 3600
+  num_retries: 2
+  allowed_fails: 1                   # mark a backend down after 1 failure...
+  cooldown_time: 30                  # ...and retry it after 30 s (failover)
+  # (num_parallel_requests was an invalid Router kwarg in litellm 1.105 — removed 2026-10-06)

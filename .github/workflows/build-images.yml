@@ -1,0 +1,41 @@
+name: "CI Build Images"
+
+# Standalone image build/push to the lab registry (192.168.0.15:5000/lab/*).
+# Same engine as the ci-deploy.yml build stage (scripts/ci-build-images.sh +
+# ci/images.manifest) — use this to pre-build images before a merge, warm the
+# registry after a reset, or re-push a tag by hand. The DAG builds images as
+# part of every deploy; this workflow exists for the out-of-band cases.
+#
+# Change detection is hash-based (ci-build-images.sh): local builds rebuild
+# only when their context tree changed; mirrors push only when the registry
+# tag is missing. Normal runs are near-free.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ci/images.manifest'
+      - 'scripts/ci-build-images.sh'
+      - 'mcp/**'
+      - 'hosts/fermi/services/mlflow/**'
+      - 'hosts/fermi/services/dispatcher/**'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-build-images
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build + push lab images
+    runs-on: [self-hosted, ci]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build/push images per ci/images.manifest
+        # the runner service PATH lacks /usr/local/bin, where shannon's docker CLI lives
+        run: PATH="/usr/local/bin:$PATH" bash scripts/ci-build-images.sh

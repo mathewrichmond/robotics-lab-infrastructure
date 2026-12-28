@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- ========================================================================
+     com.shannon.gateway-backup — System LaunchDaemon
+     Runs scripts/backup-gateway.sh (from robotics-lab-infrastructure) daily
+     at 03:30: targeted backup of the gateway stack (docker volumes, live DB
+     dumps, Vault snapshot, mac-state) to /Volumes/shannon-backup.
+     See docs/backup-restore.md for rationale (why not Time Machine) and
+     restore procedures.
+     The script skips gracefully (exit 0) if the drive is not mounted.
+     Log: /Users/labadmin/gateway-stack/logs/backup.log
+     Install: sudo cp to /Library/LaunchDaemons +
+              sudo launchctl bootstrap system /Library/LaunchDaemons/com.shannon.gateway-backup.plist
+     ======================================================================= -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.shannon.gateway-backup</string>
+    <key>UserName</key>
+    <string>labadmin</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/usr/local/bin:/opt/homebrew/bin:/usr/sbin:/sbin:/usr/bin:/bin</string>
+        <key>HOME</key>
+        <string>/Users/labadmin</string>
+    </dict>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Users/labadmin/robotics-lab-infrastructure/scripts/backup-gateway.sh</string>
+    </array>
+    <!-- Daily at 03:30. No RunAtLoad: right after boot the drive may not be
+         mounted and the stack still stabilizing; the script skips cleanly
+         either way, but keep the schedule deterministic. -->
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>3</integer>
+        <key>Minute</key>
+        <integer>30</integer>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>60</integer>
+    <key>StandardOutPath</key>
+    <string>/Users/labadmin/gateway-stack/logs/backup-launchd.out</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/labadmin/gateway-stack/logs/backup-launchd.err</string>
+</dict>
+</plist>

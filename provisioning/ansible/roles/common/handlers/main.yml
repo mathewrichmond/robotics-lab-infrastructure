@@ -1,0 +1,24 @@
+---
+- name: Restart SSSD
+  ansible.builtin.systemd:
+    name: sssd
+    state: restarted
+    enabled: true
+
+- name: Restart SSH
+  ansible.builtin.systemd:
+    name: sshd
+    state: restarted
+
+- name: Restart Vector
+  ansible.builtin.systemd:
+    name: vector
+    state: restarted
+    enabled: true
+
+# Fired only when the NVIDIA container runtime is (re)registered with dockerd —
+# safe to restart here because compute nodes run no user containers at provision time.
+- name: Restart Docker
+  ansible.builtin.systemd:
+    name: docker
+    state: restarted

@@ -1,0 +1,466 @@
+# =============================================================================
+# OPPY — Inference Workstation (Ubuntu 26.04 / x86_64)
+# ----------------------------------------------------------------------------
+# Formerly a Windows 11 Pro / Docker Desktop "Simulation & Physics" box; re-imaged
+# to Ubuntu and brought up as the lab's SECOND vLLM inference node (alongside
+# spark-902f, the GB10/aarch64 primary). See docs/scaling-inference-nodes.md for
+# the multi-node routing design and hosts/oppy/SETUP.md for first-boot steps.
+#
+# GPU TOPOLOGY (discrete VRAM — fundamentally different from spark's 121 GiB
+# GB10 unified pool; re-run `nvidia-smi -L` to confirm indices after any PCIe
+# re-seat):
+#   index 0: NVIDIA GeForce RTX 5090 32GB sm_120 (Blackwell) -> PRIMARY vLLM GPU
+#   (RTX A2000 12GB was physically removed 2026-10-04 — the "a2000" profile is
+#    dead until a GPU is re-installed; 5090 moved from index 1 to index 0.)
+#
+# NETWORK (2026-10-04 state):
+#   Control plane: 192.168.0.17 (enp1s0, 2.5 GbE) — SSH, Portainer Edge, vLLM API.
+#     Also up: enp65s0f0np0 (Mellanox port 0, 10 GbE) holds DHCP 192.168.0.52 on
+#     the control LAN and is currently the preferred default route (metric 100).
+#   Data plane (100 GbE Mellanox ConnectX): UP at 100 Gb/s (leaf-switch fan
+#     installed 2026-10-04), static 192.168.0.156/24 on enp65s0f1np1
+#     (never-default, route-metric 300 — no general routing changes). Fermi's
+#     NFS egress stays pinned to .17 via enp1s0 (Fermi's export ACL whitelists
+#     .17 but not .52/.156). The 100 GbE path is for high-bandwidth inter-node
+#     data/weight transfer; request-level routing still uses the control path.
+# =============================================================================
+# GitOps (docs/gitops-central-ops-plan.md D3/D4/D5): this file is the artifact
+# of the `oppy-stack` Portainer GitOps workflow (hosts/oppy/docker-compose.yml @ main).
+#   - `name:` pins the compose project so local/ansible deploys and Portainer GitOps
+#     manage the SAME project (the pre-GitOps project was `oppy` — the directory name).
+#   - Every ${VAR} carries a git-safe default (the default IS the production value);
+#     no true secret needs a /var/lab/gitops env file yet (the only key-shaped
+#     default, LITELLM_MASTER_KEY, is a placeholder and LiteLLM is not running).
+#   - NO relative binds: the workflow stages ONLY this compose file, so every
+#     ./ bind resolves against a nonexistent file and the deploy dies after
+#     tearing down the running project (incident 2026-10-06: vLLM down for hours
+#     until the entrypoint bind moved to ${LAB_REPO_DIR} absolute paths, same as
+#     spark-902f). Repo default = this host's clone location; override via the
+#     LAB_REPO_DIR env var at deploy time if the clone ever moves.
+#   - The Portainer edge agent lives in agent-compose.yml (D4), NOT here.
+# =============================================================================
+name: oppy-stack
+
+services:
+  # ===========================================================================
+  # VLLM — PRIMARY LLM INFERENCE (RTX 5090, 32 GB, GPU index 0)
+  # ---------------------------------------------------------------------------
+  # 2026-10-05: the A2000 was removed, so the 5090 is the ONLY GPU and sits at
+  # index 0 (was index 1 alongside the A2000 — the old "index 1" comments are
+  # stale). The 256K target now runs on this node via the local NVFP4
+  # checkpoint (see the volume block below + SETUP.md "vLLM sizing"); the old
+  # "256K almost certainly does NOT fit on 32 GB" guidance applied only to the
+  # FP8 weight set, which still does not fit.
+  # Same service shape as spark-902f's `vllm` (OpenAI API on :8000, metrics on
+  # host :9005), but sized for a DISCRETE 32 GB GPU instead of spark's 121 GiB
+  # GB10 unified pool. Two consequences of that:
+  #   * VLLM_GPU_MEMORY_UTILIZATION can be high (~0.85) — there is no GB10-style
+  #     unified-memory lockup risk here; headroom is left only for the desktop
+  #     display surface + OS.
+  #   * VLLM_MAX_MODEL_LEN must be sized to what actually fits in 32 GB. Spark
+  #     runs the full native 262144 (256 K) context because it has ~121 GiB; on
+  #     32 GB that almost certainly does NOT fit for this model class, so this
+  #     node ships a conservative default and documents how to push it up.
+  #     See the VLLM_MAX_MODEL_LEN comment in .env.template before "fixing" it.
+  #     ⚠ OUTDATED (2026-10-05): that was true only for the FP8 weights (28.75
+  #     GiB — they OOM at 256K no matter what). The local NVFP4 checkpoint
+  #     (17.9 GB, gittensor-model-hub/Qwen3.8-27B-NVFP4-RTX5090) DOES hold the
+  #     full native 262144 on 32 GB; .env now targets it. Two hard requirements
+  #     for that config: VLLM_MAX_NUM_SEQS=16 (hybrid-model mamba state is
+  #     ~0.05 GiB/sequence — the default 256 reserves ~12 GiB and OOMs) and
+  #     VLLM_GPU_MEMORY_UTILIZATION=0.97 (0.90 only holds ~205K).
+  #
+  # IMAGE PIN (x86_64, verified 2026-10-01 via registry config blob — no pull):
+  #   vllm/vllm-openai:v0.29.0 -> arch=linux/amd64, CUDA_VERSION=13.0.2,
+  #   TORCH_CUDA_ARCH_LIST="7.5 8.0 8.6 8.9 9.0 10.0 12.0" (covers BOTH the
+  #   5090 sm_120 and the A2000 sm_86). This is the SAME vLLM line as spark's
+  #   aarch64 build (v0.29.0) — cluster parity, arch-appropriate variant. Driver
+  #   595.91.07 satisfies the image's NVIDIA_REQUIRE_CUDA (cuda>=13.0). v0.30.0
+  #   (also cuda 13.0.2) is available if you want to bump BOTH nodes together.
+  vllm:
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:qwen4@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286}   # qwen4 pin (2026-12-17, Phase-2b test window): the `qwen4` tag's manifest-list digest — SAME pin spark uses; oppy amd64 resolves image `63a160daa7b2` 35 GB (pre-pulled 2026-12-16). ⚠ x86_64: plain versioned tags ARE amd64 (the OPPOSITE of spark's GB10, where plain tags are amd64-only). Do not "upgrade" to an aarch64 tag here.
+    container_name: oppy_vllm
+    ports:
+      - "${VLLM_HOST_PORT:-8000}:8000"   # OpenAI-compatible HTTP API (matches client config verbatim)
+      - "${VLLM_METRICS_PORT:-9005}:8000"  # Prometheus metrics (external scrapers) — vLLM serves /metrics on its API port 8000; the old ":8005" container port never bound, so the host :9005 target was down (found 2026-12-17).
+    volumes:
+      # HF-format weights from Fermi NAS — same export + dispatcher file-drop as
+      # spark. Read-only inside the container. NFS is mounted at
+      # /mnt/nas/model_weights on the host (sudo — see SETUP.md "NFS weights").
+      # Until the Fermi export ACL includes oppy's source IP, this bind resolves
+      # to an empty local dir and vllm-entrypoint.sh fails fast with a clear
+      # "no weight dir found" message rather than silently serving nothing.
+      - type: bind
+        source: ${VLLM_WEIGHTS_DIR:-/mnt/nas/model_weights}
+        target: /models
+        read_only: true
+      # LOCAL NVMe weights root (2026-10-05). The NVFP4 5090 checkpoint that
+      # fits the full 256K context lives here, NOT on the NAS: 17.9 GB on
+      # local disk loads in seconds (vs ~2.5 min over the 2.5 GbE NFS) and is
+      # independent of Fermi's dispatcher. The entrypoint scans
+      # VLLM_WEIGHTS_PATH as a colon-separated root list, first match wins —
+      # so the local NVFP4 dir is preferred over the NFS FP8 dir for "qwen3.8".
+      # Download + verify (CRC32) via SETUP.md "NVFP4 5090 checkpoint".
+      - type: bind
+        source: ${VLLM_WEIGHTS_LOCAL_DIR:-/opt/oppy-models/weights}
+        target: /models-local
+        read_only: true
+      # Multi-model entrypoint (identical to spark's): resolves VLLM_MODEL_NAME
+      # (+ optional VLLM_EXTRA_MODELS) to local weight dirs and serves them in
+      # ONE engine process with a shared KV pool + continuous batching.
+      # ABSOLUTE path (GitOps-safe): a relative ./ bind breaks Portainer deploys
+      # (the workflow stages only this file — 2026-10-06 incident).
+      - ${LAB_REPO_DIR:-/home/labadmin/src/robotics-lab-infrastructure}/hosts/oppy/vllm-entrypoint.sh:/usr/local/bin/vllm-entrypoint.sh:ro
+    # Pin to the RTX 5090 (32 GB) only. It is the ONLY GPU now (A2000 removed
+    # 2026-10-04) at index 0; VLLM_GPU_ID=0 in .env. If a second card is ever
+    # re-installed, re-run `nvidia-smi -L` and update VLLM_GPU_ID accordingly.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${VLLM_GPU_ID:-0}"]   # default 0 = the RTX 5090 (only GPU since the A2000 was removed 2026-10-04)
+              capabilities: [gpu]
+    environment:
+      - CUDA_VISIBLE_DEVICES=${VLLM_GPU_ID:-0}
+      - HF_HOME=/hf-cache                       # tokenizer/config cache (in-container); weights come from the NFS mount
+      - TOKENIZERS_PARALLELISM=false
+      - VLLM_LOGGING_LEVEL=${VLLM_LOGGING_LEVEL:-INFO}
+      # Local NVFP4 dir FIRST (verified 2026-10-05: the only root that can serve the
+      # full 262144 context on 32 GiB), NFS FP8 dir second as fallback.
+      - VLLM_WEIGHTS_PATH=${VLLM_WEIGHTS_PATH:-/models-local:/models/weights}
+      # qwen4 Phase-2b test window (2026-12-17): EXPLICIT versioned path — the
+      # NVFP4 5090 checkpoint on local NVMe (/models-local/qwen4/nvfp4-v2026-12,
+      # 84 files / 46.9 GB, byte-exact). Auto "latest version" resolve is NOT
+      # used: the Fermi NFS root also carries qwen4/ dirs and the version pick
+      # must be unambiguous (spark pins its path the same way).
+      - VLLM_MODEL_NAME=${VLLM_MODEL_NAME:-qwen4/nvfp4-v2026-12}
+      - VLLM_EXTRA_MODELS=${VLLM_EXTRA_MODELS:-}
+      - VLLM_SERVED_NAMES=${VLLM_SERVED_NAMES:-${VLLM_SERVED_MODEL_NAME:-qwen4}}  # client-facing name: bare `qwen4` (probe battery + router alias use this)
+      # These MUST be injected via `environment:` (compose only passes listed
+      # vars into the container); the entrypoint reads them with fallbacks.
+      # 71680 = measured fit for the qwen4 NVFP4 checkpoint on 32 GiB as of
+      # 2026-12-20 (was 98304 from 2026-12-17). OMITTING the flag does NOT
+      # auto-fit: the engine takes the checkpoint's 1048576 max position
+      # embeddings and hard-fails. History: the 12-16 NVIDIA driver upgrade
+      # (595.99.02 -> 595.112.07) + resident gdm/GNOME raised the GPU baseline
+      # ~0.4 GiB; after graph capture the extensible-KV planner was left with
+      # 1.37 GiB where the 96K window needs 1.67 GiB (engine max-window
+      # estimate at util 0.97 / seqs 16: 71808). Raising util alone to 0.97
+      # did NOT recover the shortfall (verified crash-looping 2026-12-20);
+      # seqs 16->8 freed ~0.16 GiB (still short) and the 71680 window is what
+      # fits with ~0.3 GiB margin (live-verified healthy 2026-12-20: KV pool
+      # 81,566 tokens). Re-derive the window only with a fresh fit pass.
+      # qwen3.8 rollback restores 262144 via git revert.
+      - VLLM_MAX_MODEL_LEN=${VLLM_MAX_MODEL_LEN:-71680}
+      # CRITICAL for the hybrid attn+SSM Qwen3.8 family: the linear-attention
+      # (mamba) state buffer is ~0.05 GiB PER concurrent sequence. At the
+      # default max_num_seqs=256 that reserves ~12 GiB and OOMs a 32 GB card at
+      # startup (oppy crash-looped 77 times on 2026-10-04 before this was found).
+      # 8 (was 16, the published 5090 NVFP4 value) — lowered 2026-12-20 to
+      # reclaim per-sequence state for the KV cache after the driver/GNOME
+      # baseline rise; raise only after re-checking headroom at the current
+      # max_model_len.
+      - VLLM_MAX_NUM_SEQS=${VLLM_MAX_NUM_SEQS:-8}
+      # NVFP4 5090 checkpoint needs the modelopt loader path. Empty = vLLM
+      # auto-detect (spark's FP8 path). See .env for the 2026-10-05 rationale.
+      - VLLM_QUANTIZATION=${VLLM_QUANTIZATION:-modelopt}
+      # 0.97 = production value (2026-12-19; was 0.94 from 2026-12-16). History:
+      # the lmcache server USED TO be a permanent resident service holding a
+      # ~0.5 GiB CUDA context; with GNOME plus vllm's own CUDA-context baseline
+      # at startup, 0.96 crash-looped (1567 restarts on a 2026-12-16 wake), so
+      # 0.94 was set while lmcache was resident. The lmcache service was
+      # decommissioned 2026-12-17, but 0.94 then crash-looped 800+ times from
+      # 2026-12-18: the 12-16 unattended NVIDIA driver upgrade (595.99.02 ->
+      # 595.112.07) + resident gdm/GNOME raised the baseline ~0.4 GiB, leaving
+      # only 1.37 GiB for KV where the 96K window needs 1.67 GiB ("To serve at
+      # least one request with the model's max seq len (98304) ... available KV
+      # cache memory (1.37 GiB)"). 0.97 alone did NOT fix it (the extensible-KV
+      # planner still saw 1.37 GiB at util 0.97, verified 2026-12-20) — the
+      # working set is util 0.97 + max_num_seqs 8 + max_model_len 71680. If
+      # this ever OOMs, the lever is max_model_len down, not util back down.
+      - VLLM_GPU_MEMORY_UTILIZATION=${VLLM_GPU_MEMORY_UTILIZATION:-0.97}
+      - VLLM_CPU_OFFLOAD_GB=${VLLM_CPU_OFFLOAD_GB:-}    # shed weights to RAM when they don't fit in 32 GiB alongside the KV cache (see SETUP.md sizing)
+      # fp8 = verified production value: halves per-token KV cost on 5090-class VRAM
+      # (negligible quality loss <150K context); required headroom for the 256K window.
+      - VLLM_KV_CACHE_DTYPE=${VLLM_KV_CACHE_DTYPE:-fp8}
+      # CUTLASS W8A8-FP8 block-scaled GEMM crash was observed on sm_120 (GB10)
+      # with spark's aarch64 build. The 5090 is ALSO sm_120, so ship the known
+      # workaround (triton linear backend) by default to avoid a first-boot
+      # crash-loop; switch to `auto` for max perf only after confirming the
+      # amd64 build's CUTLASS FP8 path is clean on this GPU.
+      - VLLM_LINEAR_BACKEND=${VLLM_LINEAR_BACKEND:-triton}
+      - VLLM_TOOL_PARSER=${VLLM_TOOL_PARSER:-qwen4}       # qwen4 tool-call parser (qwen3.8 used qwen3_xml; rollback = git revert)
+      - VLLM_REASONING_PARSER=${VLLM_REASONING_PARSER:-qwen4}  # qwen4 reasoning parser — routes CoT into separate `reasoning` field
+      # --- qwen4 engine env (runbook "qwen4 engine notes"; Phase-2b window) ---
+      # MTP speculative decoding: qwen4 ships mtp_num_hidden_layers=1 in the
+      # checkpoint; 3 draft tokens, N-gram index shared across MTP iterations.
+      # Hard-set literal (like the KV-transfer line below): no `${:-}` default
+      # because the JSON braces would break compose interpolation.
+      - 'VLLM_SPECULATIVE_CONFIG={"method":"mtp","num_speculative_tokens":3,"index_share_for_mtp_iteration":true}'
+      # Rust frontend (qwen4 recipe) + generous first-boot ready timeout:
+      # N-gram table offload (~20.5 GB to host RAM) + CUDA-graph capture makes
+      # the first cold start take up to an hour (spark's first cold start did).
+      - VLLM_USE_RUST_FRONTEND=1
+      - VLLM_ENGINE_READY_TIMEOUT_S=3600
+      # Free-form pass-through of extra `vllm serve` flags wired into the
+      # entrypoint (EXTRA_ARGS block, ported from spark's entrypoint): qwen4
+      # indexer-KV fp8 + prefix caching + no flashinfer autotune. Default IS
+      # the qwen4 flag set; override via host env for other models (empty
+      # string disables).
+      - 'VLLM_EXTRA_ARGS=${VLLM_EXTRA_ARGS:---enable-prefix-caching --disable-flashinfer-autotune --attention-config.indexer_kv_dtype fp8}'
+      # qwen4 PLE (n-gram) table placement — hard-set literal (JSON braces
+      # would break ${:-} interpolation; the entrypoint appends it to the
+      # vllm argv as one space-free word). disk_offload keeps the single
+      # 20.5 GB table in the checkpoint files and reads rows on demand:
+      # oppy's cpu_offload default needs ONE 19.07 GiB pinned allocation,
+      # which cuMemHostAlloc refuses here (measured 2026-12-17: single-pin
+      # ceiling between 16 and 18 GiB; chunked pinning to 24 GiB is fine;
+      # spark's 128 GB GB10 pins the same table without issue). Side benefit:
+      # the table stops consuming ~19 GiB of resident host RAM.
+      - 'VLLM_ENGRAM_CONFIG={"disk_offload":true}'
+      # --- Shared KV cache: DECOMMISSIONED 2026-12-17 -------------------------
+      # The cross-node shared prefix-KV cache (per-host LMCache MP servers +
+      # shared Valkey L2 over the 100G DAC; built AND disabled 2026-10-07) has
+      # been REMOVED from this host's compose by operator decision. Reason:
+      # the qwen4 rollout runs spark on FP8 while the only qwen4 format that
+      # fits oppy is NVFP4, and shared KV blocks are raw KV bytes that demand
+      # IDENTICAL weights on both nodes — FP8 vs NVFP4 can never interoperate
+      # (docs/qwen4-oppy-fit-and-kv-compat.md §3). Sharing is revisitable only
+      # if both nodes converge on one quantization (Path A there); the design
+      # record + re-enable procedure survive in docs/scaling-inference-nodes.md
+      # and docs/shared-kv-readiness-plan.md. Removing the `lmcache` service
+      # freed its 4 GiB pinned-L1 pool (oppy_lmcache) plus the server's ~0.5
+      # GiB CUDA context — useful headroom for the qwen4-NVFP4 test window.
+      # Safe-off latch KEPT (hard-set empty, no `:-` default): vllm-entrypoint.sh
+      # only adds --kv-transfer-config when this is non-empty, so the engine
+      # uses its local prefix cache only.
+      - 'VLLM_KV_TRANSFER_CONFIG='
+      # Kept (inert): the lmcache version the entrypoint would upgrade to if
+      # the connector were ever re-enabled (no-op at the target version).
+      - LMCACHE_VERSION=${LMCACHE_VERSION:-0.5.5}
+    entrypoint: ["bash", "/usr/local/bin/vllm-entrypoint.sh"]   # MUST override image ENTRYPOINT (["vllm","serve"])
+    healthcheck:
+      # ⚠ image ships `python3` (no bare `python`) — same as spark's fix.
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; r=urllib.request.urlopen('http://localhost:8000/v1/models', timeout=5); sys.exit(0 if r.status==200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 3600s  # qwen4: first cold start can take up to 1h (N-gram table host-RAM offload + CUDA-graph capture; VLLM_ENGINE_READY_TIMEOUT_S=3600). Same value spark carries.
+    restart: unless-stopped
+    networks:
+      - lab_network
+
+  # ===========================================================================
+  # VLLM — OPTIONAL SECONDARY ENGINE (RTX A2000 12GB, GPU index 0)
+  # ---------------------------------------------------------------------------
+  # OFF by default (compose profile "a2000"). Bring it up to serve a smaller
+  # model (or embeddings/reranker) on the A2000 in a SEPARATE engine process,
+  # e.g.:   docker compose --profile a2000 up -d
+  # Its served-name is distinct from the 5090 engine so the LiteLLM router can
+  # route by model. Weights must exist under the same NFS weights root.
+  vllm-a2000:
+    profiles:
+      - "a2000"
+    image: ${VLLM_IMAGE:-vllm/vllm-openai:v0.29.0}
+    container_name: oppy_vllm_a2000
+    ports:
+      - "${VLLM_A2000_HOST_PORT:-8001}:8000"   # distinct host port (container :8000 in both)
+    volumes:
+      - type: bind
+        source: ${VLLM_WEIGHTS_DIR:-/mnt/nas/model_weights}
+        target: /models
+        read_only: true
+      - ${LAB_REPO_DIR:-/home/labadmin/src/robotics-lab-infrastructure}/hosts/oppy/vllm-entrypoint.sh:/usr/local/bin/vllm-entrypoint.sh:ro
+    # ⚠ A2000 was PHYSICALLY REMOVED 2026-10-04. The old default (:-0) now
+    # points at the RTX 5090, so the default is EMPTY: with VLLM_A2000_GPU_ID
+    # unset, `--profile a2000` fails at up-time (invalid device ID) instead of
+    # silently stealing the primary GPU. (A :? guard does NOT work here —
+    # compose interpolates disabled services too, which would break the
+    # default-profile `docker compose config` the boot guard relies on.)
+    # Reinstall a GPU, set VLLM_A2000_GPU_ID in .env, and this works again.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${VLLM_A2000_GPU_ID:-}"]
+              capabilities: [gpu]
+    environment:
+      - CUDA_VISIBLE_DEVICES=${VLLM_A2000_GPU_ID:-}
+      - HF_HOME=/hf-cache
+      - TOKENIZERS_PARALLELISM=false
+      - VLLM_LOGGING_LEVEL=${VLLM_LOGGING_LEVEL:-INFO}
+      - VLLM_WEIGHTS_PATH=${VLLM_WEIGHTS_PATH:-/models/weights}
+      - VLLM_MODEL_NAME=${VLLM_A2000_MODEL_NAME:-}   # e.g. a small chat/embedding model
+      - VLLM_EXTRA_MODELS=
+      - VLLM_SERVED_NAMES=${VLLM_A2000_SERVED_NAMES:-}
+      - VLLM_MAX_MODEL_LEN=${VLLM_A2000_MAX_MODEL_LEN:-8192}
+      - VLLM_GPU_MEMORY_UTILIZATION=${VLLM_A2000_GPU_MEMORY_UTILIZATION:-0.90}
+      - VLLM_LINEAR_BACKEND=${VLLM_A2000_LINEAR_BACKEND:-auto}   # sm_86 (Ampere): `auto` is fine (no sm_120 CUTLASS FP8 bug)
+      - VLLM_TOOL_PARSER=${VLLM_TOOL_PARSER:-qwen3_xml}
+      - VLLM_REASONING_PARSER=${VLLM_REASONING_PARSER:-qwen3}
+    entrypoint: ["bash", "/usr/local/bin/vllm-entrypoint.sh"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; r=urllib.request.urlopen('http://localhost:8000/v1/models', timeout=5); sys.exit(0 if r.status==200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 120s
+    restart: unless-stopped
+    networks:
+      - lab_network
+
+  # ===========================================================================
+  # LITELLM — OpenAI-compatible ROUTER (oppy-local bring-up profile)
+  # ---------------------------------------------------------------------------
+  # ⚠ RETIRED 2026-12-17: the production router runs on shannon with
+  #   hosts/shannon/services/litellm/config.yaml — do NOT start this profile,
+  #   and its config (hosts/oppy/config/litellm-config.yaml) is stale
+  #   (qwen3.8 lanes). Kept off by default (compose profile "router").
+  # ---------------------------------------------------------------------------
+  # OFF by default (compose profile "router"). This is the stated end-state
+  # entry point: clients send OpenAI requests to the router, which fans out to
+  # spark-902f:8000 (GB10, 121 GiB, big-context primary) and oppy:8000 (5090,
+  # 32 GB) with load balancing / failover. Both endpoints are reachable on the
+  # control-plane LAN; the 100 GbE oppy<->spark link is currently up and is not
+  # required for request routing.
+  #
+  # Placement note: it lives on oppy here for bring-up convenience (self-contained
+  # + direct future 100 GbE path to spark). For production resiliency the router
+  # should move to shannon.local (the always-on gateway) — see
+  # docs/scaling-inference-nodes.md "Routing traffic between two nodes". The
+  # config + image are location-agnostic; only the compose home changes.
+  #
+  # Config is plain YAML at ./config/litellm-config.yaml (override via
+  # LITELLM_CONFIG). Bring up:  docker compose --profile router up -d
+  litellm:
+    profiles:
+      - "router"
+    image: ${LITELLM_IMAGE:-ghcr.io/berriai/litellm:main-latest}   # rolling tag; PIN a specific release (e.g. v1.x.y) before production — see .env.template
+    container_name: oppy_litellm
+    ports:
+      - "${LITELLM_HOST_PORT:-4000}:4000"   # router's OpenAI-compatible API
+    volumes:
+      # Absolute (GitOps-safe) — see the header's "NO relative binds" note.
+      - ${LAB_REPO_DIR:-/home/labadmin/src/robotics-lab-infrastructure}/hosts/oppy/config/litellm-config.yaml:/app/config/litellm-config.yaml:ro
+    environment:
+      - LITELLM_CONFIG_FILE=/app/config/litellm-config.yaml
+      # Master key for clients hitting the router. REQUIRED so the router does
+      # not open an unauthenticated endpoint. Set LITELLM_MASTER_KEY in .env.
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:-change-me-router-key}
+      - DETAILED_DEBUG=${LITELLM_DETAILED_DEBUG:-false}
+    command: ["--config", "/app/config/litellm-config.yaml"]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; r=urllib.request.urlopen('http://localhost:4000/health/liveliness', timeout=5); sys.exit(0 if r.status==200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+    networks:
+      - lab_network
+
+  # ===========================================================================
+  # OPENHANDS — root-admin dev agent (MIGRATED from shannon 2026-12-21)
+  # ---------------------------------------------------------------------------
+  # The lab's single remote development interface (openhands.robotics-lab.org).
+  # Moved off the gateway so a shannon redeploy no longer bounces the agent:
+  # the SSO outpost (core_openhands_outpost, shannon :9301) keeps fronting
+  # openhands.robotics-lab.org and is re-pointed at this instance via the
+  # "OpenHands Proxy" provider internal_host = 192.168.0.17:3001. Migration
+  # runbook (state rsync, provider PATCH, env seed): docs/remote-ops-runbook.md.
+  #
+  # Differences from the shannon definition:
+  #   * LLM_API_BASE points at the SHANNON router by IP (there is no local
+  #     litellm in this stack — the oppy "router" profile is retired).
+  #   * LLM_API_KEY (derived alias of LITELLM_MASTER_KEY) comes from
+  #     /var/lab/gitops/oppy.env (D3) — never interpolated here. That env file
+  #     must exist BOTH on oppy and in the portainer container on shannon
+  #     (gateway mirror /Users/labadmin/gateway-stack/gitops/oppy.env).
+  #   * The old dormant oppy_openhands container (project oppy-web, manual
+  #     stack) is replaced by this one; the oppy-web copy must be removed
+  #     before the first oppy-stack promote or container_name collides.
+  # ===========================================================================
+  openhands:
+    image: 192.168.0.15:5000/lab/openhands:0.59.0   # pinned; mirrored from ghcr.io/all-hands-ai/openhands (D11)
+    container_name: oppy_openhands
+    restart: unless-stopped
+    ports:
+      - "3001:3000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # server reaches the sandbox's published ports via this
+    volumes:
+      - /home/labadmin/gateway-stack/services/openhands/state:/.openhands                # FILE_STORE: settings.json LLM pre-seed + conversations + JWT
+      - /home/labadmin/gateway-stack/services/openhands/home:/home/user/.openhands        # agent workspace (persistent)
+      - /home/labadmin/gateway-stack/services/openhands/mcpconfig:/root/.openhands        # config.toml [mcp] section (lab-mcp registration)
+      - /var/run/docker.sock:/var/run/docker.sock                                          # Docker runtime: per-conversation sandbox containers
+      - /home/labadmin/.ssh:/config/ssh:ro                                                 # server-side key copy (sandboxes get theirs via SANDBOX_VOLUMES)
+    environment:
+      TZ: America/Los_Angeles
+      LLM_MODEL: ${OPENHANDS_LLM_MODEL:-openai/qwen4}
+      LLM_API_BASE: http://192.168.0.15:4000/v1   # shannon's production litellm router (oppy's local "router" profile is retired)
+      # D3: LLM_API_KEY comes from the shared env file — NOT interpolated here.
+      LLM_NATIVE_TOOL_CALLING: "true"
+      # Sandbox mounts (injected into every spawned sandbox container):
+      #   .ssh, lab-repo (rw git pull/push), agent-tools (mcp.py + lab_mcp
+      #   token), .git-credentials at both HOMEs, /root/.ssh (sandbox shell
+      #   runs as root), microagents (always-active lab-ops microagent).
+      SANDBOX_VOLUMES: "${OPENHANDS_SANDBOX_VOLUMES:-/home/labadmin/.ssh:/home/user/.ssh:ro,/home/labadmin/src/robotics-lab-infrastructure:/home/user/lab-repo,/home/labadmin/gateway-stack/services/openhands/agent-tools:/home/user/agent-tools:ro,/home/labadmin/gateway-stack/services/openhands/git-credentials:/home/user/.git-credentials:ro,/home/labadmin/gateway-stack/services/openhands/git-credentials:/root/.git-credentials:ro,/home/labadmin/.ssh:/root/.ssh:ro,/home/labadmin/gateway-stack/services/openhands/mcpconfig/microagents:/workspace/.openhands/microagents:ro}"
+    env_file:
+      - /var/lab/gitops/oppy.env
+    deploy:
+      resources:
+        limits:
+          memory: 2G   # cap the server; sandbox containers run unbounded on the daemon — watch docker stats
+    networks:
+      - lab_network
+
+  # ===========================================================================
+  # NETDATA — per-host telemetry exporter (parity with spark/fermi)
+  # ---------------------------------------------------------------------------
+  # Prometheus on shannon scrapes oppy's :19999 exporter. Image HEALTHCHECK
+  # fails with /proc:/proc:ro (apparmor transition needs /proc write) so it is
+  # disabled; liveness is observable via HTTP :19999. Same pattern as spark.
+  netdata:
+    image: ${NETDATA_IMAGE:-netdata/netdata:v2.11.1}
+    container_name: oppy_netdata
+    ports:
+      - "19999:19999"
+    environment:
+      - TZ=${TZ:-America/Los_Angeles}
+      - PGID=${PGID:-1001}
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - apparmor:unconfined
+    healthcheck:
+      disable: true
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /proc:/proc:ro
+      - /sys:/sys:ro
+      - /etc/os-release:/etc/os-release:ro
+      - netdata_data:/etc/netdata
+    restart: always
+    networks:
+      - lab_network
+
+  # ===========================================================================
+  # PORTAINER EDGE AGENT — moved to agent-compose.yml (D4, 2026-10-06)
+  # ---------------------------------------------------------------------------
+  # The edge agent is the GitOps deploy vehicle and must NEVER be part of the
+  # workload stack it deploys (chicken-and-egg; its EDGE_KEY is a per-endpoint
+  # secret that never goes into git). Deploy it separately on the host:
+  #   docker compose -f agent-compose.yml up -d
+  # EDGE_ID/EDGE_KEY are read from the adjacent .env (auto-loaded by compose).
+  # Outbound-only tunnel; extra_hosts maps bare `portainer` -> shannon's LAN IP.
+  # ===========================================================================
+
+networks:
+  lab_network:
+    driver: bridge
+
+volumes:
+  netdata_data:
+# GitOps E2E probe 2026-10-06: comment-only change — must deploy as a no-op (no container recreates).

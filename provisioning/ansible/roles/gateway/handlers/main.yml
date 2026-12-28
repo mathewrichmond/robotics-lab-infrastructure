@@ -1,0 +1,31 @@
+---
+- name: Load gateway autostart daemons
+  ansible.builtin.shell: |
+    # NOTE: AirConnect labels (com.shannon.airconnect-*) removed from this list on 2026-08-31 — see tasks/main.yml removal block.
+    for label in com.shannon.gateway-colima com.shannon.gateway-stack; do
+      launchctl bootout system "$label" 2>/dev/null || true
+      launchctl bootstrap system "/Library/LaunchDaemons/$label.plist"
+    done
+  become: true
+
+# Per-user LaunchAgent lives in the gui/<uid> domain, not system/. Runs as
+# labadmin so the LaunchAgents dir it touches is that user's; bootout is
+# best-effort (no-op on first run).
+- name: Load homebridge-mdns LaunchAgent
+  ansible.builtin.shell: |
+    UID_NUM=$(id -u {{ labadmin_user }})
+    launchctl bootout "gui/$UID_NUM/com.shannon.homebridge-mdns" 2>/dev/null || true
+    launchctl bootstrap "gui/$UID_NUM" "{{ labadmin_home_dir }}/Library/LaunchAgents/com.shannon.homebridge-mdns.plist"
+  become: true
+  become_user: "{{ labadmin_user }}"
+
+# Restart only the prometheus container so a changed scrape config takes
+# effect without touching the rest of the gateway stack (notify: "Restart
+# prometheus" from the "Deploy Prometheus config" task).
+- name: Restart prometheus
+  ansible.builtin.shell: |
+    set -o pipefail
+    DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock \
+      docker compose -f {{ gateway_stack_dir }}/docker-compose.yml restart prometheus
+  become: true
+

@@ -1,0 +1,119 @@
+# =============================================================================
+# Vector Telemetry Shipper Configuration (Inference Feedback Loop)
+# -----------------------------------------------------------------------------
+# Reads JSON telemetry logs from /var/log/telemetry/*.json, filters for:
+#   - High-loss/anomaly inference events (loss_score > 0.35 || .anomaly == true)
+#   - Operational telemetry from the model-dispatcher service (event_type set)
+# Two sinks:
+#   1. MinIO S3 bucket 'telemetry-mcap' on Fermi NAS — curated, gzip'd copy of
+#      the FILTERED high-signal events (training feedback loop).
+#   2. NFS datasets export — FULL unfiltered event log on the dataset-mgr
+#      volume: /mnt/datasets/telemetry/spark-902f (bind-mounted rw into the
+#      container at /datasets/telemetry). Hourly JSON files, disk-capped.
+#
+# This closes two feedback loops:
+# 1. Robot inference failures → telemetry logs → vector shipper → MinIO S3 → training pool → MLflow retraining cycle.
+# 2. Model dispatcher operational events (deployments, errors) → same pipeline for observability & alerting.
+# =============================================================================
+
+# --------------------------------------------------------------------------- #
+# Sources — Read JSON log files written by robot inference pipelines          #
+# and the model-dispatcher service (Fermi NAS).                               #
+# --------------------------------------------------------------------------- #
+[sources.inference_logs]
+type = "file"
+include = ["/var/log/telemetry/*.json"]
+ignore_older = 86400  # Skip files older than 24 hours (seconds)
+
+# Persist read offsets (data_dir) so a shipper restart does NOT re-ingest
+# (and duplicate) already-shipped events. Volume-backed in docker-compose.yml.
+data_dir = "/var/lib/vector/checkpoints"
+
+# Parse each line as JSON — fields like loss_score, anomaly are extracted here
+[transforms.parse_inference_json]
+type = "remap"
+inputs = ["inference_logs"]
+source = ". = parse_json!(.message)"
+
+# --------------------------------------------------------------------------- #
+# Transforms — Filter for high-loss / anomaly events AND dispatcher ops       #
+# --------------------------------------------------------------------------- #
+[transforms.filter_high_loss]
+type = "filter"
+inputs = ["parse_inference_json"]
+
+# Forward events where:
+# - loss_score exceeds 0.35 OR the event is flagged as anomaly (inference feedback), OR
+# - the event has an 'event_type' field (dispatcher operational telemetry)
+condition = '(to_float(.loss_score) ?? 0.0) > 0.35 || (to_bool(.anomaly) ?? false) || exists(.event_type)'
+# --------------------------------------------------------------------------- #
+# Transform — Flatten file-source envelopes for the datasets sink             #
+# --------------------------------------------------------------------------- #
+# The file source wraps each line in an envelope {file, host, message, ...}.
+# Promote the JSON payload to the event root so the NFS audit log is clean
+# JSON-lines (payload timestamp drives hourly partitioning). Telemetry events
+# are JSON objects by contract; non-JSON lines are dropped here (same
+# semantics as the MinIO parse path).
+[transforms.datasets_line]
+type = "remap"
+inputs = ["inference_logs"]
+source = '''
+msg = to_string!(.message)
+parsed = parse_json!(msg)
+. = parsed
+'''
+# --------------------------------------------------------------------------- #
+# Sinks — Ship filtered events to MinIO S3 bucket                             #
+# --------------------------------------------------------------------------- #
+[sinks.nas_minio_s3]
+type = "aws_s3"
+inputs = ["filter_high_loss"]
+
+# Fermi NAS MinIO endpoint (192.168.0.148:9000) — same as fermi/docker-compose.yml
+endpoint = "http://192.168.0.148:9000"
+bucket = "telemetry-mcap"
+region = "us-east-1"
+
+# File key format — organize by event date for easy querying in training
+# pipelines: spark-902f/2026-09-21/<epoch>-<uuid>.json.gz
+# NOTE: these fields MUST live in the [sinks.nas_minio_s3] table — anything
+# placed after the [sinks.nas_minio_s3.batch] header is parsed as a batch
+# subtable field and silently ignored (falls back to default date=%F key).
+key_prefix = "spark-902f/%Y/%m/%d/"
+filename_extension = "json.gz"
+
+# Credentials from environment variables (set in spark .env.template)
+auth.access_key_id = "${MINIO_ROOT_USER}"
+auth.secret_access_key = "${MINIO_ROOT_PASSWORD}"
+
+# Compress with gzip for high-loss/anomaly events — reduces bandwidth + storage
+compression = "gzip"
+
+# Encode as JSON (preserves all fields including loss_score, anomaly flag)
+encoding.codec = "json"
+
+# Batch settings for efficient bulk uploads to MinIO
+[sinks.nas_minio_s3.batch]
+max_bytes = 1048576    # 1 MB batch size
+max_events = 100       # or 100 events, whichever comes first
+timeout_secs = 5
+
+# Healthcheck — verify connectivity to MinIO on startup (required for docker-compose)
+[sinks.nas_minio_s3.healthcheck]
+enabled = true
+
+# --------------------------------------------------------------------------- #
+# Sink — Full telemetry log on the NFS datasets export (Fermi)                #
+# --------------------------------------------------------------------------- #
+# Receives ALL events from the source (pre-filter) so the datasets volume     #
+# holds a complete, browsable audit trail; the MinIO sink above remains the   #
+# curated high-signal copy. Uncompressed JSON-lines for easy tail/grep.       #
+# /mnt/datasets is an x-systemd.automount (fstab noauto, 300s idle timeout) — #
+# the bind mount in docker-compose.yml triggers it; quiet periods may auto-   #
+# unmount and the next write re-triggers the mount (self-healing).            #
+[sinks.datasets_file]
+type = "file"
+inputs = ["datasets_line"]
+
+path = "/datasets/telemetry/spark-902f/%Y/%m/%d/%H.json"
+encoding.codec = "json"

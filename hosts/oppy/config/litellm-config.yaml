@@ -1,0 +1,63 @@
+# =============================================================================
+# ⚠ RETIRED (2026-12-17) — do NOT use. The production LiteLLM router runs on
+#   shannon from hosts/shannon/services/litellm/config.yaml (deployed via
+#   scripts/model-update/router-sync.sh). This oppy-local copy exists only for
+#   the off-by-default compose profile "router" (bring-up convenience); it was
+#   left on qwen3.8 lanes after the qwen4 cutover and MUST NOT be started.
+#   If the profile is ever needed, replace this file's model_list with a
+#   qwen4-only version mirroring shannon's config first.
+#
+# LiteLLM router config — fan-out across spark-902f + oppy (oppy's `router` profile)
+# -----------------------------------------------------------------------------
+# This is the end-state entry point from docs/scaling-inference-nodes.md: clients
+# speak OpenAI to the router; the router spreads load and fails over across the
+# two vLLM engines. Mount this file read-only into the `litellm` service.
+#
+# ENDPOINTS (control-plane LAN; 100 GbE oppy<->spark is currently UP and is not
+# required for request routing, which still uses the control-plane path):
+#   spark-902f  : 192.168.0.163:8000  (GB10, ~121 GiB unified, 256K context)
+#   oppy 5090   : 192.168.0.17:8000   (RTX 5090, 32 GiB discrete, verified 256K NVFP4 path)
+#   (If the `litellm` container is co-located with oppy's vllm on the same
+#    compose network, you can swap oppy's api_base to the service name
+#    `http://vllm:8000/v1` to avoid the host-port hairpin.)
+#
+# ROUTING NOTES:
+#   * `qwen3.8`       -> both engines, round-robin (simple-shuffle). Good default
+#                        for standard-length requests.
+#   * `qwen3.8-long` alias REMOVED 2026-12-17 (never re-add): no separate long
+#                        model is hosted — both engines serve 262K context.
+#                        Naming/variant scheme: docs/model-naming-scheme.md.
+#   * Load-aware routing (tier 3 in scaling-inference-nodes.md) comes later:
+#     once both nodes' :9005 metrics are scraped into shannon's Prometheus,
+#     switch routing_strategy to `latency-based-routing` / `least-busy`.
+# =============================================================================
+
+model_list:
+  # --- "qwen3.8": standard requests, balanced across both nodes --------------
+  - model_name: qwen3.8
+    litellm_params:
+      model: openai/qwen3.8
+      api_base: http://192.168.0.163:8000/v1   # spark-902f (GB10)
+      api_key: vllm-local                       # vLLM does no key auth; non-empty satisfies the client
+      timeout: 300
+  - model_name: qwen3.8
+    litellm_params:
+      model: openai/qwen3.8
+      api_base: http://192.168.0.17:8000/v1     # oppy (RTX 5090) — or `http://vllm:8000/v1` when co-located
+      api_key: vllm-local
+      timeout: 300
+
+litellm_settings:
+  # Drop params the target doesn't accept instead of erroring (the two engines
+  # expose slightly different max_model_len caps).
+  drop_params: true
+  num_retries: 2
+  request_timeout: 600
+  success_callback: []
+
+router_settings:
+  routing_strategy: simple-shuffle   # even distribution; switch to latency-based-routing once /metrics -> Prometheus
+  num_retries: 2
+  allowed_fails: 1                   # mark a backend down after 1 failure...
+  cooldown_time: 30                  # ...and retry it after 30 s (failover)
+  num_parallel_requests: 100

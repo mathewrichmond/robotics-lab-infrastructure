@@ -1,0 +1,50 @@
+---
+- name: Ensure Fermi target storage folders exist
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ storage_user_uid }}"
+    group: "{{ storage_user_gid }}"
+    mode: "{{ item.mode | default('0755') }}"
+  loop: "{{ fermi_directories }}"
+
+- name: Audit directory emptiness before applying Btrfs attributes
+  ansible.builtin.find:
+    paths: "{{ item.path }}"
+    recurse: false
+    hidden: true
+    file_type: any
+  register: directory_audits
+  loop: "{{ fermi_directories }}"
+  loop_control:
+    index_var: dir_idx
+
+- name: Apply No-CoW attribute safely to empty Btrfs folders where CoW is disabled
+  ansible.builtin.command:
+    cmd: "chattr +C {{ item.path }}"
+  register: chattr_execution
+  changed_when: true
+  failed_when: false
+  when: not (item.cow_enabled | default(false)) and (directory_audits.results[dir_idx].files | length == 0)
+  loop: "{{ fermi_directories }}"
+
+- name: Log security notification for non-empty directories skipped by chattr
+  ansible.builtin.debug:
+    msg: "WARNING: Path [{{ item.path }}] is not empty. Skipping 'chattr +C' to protect historical data fragmentation tables."
+  when: (directory_audits.results[dir_idx].files | length > 0)
+  loop: "{{ fermi_directories }}"
+
+# --- NFS Server Export Configuration ---------------------------------------------
+# Exports dataset-library and model-registry from Fermi's HDD pool so compute nodes
+# can mount them via kernel-level NFS for training data access over 10GbE.
+- name: Deploy NFS exports configuration
+  ansible.builtin.template:
+    src: templates/nfs-exports.j2
+    dest: /etc/exports
+    owner: root
+    group: wheel
+    mode: '0644'
+
+- name: Restart NFS server to apply new exports
+  ansible.builtin.command: exportfs -ra
+  changed_when: true

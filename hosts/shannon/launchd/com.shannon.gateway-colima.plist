@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- ========================================================================
+     com.shannon.gateway-colima — System LaunchDaemon
+     Starts Colima at EVERY boot without requiring a GUI login (user
+     LaunchAgents do not load headless, which is why autostart broke after
+     the power loss). Runs as labadmin so ~/.colima state stays intact.
+     'colima start' is idempotent: exits 0 if already running.
+     Install: sudo cp to /Library/LaunchDaemons + launchctl bootstrap system
+     ======================================================================= -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.shannon.gateway-colima</string>
+    <key>UserName</key>
+    <string>labadmin</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/usr/local/bin:/opt/homebrew/bin:/usr/sbin:/sbin:/usr/bin:/bin</string>
+        <key>HOME</key>
+        <string>/Users/labadmin</string>
+    </dict>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/colima</string>
+        <string>start</string>
+        <!-- Shannon is hardware-complete at 32 GiB host RAM; give the VM 4 cores + 20 GiB for headroom (leaves ~12 GiB to macOS). -->
+        <string>--cpu</string>
+        <string>4</string>
+        <string>--memory</string>
+        <string>20</string>
+        <!-- EXACT disk spec. `colima delete` wipes ~/.colima/default/colima.yaml and a bare
+             `colima start` regenerates it with 2CPU/2GiB defaults, so the full spec MUST be
+             passed as flags at every start (the file does not stick). disk = 100 GiB docker
+             data disk (the durable one: named volumes/images); root-disk = 20 GiB VM root fs. -->
+        <string>--disk</string>
+        <string>100</string>
+        <string>--root-disk</string>
+        <string>20</string>
+        <!-- x86_64 images; pin arch so a flag-less start can't silently pick a different one. -->
+        <string>--arch</string>
+        <string>x86_64</string>
+        <!-- Bridged networking for direct LAN reachability at shannon.local (192.168.0.15)
+             and Wake-on-LAN broadcast support. --network-address is REQUIRED in bridged mode
+             or the VM gets no lab-VLAN IP and gateway services stop being reachable. -->
+        <string>--network-mode</string>
+        <string>bridged</string>
+        <string>--network-interface</string>
+        <string>en0</string>
+        <string>--network-address</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+    <key>StandardOutPath</key>
+    <string>/Users/labadmin/gateway-stack/logs/colima-boot.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/labadmin/gateway-stack/logs/colima-boot.err.log</string>
+</dict>
+</plist>

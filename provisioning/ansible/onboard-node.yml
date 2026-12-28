@@ -1,0 +1,120 @@
+---
+- name: Onboard Homelab Compute Node
+  hosts: compute
+  become: true
+  vars_files:
+    - vars/vault.yml
+
+  tasks:
+    - name: Install dependencies
+      ansible.builtin.apt:
+        name:
+          - curl
+          - git
+          - ethtool
+          - sssd
+          - sssd-tools
+          - libpam-sss
+          - libnss-sss
+          - libsss-sudo
+        state: present
+        update_cache: true
+
+    - name: Get primary network interface name
+      ansible.builtin.set_fact:
+        primary_interface: "{{ ansible_default_ipv4.interface }}"
+
+    - name: Enable Wake-on-LAN
+      ansible.builtin.command:
+        cmd: "ethtool -s {{ primary_interface }} wol g"
+      changed_when: false
+
+    - name: Ensure WoL persists on reboot
+      ansible.builtin.cron:
+        name: "Enable WoL on reboot"
+        special_time: reboot
+        job: "/sbin/ethtool -s {{ primary_interface }} wol g"
+
+    - name: Install Docker Engine
+      ansible.builtin.shell:
+        cmd: "curl -fsSL https://get.docker.com | sh"
+        creates: /usr/bin/docker
+
+    - name: Deploy SSSD Configuration
+      ansible.builtin.template:
+        src: templates/sssd.conf.j2
+        dest: /etc/sssd/sssd.conf
+        owner: root
+        group: root
+        mode: '0600'
+      notify: Restart SSSD
+
+    - name: Configure SSSD fallback (files first)
+      ansible.builtin.template:
+        src: templates/nsswitch.conf.j2
+        dest: /etc/nsswitch.conf
+        owner: root
+        group: root
+        mode: '0644'
+      notify: Restart SSH
+
+    - name: Auto-create Home Directory on First Login
+      ansible.builtin.lineinfile:
+        path: /etc/pam.d/common-session
+        line: "session optional pam_mkhomedir.so skel=/etc/skel umask=077"
+        state: present
+
+    - name: Deploy Sudo Permissions for infra_admins
+      ansible.builtin.template:
+        src: templates/sudoers_infra_admins.j2
+        dest: /etc/sudoers.d/infra_admins
+        owner: root
+        group: root
+        mode: '0440'
+
+    - name: Configure SSH to pull keys from SSSD
+      ansible.builtin.blockinfile:
+        path: /etc/ssh/sshd_config
+        block: |
+          AuthorizedKeysCommand /usr/bin/sss_ssh_authorizedkeys
+          AuthorizedKeysCommandUser nobody
+      notify: Restart SSH
+
+  handlers:
+    - name: Restart SSSD
+      ansible.builtin.systemd:
+        name: sssd
+        state: restarted
+        enabled: true
+
+    - name: Restart SSH
+      ansible.builtin.systemd:
+        name: sshd
+        state: restarted
+
+    - name: Ensure Portainer Edge Agent is deployed natively
+      community.docker.docker_container:
+        name: portainer_edge_agent
+        image: portainer/agent:2.21.5
+        restart_policy: always
+        state: started
+        ports:
+          - "9001:9001"
+        volumes:
+          - /var/run/docker.sock:/var/run/docker.sock
+          - /var/lib/docker/volumes:/var/lib/docker/volumes
+
+    # ========================================================
+    # PHASE 0 SEED TRANSITION (Remove ephemeral bootstrap container)
+    # ========================================================
+    - name: Stop Portainer Seed Container on Shannon
+      when: inventory_hostname == 'shannon.local'
+      ansible.builtin.command:
+        cmd: "docker stop portainer_seed"
+      ignore_errors: yes
+
+    - name: Remove Portainer Seed Container on Shannon
+      when: inventory_hostname == 'shannon.local'
+      ansible.builtin.command:
+        cmd: "docker rm portainer_seed"
+      ignore_errors: yes

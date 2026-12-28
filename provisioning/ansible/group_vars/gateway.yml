@@ -1,0 +1,74 @@
+---
+# ============================================================================
+# Gateway Node Variables (Shannon — Mac Mini)
+# ----------------------------------------------------------------------------
+# Applies to the [gateway] host group. Shannon serves as the central gateway,
+# hosting Colima/Docker, Authentik LDAP, Portainer Edge endpoint, and routing.
+# ============================================================================
+
+gateway_user: "labadmin"
+# Canonical durable gateway-data location: on the Mac system volume, shared into the
+# Colima VM via virtiofs (colima mounts /Users/labadmin rw). The 20GB VM root disk is
+# ephemeral (wiped on colima delete / I/O corruption), so all persistent bind-mounted
+# state (Vault raft, NPM config/data/letsencrypt, authentik pg/redis, homebridge, the
+# unseal-key file) lives here on the Mac. The old /var/gateway-data (Mac + VM) is DEPRECATED.
+gateway_data_dir: "/Users/labadmin/gateway-data"
+gateway_stack_dir: "/Users/labadmin/gateway-stack"
+
+# --- Colima Resource Limits --------------------------------------------------
+# Shannon is hardware-complete at 32 GiB host RAM (upgraded from 8 GiB). The
+# gateway stack (~13 containers incl. authentik server+worker, postgres, redis,
+# prometheus) was repeatedly OOM-killing services when capped low; now that the
+# box has real headroom we give the VM 4 cores + 20 GiB so nothing gets starved
+# under peak load while macOS stays responsive (~12 GiB headroom).
+colima_cpus: 4   # all physical/logical cores of the i3-8100B Mac mini (hardware max — no more exists to allocate)
+colima_memory: 20  # Gigabytes allocated to the Colima VM (leaves ~12 GiB for headless macOS)
+# Full VM spec. `colima delete` wipes ~/.colima/default/colima.yaml and a bare `colima start`
+# regenerates it with 2CPU/2GiB defaults, so EVERY `colima start` (LaunchDaemon + ansible)
+# must pass the complete spec as flags. disk = 100GB docker DATA disk (the durable one);
+# root-disk = 20GB VM root fs (ephemeral). arch pinned so a flag-less start can't change it.
+colima_disk: 100
+colima_root_disk: 20
+colima_arch: x86_64
+
+# --- Docker Memory Constraints -----------------------------------------------
+prometheus_memory_limit: "512m"
+
+# --- Core Directory Ledger ---------------------------------------------------
+# Consumed by roles/gateway/tasks/main.yml to create service data directories with
+# explicit permissions. Modes follow least-privilege (0700 for secrets, 0750/0755
+# for services that need group or world read). Owner uses unified labadmin UID/GID.
+gateway_directories:
+  - path: "{{ gateway_data_dir }}/vault/file"
+    mode: "0700"
+  - path: "{{ gateway_data_dir }}/vault/config"
+    mode: "0750"
+  - path: "{{ gateway_data_dir }}/nginx/config"
+    mode: "0750"
+  - path: "{{ gateway_data_dir }}/nginx/data"
+    mode: "0750"
+  - path: "{{ gateway_data_dir }}/nginx/letsencrypt"
+    mode: "0700"
+  - path: "{{ gateway_data_dir }}/authentik/media"
+    mode: "0755"
+  - path: "{{ gateway_data_dir }}/authentik/postgres"
+    mode: "0700"
+  - path: "{{ gateway_data_dir }}/authentik/redis"
+    mode: "0755"
+  - path: "{{ gateway_data_dir }}/upsnap"
+    mode: "0750"
+  - path: "{{ gateway_data_dir }}/homebridge"
+    mode: "0755"
+  # NOTE: {{ gateway_data_dir }}/airconnect (+ /logs) entries removed 2026-08-31 with the AirConnect bridge.
+  - path: "{{ gateway_stack_dir }}/prometheus-config"
+    mode: "0777"
+  - path: "{{ gateway_data_dir }}/prometheus/data"
+    mode: "0755"
+
+# --- mgmt-stack role mode (if the role is ever run on shannon) -----------------
+# Shannon's stack convergence is Portainer-driven (shannon-stack tracks the
+# node's mode: main by default, an override pin when rolled back); the
+# mgmt-stack role only ever runs on compute/storage nodes. If it is ever
+# applied to shannon, the role resolves the same mode from pegs.env so the
+# clone reset converges to the node's recorded state, never blindly to main.
+mgmt_deploy_node: shannon

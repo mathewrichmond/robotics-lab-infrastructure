@@ -1,0 +1,195 @@
+# =============================================================================
+# ci/probes.yml — endpoint probes for the post-deploy test step
+# -----------------------------------------------------------------------------
+# Consumed by scripts/ci-postdeploy-tests.sh. One doc, top-level key `probes`.
+#
+# Fields per probe:
+#   name        unique label
+#   host        gateway  = probe runs on the runner host (shannon) directly
+#               <name>   = Portainer endpoint NAME (e.g. oppy-edge-node-01);
+#                          probe runs ON that node via the edge API (docker
+#                          exec / node-local curl). ci-postdeploy-tests.sh
+#                          resolves names to live ids via /api/endpoints —
+#                          endpoint IDS are not stable across Portainer
+#                          rebuilds (the 2026-12-20 data wipe re-id'd every
+#                          endpoint and silently broke these probes), so
+#                          probes must never pin numeric ids. Numeric host
+#                          values still work, for compat.
+#   kind        http | container
+#   url         (http) URL to probe; 2xx/3xx = pass
+#   container   (container) container that must be Running — and HEALTHY when
+#                 the container defines a docker healthcheck (Health.Status
+#                 "none"/absent = no healthcheck, Running alone decides).
+#                 A bare "exists/running" check is NOT enough for slow
+#                 starters: oppy_vllm crash-looped for two days in 2026-12
+#                 while reading as running between restart attempts.
+#   expect_body (http) optional substring that must appear in the response body
+#   timeout_s   (http) per-attempt timeout (default 10)
+#   retries     attempts before failing (default 3)
+#   interval_s  seconds between attempts (default 5 for http, 15 for gateway
+#               container, 10 for node container)
+#   fail_on_status (http) false = status code is advisory, expect_body decides
+#                 (pass when expect_body matches on ANY status)
+#   expect_any  (http) comma-separated status codes that pass on their own
+#                 without a body match (e.g. "200,403" — vault answers 403
+#                 when unsealed but queried without a token)
+#   forbid_body (http) fail if the body contains this substring even when the
+#                 status was ok (e.g. vault '"sealed":true')
+#
+# Keep probes cheap and node-local: fermi's ADM firewall blocks LAN-inbound
+# to published ports, and node daemons vary — probing from the node itself
+# (via the Portainer edge API) is the only probe that works everywhere.
+# =============================================================================
+probes:
+  # --- gateway (shannon) — probed from the runner host directly -------------
+  - name: gateway-portainer
+    host: gateway
+    kind: http
+    url: http://localhost:9000/api/status
+  - name: gateway-prometheus
+    host: gateway
+    kind: http
+    url: http://localhost:9090/-/healthy
+  - name: gateway-npm
+    host: gateway
+    kind: http
+    url: http://localhost:81/
+  - name: gateway-registry
+    host: gateway
+    kind: http
+    url: http://192.168.0.15:5000/v2/
+  # lab_mcp is force-recreated on every gateway redeploy (Portainer git
+  # force-pull), so :9100 is briefly down mid-deploy. A shannon promote probes
+  # right after the redeploy settles, which can still land inside the
+  # recreation window — default retries (3x5s = 15s) false-failed the 2026-12-21
+  # shannon promote on this exact probe. Run 50740024058 false-failed even the
+  # 10x10s budget: Portainer recreates containers ASYNCHRONOUSLY, so settle
+  # passed on the old generation and the stack bounce started mid-probe
+  # (ci-redeploy.sh now requires a stable new container generation before
+  # success; these budgets remain as belt-and-suspenders — 18x10s = 180s).
+  - name: gateway-mcp-metrics
+    host: gateway
+    kind: http
+    url: http://localhost:9100/metrics
+    retries: 18
+    interval_s: 10
+  # Unauthenticated liveness endpoint (added in 0.2.0): 200 + status ok, and
+  # reports version/auth/writes_enabled for post-deploy verification.
+  - name: gateway-mcp-health
+    host: gateway
+    kind: http
+    url: http://localhost:9100/health
+    # compact JSON: the server emits "status":"ok" with no space after the
+    # colon (FastAPI/starlette default) — a spaced expectation false-failed
+    # every shannon promote on 2026-12-21 despite a healthy server
+    expect_body: '"status":"ok"'
+    retries: 18
+    interval_s: 10
+  # Vault answers /v1/seal-status with 503 + "sealed":true while SEALED; any
+  # other response means up and unsealed: 200 (with a token, body has
+  # "sealed":false) or 403 permission denied (no token). Both pass; forbid the
+  # sealed marker as the definitive fail signal.
+  - name: gateway-vault-unsealed
+    host: gateway
+    kind: http
+    url: http://localhost:8200/v1/seal-status
+    expect_body: "-"
+    expect_any: "200,403"
+    forbid_body: '"sealed":true'
+  - name: gateway-container-lab-registry
+    host: gateway
+    kind: container
+    retries: 10
+    container: lab_registry
+  - name: gateway-container-portainer
+    host: gateway
+    kind: container
+    retries: 10
+    container: portainer
+  - name: gateway-container-vault
+    host: gateway
+    kind: container
+    retries: 10
+    container: core_vault
+  # SSO wave 1: the proxy outpost fronts portainer/docker/prometheus domains
+  # through NPM on published port 9302. Two probes: the container must run,
+  # and the outpost proxy must answer. The proxy outpost is MULTI-TENANT — it
+  # routes by virtual hostname, so `GET /` with Host: localhost matches no
+  # registered app and returns 400 ("no app for hostname"). The outpost's own
+  # health endpoint `/outpost.goauthentik.io/ping` is Host-agnostic and
+  # answers 204 (the container healthcheck uses the same path), so that is the
+  # correct probe path. (The old assumption that `GET /` returns a 302 was
+  # only ever true for the single-app OpenHands outpost on 9301.)
+  - name: gateway-container-sso-outpost
+    host: gateway
+    kind: container
+    retries: 10
+    container: core_sso_outpost
+  - name: gateway-sso-outpost-http
+    host: gateway
+    kind: http
+    url: http://localhost:9302/outpost.goauthentik.io/ping
+    # The outpost answers its ping path with 204 (verified 2026-12-22 on the
+    # multi-tenant proxy outpost, port 9302). expect_any keeps the probe valid
+    # across code changes; a refused connection or timeout means the container
+    # is down or the backend API registration failed.
+    expect_body: "-"
+    expect_any: "200,204,302"
+
+  # --- fermi (endpoint fermi-edge-node-01) ------------------------------------
+  - name: fermi-nas-mlflow
+    host: fermi-edge-node-01
+    kind: container
+    retries: 5
+    container: nas_mlflow
+  - name: fermi-nas-model-dispatcher
+    host: fermi-edge-node-01
+    kind: container
+    retries: 5
+    container: nas_model_dispatcher
+  - name: fermi-nas-minio
+    host: fermi-edge-node-01
+    kind: container
+    retries: 5
+    container: nas_minio
+
+  # --- spark (endpoint spark-edge-node-01) ------------------------------------
+  - name: spark-vllm
+    host: spark-edge-node-01
+    kind: container
+    container: spark_vllm
+  # vLLM serving check: the API must answer /v1/models from the gateway host
+  # (spark publishes :8000 on its mgmt IP; reachable from shannon — verified
+  # 2026-12-20). Catches crash loops a container-state probe waves through.
+  - name: spark-vllm-api
+    host: gateway
+    kind: http
+    url: http://192.168.0.163:8000/v1/models
+    retries: 5
+    interval_s: 15
+  # NOTE: spark_triton is intentionally absent — it sits behind the compose
+  # profile "triton" (no arm64 triton image yet) and is not part of any
+  # deploy, so it must not be probed.
+
+  # --- oppy (endpoint oppy-edge-node-01) --------------------------------------
+  - name: oppy-vllm
+    host: oppy-edge-node-01
+    kind: container
+    container: oppy_vllm
+  # vLLM serving check: the API must answer /v1/models with the qwen4 model
+  # id (oppy publishes :8000 on its LAN IP; reachable from shannon — verified
+  # 2026-12-20). expect_body pins the model so a wrong-model/empty-backend
+  # deploy also fails here. Engine start takes 3-4 min; the redeploy stage
+  # already waits for health, so the retries here are flake budget, not
+  # startup budget.
+  - name: oppy-vllm-api
+    host: gateway
+    kind: http
+    url: http://192.168.0.17:8000/v1/models
+    expect_body: qwen4
+    retries: 5
+    interval_s: 15
+  - name: oppy-netdata
+    host: oppy-edge-node-01
+    kind: container
+    container: oppy_netdata

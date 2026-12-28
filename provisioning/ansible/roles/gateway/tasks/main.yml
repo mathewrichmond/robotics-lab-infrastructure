@@ -1,0 +1,332 @@
+---
+- name: Verify host is running macOS
+  ansible.builtin.assert:
+    that:
+      - ansible_system == "Darwin"
+    fail_msg: "This playbook is for macOS only. Host {{ inventory_hostname }} is {{ ansible_system }}."
+
+- name: Discover Homebrew binary path (supports Intel /usr/local and Apple Silicon /opt/homebrew)
+  ansible.builtin.command: which brew
+  register: homebrew_path
+  changed_when: false
+
+- name: Verify labadmin user exists with correct UID/GID (do not modify existing macOS users)
+  ansible.builtin.command: "dscl . -read /Users/{{ labadmin_user }} UniqueID PrimaryGroupID"
+  register: labadmin_check
+  changed_when: false
+
+- name: Ensure gateway data directories exist with correct permissions
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ labadmin_user }}"
+    group: "staff"
+    mode: "{{ item.mode }}"
+  loop: "{{ gateway_directories }}"
+
+- name: Ensure gateway stack directory exists
+  ansible.builtin.file:
+    path: "{{ gateway_stack_dir }}"
+    state: directory
+    owner: "{{ labadmin_user }}"
+    group: "staff"
+    mode: '0755'
+
+- name: Install Colima via Homebrew
+  ansible.builtin.command:
+    cmd: "{{ homebrew_path.stdout }} install colima"
+  register: colima_install_result
+  changed_when: "'Already installed' not in colima_install_result.stdout"
+
+- name: Ensure LaunchAgents directory exists
+  ansible.builtin.file:
+    path: "{{ labadmin_home_dir }}/Library/LaunchAgents"
+    state: directory
+    owner: "{{ labadmin_user }}"
+    group: staff
+    mode: '0755'
+
+- name: Deploy gateway boot bring-up scripts into stack directory
+  tags: [autostart]
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../hosts/shannon/{{ item.name }}"
+    dest: "{{ gateway_stack_dir }}/{{ item.name }}"
+    owner: "labadmin"
+    group: staff
+    mode: "{{ item.mode }}"
+  loop:
+    - { name: "boot-bringup.sh", mode: '0755' }
+    - { name: "auto_unseal.py",  mode: '0644' }
+    # HomeKit mDNS publisher — advertises the two HAP bridges on
+    # _hap._tcp.local. from the host LAN interface (the container's ciao
+    # advertiser only reaches Docker bridge multicast, so Apple Home can't
+    # find them otherwise). Runs under the dedicated user LaunchAgent
+    # deployed below (NOT from boot-bringup.sh — KeepAlive semantics).
+    # Needs the zeroconf venv created just below.
+    - { name: "homebridge-mdns-publisher.py", mode: '0644' }
+
+# --- HomeKit mDNS publisher runtime ------------------------------------------
+# Dedicated venv with `zeroconf` for homebridge-mdns-publisher.py. Kept out of
+# system Python to avoid PEP 668 conflicts. The user LaunchAgent
+# com.shannon.homebridge-mdns (deployed just below) runs it with KeepAlive +
+# ThrottleInterval — a nohup one-shot from boot-bringup.sh had no restart
+# semantics. Runs as labadmin so the venv ends up owned by that user, and only
+# creates / installs when missing or stale so re-runs are cheap no-ops.
+- name: Ensure HomeKit mDNS publisher virtualenv exists
+  tags: [autostart]
+  become: true
+  become_user: "{{ labadmin_user }}"
+  ansible.builtin.shell: |
+    set -o pipefail
+    VENV_DIR="{{ labadmin_home_dir }}/Library/Python/homebridge-mdns-venv"
+    if [[ ! -x "$VENV_DIR/bin/python3" ]]; then
+      python3 -m venv "$VENV_DIR"
+    fi
+
+- name: Install zeroconf into the HomeKit mDNS publisher virtualenv
+  tags: [autostart]
+  become: true
+  become_user: "{{ labadmin_user }}"
+  ansible.builtin.shell: |
+    set -o pipefail
+    VENV_BIN="{{ labadmin_home_dir }}/Library/Python/homebridge-mdns-venv/bin"
+    # Pin to the major version verified working with Apple Home pairing; a full
+    # re-install is only triggered if `import zeroconf` fails, so re-runs are no-ops.
+    "$VENV_BIN/python3" -c "import zeroconf" >/dev/null 2>&1 || \
+      "$VENV_BIN/pip" install --upgrade pip 'zeroconf>=0.151,<0.152'
+
+# System-level LaunchDaemons start at EVERY boot with NO GUI login required —
+# user LaunchAgents do not load headless, which is why the stack went down after
+# a power loss and never came back on its own. Daemons run as labadmin so
+# ~/.colima state stays intact; 'colima start' is idempotent. The second daemon
+# runs ~/gateway-stack/boot-bringup.sh (waits for Docker -> compose up -> auto-
+# unseals Vault from locally stored Shamir shares). See hosts/shannon/launchd/.
+
+- name: Remove stale per-user Colima LaunchAgents (superseded by system daemons)
+  tags: [autostart]
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ labadmin_home_dir }}/Library/LaunchAgents/com.labadmin.colima.plist"
+    - "{{ labadmin_home_dir }}/Library/LaunchAgents/homebrew.mxcl.colima.plist"
+
+# User LaunchAgents DO require a GUI session — acceptable here: Apple Home
+# mDNS advertising is only useful while someone is using the lab, and this
+# gives KeepAlive restart semantics that a nohup one-shot (the old
+# boot-bringup.sh step 4) never had.
+- name: Deploy HomeKit mDNS publisher LaunchAgent (per-user, labadmin GUI session)
+  tags: [autostart]
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../hosts/shannon/launchagents/com.shannon.homebridge-mdns.plist"
+    dest: "{{ labadmin_home_dir }}/Library/LaunchAgents/com.shannon.homebridge-mdns.plist"
+    owner: "{{ labadmin_user }}"
+    group: staff
+    mode: '0644'
+  become: true
+  become_user: "{{ labadmin_user }}"
+  notify: Load homebridge-mdns LaunchAgent
+
+- name: Deploy Colima boot LaunchDaemon (system-level, runs as {{ labadmin_user }})
+  tags: [autostart]
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../hosts/shannon/launchd/com.shannon.gateway-colima.plist"
+    dest: /Library/LaunchDaemons/com.shannon.gateway-colima.plist
+    owner: root
+    group: wheel
+    mode: '0644'
+  become: true
+  notify: Load gateway autostart daemons
+
+- name: Deploy stack bring-up LaunchDaemon (system-level, runs as {{ labadmin_user }})
+  tags: [autostart]
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../hosts/shannon/launchd/com.shannon.gateway-stack.plist"
+    dest: /Library/LaunchDaemons/com.shannon.gateway-stack.plist
+    owner: root
+    group: wheel
+    mode: '0644'
+  become: true
+  notify: Load gateway autostart daemons
+
+# --- AirConnect audio bridge — REMOVED 2026-08-31 ------------------------------
+# Decision record: AirPlay→Sonos bridging is not viable for current Apple clients. v1.11.2
+# (Aug 2026 build) presents targets with legacy-only AirPlay-1 TXT records (`am=airupnp vn=3`,
+# no `pk=` pairing key), while native Sonos/AppleTV targets carry the full modern set
+# (`da=true ft=... pk=<hex> vs=960.13.1 vv=1`). Upstream issue #532 ("Doesn't seem to work
+# with iOS 18 nor MacOS Sequoia", philippe44/AirConnect, open since Jun 2024, unfixed in this
+# release; reporter confirmed it works on iOS 17) matches our symptoms exactly. Shannon's server
+# side was verified healthy before removal — discovery of all rooms, "Sonos stream presented" x5,
+# and _raop targets resolving to shannon.local from an in-domain client — so this is a
+# client-compatibility limit, not an infrastructure bug. Separately, official docs confirm
+# `aircast` is the Chromecast frontend only: zero value for our all-Sonos setup while each daemon
+# burned ~90% CPU constantly. Sonos speakers remain fully usable via their own app / native
+# AirPlay entries. The tasks below actively REMOVE any live installation (rather than merely
+# skipping deployment) so re-running this playbook cleans existing hosts idempotently.
+- name: Bootout removed AirConnect daemons from launchd system domain
+  tags: [autostart]
+  ansible.builtin.shell: "launchctl bootout system/{{ item }} 2>/dev/null || true"
+  loop:
+    - com.shannon.airconnect-upnp
+    - com.shannon.airconnect-aircast
+  become: true
+
+- name: Remove AirConnect LaunchDaemons and stale per-user LaunchAgents
+  tags: [autostart]
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /Library/LaunchDaemons/com.shannon.airconnect-upnp.plist
+    - /Library/LaunchDaemons/com.shannon.airconnect-aircast.plist
+    - "{{ labadmin_home_dir }}/Library/LaunchAgents/com.labadmin.airconnect.upnp.plist"
+    - "{{ labadmin_home_dir }}/Library/LaunchAgents/com.labadmin.airconnect.cast.plist"
+  become: true
+
+- name: Remove AirConnect log rotation entries from newsyslog.conf
+  tags: [autostart]
+  ansible.builtin.lineinfile:
+    path: /etc/newsyslog.conf
+    regexp: '^/var/gateway-data/airconnect/'
+    state: absent
+  become: true
+
+- name: Start Colima service
+  ansible.builtin.command:
+    # FULL spec required: colima.yaml is wiped by `colima delete` and regenerated with
+    # 2CPU/2GiB defaults on a bare start, so pass disk/root-disk/arch + --network-address
+    # (without it a bridged VM gets no lab-VLAN IP) on every start.
+    cmd: "{{ homebrew_path.stdout | dirname }}/colima start --cpu {{ colima_cpus }} --memory {{ colima_memory }} --disk {{ colima_disk }} --root-disk {{ colima_root_disk }} --arch {{ colima_arch }} --network-mode bridged --network-interface en0 --network-address"
+  register: colima_start_result
+  changed_when: "'already running' not in colima_start_result.stdout.lower()"
+
+- name: Wait for Docker socket to be ready (up to 60s)
+  ansible.builtin.wait_for:
+    path: /Users/labadmin/.colima/default/docker.sock
+    timeout: 60
+
+- name: Verify Docker daemon is responsive via Colima socket
+  ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker ps -q"
+  register: docker_ready_check
+  retries: 5
+  delay: 3
+  until: docker_ready_check.rc == 0
+  changed_when: false
+
+- name: Create config directory in gateway stack
+  ansible.builtin.file:
+    path: "{{ gateway_stack_dir }}/config"
+    state: directory
+    owner: labadmin
+    group: staff
+    mode: '0755'
+
+- name: Deploy Vault configuration (vault.hcl) to gateway stack vault-config dir
+  ansible.builtin.template:
+    src: vault.hcl.j2
+    dest: "{{ gateway_stack_dir }}/vault-config/vault.hcl"
+    owner: labadmin
+    group: staff
+    mode: '0644'
+
+- name: Deploy Prometheus config to gateway stack
+  ansible.builtin.template:
+    src: prometheus.yml.j2
+    dest: "{{ gateway_stack_dir }}/prometheus-config/prometheus.yml"
+    owner: labadmin
+    group: staff
+    mode: '0666'
+  notify: Restart prometheus
+
+# SAFETY: env.j2 renders live secrets (authentik, NPM DB, homebridge, Portainer
+# edge key) straight from vars/vault.yml. When the workstation has no usable
+# Vault passphrase the vault is NOT loaded and this template would render
+# EMPTY values — overwriting Shannon's working .env and breaking the whole
+# gateway stack. So the deploy is strictly gated on the vault being present;
+# a passphrase-less run leaves the live .env untouched.
+- name: Deploy .env file with real secrets to gateway stack
+  ansible.builtin.template:
+    src: env.j2
+    dest: "{{ gateway_stack_dir }}/.env"
+    owner: labadmin
+    group: staff
+    mode: '0600'
+  when: vault_authentik_secret_key is defined
+
+- name: Note that .env deploy was skipped (no usable Vault passphrase on this workstation)
+  ansible.builtin.debug:
+    msg: >-
+      Skipped .env render on {{ inventory_hostname }} (vars/vault.yml not loaded —
+      .vault_pass.txt still holds the inert sentinel or is missing). The live
+      .env was left untouched. Set a real passphrase to re-enable .env
+      convergence.
+  when: vault_authentik_secret_key is not defined
+
+- name: Deploy docker-compose.yml to gateway stack
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../hosts/shannon/docker-compose.yml"
+    dest: "{{ gateway_stack_dir }}/docker-compose.yml"
+    owner: labadmin
+    group: staff
+    mode: '0644'
+
+- name: Deploy code-server.Dockerfile to gateway stack (dev-plane image build context)
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../hosts/shannon/code-server.Dockerfile"
+    dest: "{{ gateway_stack_dir }}/code-server.Dockerfile"
+    owner: labadmin
+    group: staff
+    mode: '0644'
+
+- name: Deploy portainer-bootstrap.yml to gateway stack
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../hosts/shannon/portainer-bootstrap.yml"
+    dest: "{{ gateway_stack_dir }}/portainer-bootstrap.yml"
+    owner: labadmin
+    group: staff
+    mode: '0644'
+
+- name: Ensure Colima daemon is running before deploying stack (restart if needed)
+  ansible.builtin.shell: |
+    # FULL colima spec (see "Start Colima service" above): disk/root-disk/arch + --network-address
+    DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker info >/dev/null 2>&1 || {{ homebrew_path.stdout | dirname }}/colima start --cpu {{ colima_cpus }} --memory {{ colima_memory }} --disk {{ colima_disk }} --root-disk {{ colima_root_disk }} --arch {{ colima_arch }} --network-mode bridged --network-interface en0 --network-address
+  register: ensure_colima_running_result
+
+- name: Wait for Colima Docker API to be fully responsive (up to 60s)
+  ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker info"
+  register: colima_api_ready_check
+  retries: 12
+  delay: 5
+  until: colima_api_ready_check.rc == 0
+
+- name: Deploy Docker Compose stack
+  ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker-compose up -d --remove-orphans"
+  args:
+    chdir: "{{ gateway_stack_dir }}"
+  register: docker_compose_up_result
+
+- name: Show running containers
+  ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker-compose ps"
+  args:
+    chdir: "{{ gateway_stack_dir }}"
+  register: docker_compose_ps
+  changed_when: false
+
+- name: Display deployment summary
+  ansible.builtin.debug:
+    msg: |
+      ========================================================
+      GATEWAY NODE DEPLOYMENT COMPLETE
+      ========================================================
+      Colima: Running ({{ colima_cpus }} CPU, {{ colima_memory }}GB RAM)
+      Stack Location: {{ gateway_stack_dir }}
+      Services:
+      {{ docker_compose_ps.stdout | regex_replace('\n', '\n          ') }}
+      ========================================================
+
+# --- Phase 6: Portainer bootstrap + Edge endpoint provisioning ---------------
+# Idempotent; ensures admin login works, EnforceEdgeID=false, and one trusted
+# self-registering edge endpoint per lab node. Keys are written back to the
+# .env files consumed by every agent deployment path (see tasks/portainer.yml).
+- name: Bootstrap Portainer & provision Edge endpoints for all lab nodes
+  ansible.builtin.include_tasks: portainer.yml

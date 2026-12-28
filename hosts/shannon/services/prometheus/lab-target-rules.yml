@@ -1,0 +1,84 @@
+# Prometheus alert rules for scrape-target liveness.
+# Rendered to ~/gateway-stack/prometheus-config/rules/ by
+# provisioning/ansible/onboard-gateway-node.yml; mounted read-only into
+# core_prometheus at /etc/prometheus/rules. No Alertmanager yet — alerts are
+# evaluated and visible at /alerts in the Prometheus UI until routing lands.
+#
+# WHY: oppy_vllm crash-looped for two days (2026-12-18..20) — its metrics
+# endpoint was unreachable between engine-load attempts, `up{job="vllm",
+# node="oppy"}` read 0, and nothing said a word. The failure surfaced only
+# when a human noticed the model was gone.
+#
+# vLLM caveat: the engine's cold start (NFS weights load + profiling/graph
+# capture) can exceed a short `for:` window — the 2026-12-20 CI redeploy of
+# spark took ~7 minutes, and SETUP.md documents up to ~1h worst case — so
+# job="vllm" gets its own group with a longer window (see lab-targets-vllm
+# below). A 25m outage still pages: the oppy crash loop ran for two days.
+groups:
+  - name: lab-targets
+    rules:
+      - alert: LabTargetDown
+        # Per-target liveness: any scrape target reporting up == 0 for 5
+        # consecutive minutes (failed scrapes keep the series with up=0, so
+        # crash loops and dead endpoints both land here). job="vllm" is
+        # excluded — its cold start exceeds 5m; see lab-targets-vllm.
+        expr: up{job!="vllm"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          component: monitoring
+        annotations:
+          summary: "Scrape target {{ $labels.job }}/{{ $labels.instance }} down"
+          description: >-
+            The Prometheus scrape target for job {{ $labels.job }}
+            (instance {{ $labels.instance }}) has reported up == 0 for 5
+            minutes. Check the service container on the host
+            (Portainer -> that endpoint) and recent deploys
+            (gh run list --workflow ci-deploy.yml).
+      # Job-vanished guard: `up == 0` cannot fire once a target's series is
+      # gone entirely (job removed from scrape config, relabeled, or the
+      # whole exporter stack removed by a bad deploy). absent() per job
+      # covers the stable job set; extend this list when adding jobs.
+      - alert: LabJobMissing
+        expr: |
+          absent(up{job="vllm"})
+          or absent(up{job="oppy"})
+          or absent(up{job="spark"})
+          or absent(up{job="fermi"})
+          or absent(up{job="gateway"})
+          or absent(up{job="prometheus"})
+          or absent(up{job="lab-mcp"})
+          or absent(up{job="litellm"})
+        for: 5m
+        labels:
+          severity: critical
+          component: monitoring
+        annotations:
+          summary: "Prometheus scrape job vanished"
+          description: >-
+            A stable lab scrape job (vllm/fermi/gateway/lab-mcp/oppy/
+            prometheus/spark/litellm) has no series at all — its scrape config
+            or target set disappeared. Diff the rendered prometheus-config
+            against hosts/shannon and check for a recent bad deploy.
+
+  - name: lab-targets-vllm
+    rules:
+      # Renamed (not LabTargetDown): promtool rejects two alerts sharing a
+      # name+labelset ("duplicate rule" lint error) — even across groups.
+      - alert: LabTargetDownVllm
+        # vLLM gets a longer window: cold starts (NFS weights load +
+        # profiling/graph capture) routinely exceed the generic 5m — the
+        # 2026-12-20 spark CI redeploy took ~7 minutes. Sustained failures
+        # (the 2026-12-18..20 oppy crash loop) still fire, just after 25m.
+        expr: up{job="vllm"} == 0
+        for: 25m
+        labels:
+          severity: critical
+          component: vllm
+        annotations:
+          summary: "vLLM engine on {{ $labels.node }} down"
+          description: >-
+            vLLM at {{ $labels.instance }} has been unreachable for 25
+            minutes — beyond any normal cold start. Check the container on
+            that host (Portainer -> that endpoint) and whether a CI redeploy
+            is in progress (gh run list --workflow ci-deploy.yml).

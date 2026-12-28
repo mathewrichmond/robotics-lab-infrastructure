@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- ========================================================================
+     com.shannon.gateway-stack — System LaunchDaemon
+     Runs ~/gateway-stack/boot-bringup.sh at every boot (no GUI login needed):
+       waits for Colima's Docker API -> docker-compose up -d --remove-orphans
+       -> auto-unseals Vault if sealed. Fully idempotent; safe to re-run by hand.
+     Log: /Users/labadmin/gateway-stack/logs/boot.log
+     Install: sudo cp to /Library/LaunchDaemons + launchctl bootstrap system
+     ======================================================================= -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.shannon.gateway-stack</string>
+    <key>UserName</key>
+    <string>labadmin</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/usr/local/bin:/opt/homebrew/bin:/usr/sbin:/sbin:/usr/bin:/bin</string>
+        <key>HOME</key>
+        <string>/Users/labadmin</string>
+    </dict>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Users/labadmin/gateway-stack/boot-bringup.sh</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <!-- No KeepAlive: the script runs once per boot and exits; re-runs are manual. -->
+    <key>ThrottleInterval</key>
+    <integer>60</integer>
+    <key>StandardOutPath</key>
+    <string>/Users/labadmin/gateway-stack/logs/stack-boot.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/labadmin/gateway-stack/logs/stack-boot.err.log</string>
+</dict>
+</plist>

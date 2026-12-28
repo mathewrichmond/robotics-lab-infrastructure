@@ -1,0 +1,40 @@
+---
+# =============================================================================
+# mgmt-bootstrap.yml — One-time Interactive Bootstrap for the SSH Mesh
+# ----------------------------------------------------------------------------
+# Run FROM the workstation, ONCE per node (or when a node is reimaged / the
+# lab account is reset):
+#
+#   cd provisioning/ansible
+#   ansible-playbook -i mgmt-inventory.ini mgmt-bootstrap.yml --ask-become-pass
+#   (scripts/manage.sh bootstrap wraps this)
+#
+# Why interactive? The lab accounts (labadmin / LabAdmin) currently require a
+# PASSWORD for sudo on every node. This playbook is the only step that needs
+# that password — it asks once (--ask-become-pass) and installs a
+# NOPASSWD sudoers rule so EVERY later mgmt run is fully non-interactive.
+# After bootstrap succeeds, use `manage.sh converge` for the rest.
+#
+# The mgmt-access role is also included in mgmt-converge.yml, so this playbook
+# is effectively "converge the access baseline, but allow the one-time
+# password prompt".
+# =============================================================================
+
+- name: Bootstrap central-management access (one-time, prompts for sudo password)
+  hosts: lab
+  become: true
+  gather_facts: true
+  roles:
+    - role: mgmt-access
+
+  post_tasks:
+    - name: Show bootstrap result
+      ansible.builtin.debug:
+        msg: |
+          ===================================================================
+          BOOTSTRAP COMPLETE on {{ inventory_hostname }}
+          - passwordless sudo installed: /etc/sudoers.d/90-lab-management
+          - maintenance key (re)injected into {{ ansible_user }}'s authorized_keys
+          - future runs are fully non-interactive:
+              ./scripts/manage.sh converge
+          ===================================================================

@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lab-mcp-server"
+version = "0.2.0"
+description = "MCP server exposing Shannon gateway services (Vault, Portainer, authentik, UPSnap, Prometheus) over streamable-HTTP."
+readme = { text = "See mcp/README.md", content-type = "text/markdown" }
+requires-python = ">=3.12"
+dependencies = [
+    # fastmcp pulls in httpx transitively; we use it directly for service calls too.
+    "fastmcp>=3,<5",
+    "httpx[socks]>=0.27",
+    # Pure-Python LDAP client used to verify user/password logins against the
+    # goauthentik LDAP outpost (simple bind + group search). No native deps needed.
+    "ldap3>=2.9",
+]
+
+[project.optional-dependencies]
+test = [
+    "pytest>=8",
+    "pytest-asyncio>=0.23",
+]
+
+[project.scripts]
+lab-mcp-server = "mcp_server:main"
+
+[tool.setuptools]
+py-modules = ["mcp_server"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

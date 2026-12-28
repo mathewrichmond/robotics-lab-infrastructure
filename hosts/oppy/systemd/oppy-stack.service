@@ -1,0 +1,63 @@
+# =============================================================================
+# oppy-stack.service — bring the oppy robotics-lab Docker stack up at boot
+# -----------------------------------------------------------------------------
+# Installs to: /etc/systemd/system/oppy-stack.service
+#   sudo install -m 0644 \
+#     /home/labadmin/src/robotics-lab-infrastructure/hosts/oppy/systemd/oppy-stack.service \
+#     /etc/systemd/system/
+#   sudo chmod +x /home/labadmin/src/robotics-lab-infrastructure/hosts/oppy/boot-check-images.sh
+#   sudo systemctl daemon-reload && sudo systemctl enable --now oppy-stack.service
+#
+# What it guarantees: the DEFAULT-profile stack (vLLM 5090 + Netdata) is up
+# after every boot via `docker compose up -d --force-recreate`. The compose file
+# pins `name: oppy-stack`, so this unit manages the SAME project the Portainer
+# GitOps workflow deploys (D5). The edge agent is a SEPARATE project (oppy-agent,
+# agent-compose.yml — D4) and is NOT started here. Profile-gated services
+# (a2000, router) are NOT started here — opt in with
+#   docker compose --profile router up -d   /   --profile a2000 up -d
+#
+# Reboot-recovery design (same hardened pattern as spark-stack.service):
+#   1. STALE NFS BIND: the docker daemon auto-starts containers BEFORE the NFS
+#      automount is active, so vLLM can come up bound to an EMPTY local dir.
+#      Fix: ExecStartPre force-starts the model-weights mount unit ('-' =
+#      non-fatal if it isn't a systemd unit yet), then `--force-recreate` so the
+#      bind is captured with the mount active.
+#   2. BAD IMAGE PINS: boot-check-images.sh aborts BEFORE any container is
+#      touched if a pinned tag is missing locally (prevents a half-dead stack).
+#   3. TRANSIENT BOOT FAILURES: Restart=on-failure + RestartSec=30 with a
+#      20-attempt / 30-min budget so the unit retries while NAS/network recover.
+#
+# NOTE (100 GbE data path): the Mellanox 100 GbE oppy<->spark link is UP and
+# has been validated at 192.168.0.156/24. This unit does not depend on it for
+# normal request routing; vLLM weights still come from Fermi over the control
+# path, and data-plane traffic remains optional.
+# =============================================================================
+[Unit]
+Description=Oppy robotics-lab Docker stack (vLLM 5090 + Netdata, project oppy-stack; + LiteLLM/A2000 via profiles)
+Documentation=file:///home/labadmin/src/robotics-lab-infrastructure/hosts/oppy/SETUP.md
+Wants=docker.service
+After=network-online.target docker.service nv-docker-gpus.service
+# Retry budget (transient NAS/network/registry issues at boot): 20 attempts
+# over 30 min, then stay "failed" (systemctl reset-failed + start recovers).
+StartLimitIntervalSec=1800
+StartLimitBurst=20
+# Force-start the model-weights mount BEFORE any container starts. '-' prefix:
+# a NAS outage must not permanently fail the unit — the retry budget covers it.
+ExecStartPre=-/usr/bin/systemctl start mnt-nas-model_weights.mount
+# Fail fast (before touching ANY container) if a pinned image isn't local.
+ExecStartPre=/home/labadmin/src/robotics-lab-infrastructure/hosts/oppy/boot-check-images.sh
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=30s
+WorkingDirectory=/home/labadmin/src/robotics-lab-infrastructure/hosts/oppy
+Environment=HOME=/home/labadmin
+# --force-recreate heals the NFS bind-capture race (failure mode 1) after the
+# ExecStartPre mount, even for containers the daemon already auto-started.
+ExecStart=/usr/bin/docker compose up -d --force-recreate
+ExecStop=/usr/bin/docker compose stop
+
+[Install]
+WantedBy=multi-user.target

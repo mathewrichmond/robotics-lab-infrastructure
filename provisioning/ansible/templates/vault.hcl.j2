@@ -1,0 +1,28 @@
+# Vault Configuration — Shannon Gateway Node (CANONICAL durable design)
+# Rendered by Ansible from templates/vault.hcl.j2 into {{gateway_stack_dir}}/vault-config/vault.hcl.
+# Single-node raft backend; /vault/file is a Mac bind mount (~/gateway-data/vault) on the
+# durable Mac system volume, shared into the VM via virtiofs — so data survives VM recreation.
+# MUST stay in sync with the `vault` service block in hosts/shannon/docker-compose.yml:
+#   image hashicorp/vault:2.0.3, user "0" (root + VAULT_SKIP_CHOWN), 8200:8200,
+#   ports 8200:8200, api http://127.0.0.1:8200 + cluster http://127.0.0.1:8201 as below.
+
+storage "raft" {
+  path    = "/vault/file"
+  node_id = "shannon-gateway"   # stable raft identity across container recreations / volume reuse
+}
+
+listener "tcp" {
+  address     = "[::]:8200"
+  tls_disable = true
+}
+
+# Raft REQUIRES distinct api + cluster addresses on plain loopback ports (resolving the container hostname back into this netns caused a self-conflicting double-bind -> EADDRINUSE before).
+api_addr     = "http://127.0.0.1:8200"    # client-facing advertised endpoint; matches compose VAULT_API_ADDR
+cluster_addr = "http://127.0.0.1:8201"    # raft transport, separate free port; no 2nd local listener needed for single node
+
+ui            = true          # browser UI at http://<host>:8200/ui
+disable_mlock = true
+
+# KV secrets engine defaults for storing lab credentials under 'secret/' (kv-v2)
+default_lease_ttl = "168h"      # 7 days
+max_lease_ttl     = "720h"      # 30 days

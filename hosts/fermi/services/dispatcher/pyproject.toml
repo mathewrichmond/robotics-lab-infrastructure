@@ -1,0 +1,17 @@
+[project]
+name = "model-dispatcher"
+version = "0.1.0"
+description = "Closed-loop AI pipeline hot-reload engine — listens for MLflow webhooks and deploys TensorRT/GGUF models to Triton/Ollama."
+requires-python = ">=3.11"
+
+dependencies = [
+    "flask>=3.0,<4",
+    "requests>=2.31",
+    "boto3>=1.34",
+]
+
+[project.scripts]
+model-dispatcher = "dispatcher_service:main"
+
+[tool.setuptools]
+py-modules = ["dispatcher_service"]

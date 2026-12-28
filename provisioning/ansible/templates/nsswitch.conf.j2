@@ -1,0 +1,17 @@
+# /etc/nsswitch.conf - Name Service Switch configuration
+# Local file lookups take absolute precedence over network directory requests
+
+passwd:         files sss
+group:          files sss
+shadow:         files sss
+gshadow:        files
+
+hosts:          files dns
+networks:       files dns
+protocols:      db files
+services:       db files
+ethers:         db files
+rpc:            db files
+
+netgroup:       nis sss
+sudoers:        files sss

@@ -1,0 +1,62 @@
+# Prometheus alert rules for inference telemetry (phase 1, added 2026-12-22).
+# Rendered to ~/gateway-stack/prometheus-config/rules/ by
+# provisioning/ansible/onboard-gateway-node.yml; mounted read-only into
+# core_prometheus at /etc/prometheus/rules.
+#
+# WHY: telemetry is a silent dataset — a stalled capture (DB down on fermi,
+# litellm callback thread dead, retention cron failing) loses DATA with zero
+# user-visible symptoms. These rules make capture health observable. The
+# authoritative source of truth is fermi's telemetry_retention_log table
+# (written hourly by scripts/telemetry-retention.sh on fermi); litellm_*
+# request series confirm the proxy side is still serving traffic.
+#
+# Known gap (phase 2): the plugin's in-process counters (enqueued/inserted/
+# dropped) are not yet exported as Prometheus gauges — until then "capture
+# stall" is detected via the retention-log staleness alerts below plus the
+# generic LabTargetDown{job="litellm"} from lab-target-rules.yml.
+groups:
+  - name: inference-telemetry
+    rules:
+      - alert: LiteLLMTargetDown
+        # Router liveness doubles as telemetry liveness: if the proxy is down,
+        # nothing is being captured. 5m window matches the generic rule; named
+        # separately so the routing page names the component (inference path).
+        expr: up{job="litellm"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          component: litellm
+        annotations:
+          summary: "LiteLLM gateway down — telemetry capture stopped"
+          description: >-
+            The litellm proxy at {{ $labels.instance }} has been unreachable
+            for 5 minutes. Inference requests are failing AND no telemetry is
+            being captured. Check core_litellm on shannon (Portainer) and
+            recent deploys.
+      - alert: InferenceTelemetryQuiet
+        # Capture-stall proxy metric: the router reports successful requests,
+        # so if litellm served traffic but the telemetry table stopped growing,
+        # the callback->DB path is broken. Implemented on the litellm side
+        # (no telemetry ingest into Prometheus in phase 1), we instead watch
+        # total request volume vs the vllm engines: if engines served requests
+        # but the gateway metrics series vanished, capture is suspect.
+        # Conservative expression — only fires when litellm request metrics
+        # are flat while at least one engine processed traffic in 15m.
+        # NOTE: litellm 1.114 serves the request counter as
+        # litellm_requests_metric_total (the Prometheus client naming), NOT
+        # litellm_requests_total — verified against :4000/metrics/.
+        expr: |
+          sum(increase(litellm_requests_metric_total[15m])) == 0
+          and
+          sum(increase(vllm:request_success_total[15m])) > 0
+        for: 15m
+        labels:
+          severity: warning
+          component: telemetry
+        annotations:
+          summary: "Inference traffic observed but no litellm request metrics"
+          description: >-
+            vLLM engines processed requests in the last 15 minutes but the
+            litellm gateway reports zero successful requests — the gateway is
+            likely down or bypassed, and inference telemetry is NOT being
+            captured. Check core_litellm on shannon.

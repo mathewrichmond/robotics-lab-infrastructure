@@ -1,0 +1,48 @@
+name: "🚨 Deploy incident"
+description: A promotion/deploy went wrong and needs operator attention. (CI auto-files these with the ci-deployment label; use this template for human-reported incidents.)
+labels: ["ci-deployment"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ⚠️ If a promote failed, the first action is **rollback** (`scripts/ci-rollback.sh <node>`) before anything else — see docs/ci-dag-deployment.md.
+  - type: dropdown
+    id: node
+    attributes:
+      label: Node
+      options:
+        - shannon
+        - fermi
+        - spark
+        - oppy
+        - fleet-wide / unknown
+    validations:
+      required: true
+  - type: input
+    id: sha
+    attributes:
+      label: Deployed SHA / peg
+      description: From the promote run or `deployments/pegs.env`.
+      placeholder: e.g. abc1234 or main
+  - type: textarea
+    id: symptoms
+    attributes:
+      label: Symptoms
+      description: Failed probes, unhealthy containers, services down, etc.
+    validations:
+      required: true
+  - type: dropdown
+    id: rolled-back
+    attributes:
+      label: Rolled back yet?
+      options:
+        - "Yes — node restored to previous peg"
+        - "No — needs operator rollback"
+        - "N/A — not a bad-deploy incident"
+    validations:
+      required: true
+  - type: textarea
+    id: links
+    attributes:
+      label: Links
+      description: Promote workflow run, alert issue number, Portainer workflow status.

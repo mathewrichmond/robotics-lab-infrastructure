@@ -1,0 +1,689 @@
+# =============================================================================
+# Shannon gateway stack — GITOPS-OWNED (workflow "shannon-stack", target =
+# Portainer's LOCAL endpoint 3; cutover runbook: docs/gitops-central-ops-plan.md
+# §6.2, operator script: scripts/shannon-gitops-cutover.sh).
+#
+# GitOps-readiness rules this file obeys (same contract as the node composes):
+#   D3  — no secret may rely on compose ${VAR} interpolation (Portainer has no
+#         .env). Every secret is delivered via per-service env_file at the
+#         canonical path /var/lab/gitops/shannon.env (a copy of
+#         ~/gateway-stack/.env PLUS generated container-native alias keys —
+#         e.g. MYSQL_ROOT_PASSWORD, EDGE_ID, LLM_API_KEY — written by
+#         scripts/shannon-gitops-cutover.sh). The outpost token lives in its
+#         own file (/var/lab/gitops/shannon-outpost.env) because two services
+#         need different AUTHENTIK_TOKEN values. Non-secret ${VAR:-default}
+#         interpolation is kept where the default IS the production value.
+#         NOTE: environment: entries OVERRIDE env_file values — never list a
+#         secret (or an env_file-provided key) in both.
+#   D11 — every image ref is pullable from the lab registry
+#         192.168.0.15:5000 (auto-redeploy force-pulls every ref). The mirror
+#         is refreshed by scripts/shannon-gitops-cutover.sh; re-push after ANY
+#         upstream image change. The two locally-built images (lab_mcp,
+#         code-server) follow the build-on-host → tag → push contract.
+#   —    — no relative binds (GitOps staging dir has no siblings): every bind
+#         source is absolute. The lab registry itself is NOT in this stack
+#         (bootstrap chicken-and-egg): see hosts/shannon/registry-compose.yml,
+#         project "lab-registry", started outside GitOps.
+#   —    — named volumes below pin their LIVE names (gateway-stack_*) so the
+#         project rename gateway-stack → shannon-stack reuses the existing
+#         data instead of creating empty volumes. Never drop the name: fields.
+# =============================================================================
+name: shannon-stack
+
+services:
+  # --- REVERSE PROXY LAYER (NGINX PROXY MANAGER) ---
+  gateway_npm_db:
+    image: 192.168.0.15:5000/lab/mariadb:10.11
+    container_name: gateway_npm_db
+    restart: unless-stopped
+    # D3: MYSQL_ROOT_PASSWORD / MYSQL_DATABASE / MYSQL_USER / MYSQL_PASSWORD are
+    # derived alias keys in the shared env file (generated from .env by
+    # scripts/shannon-gitops-cutover.sh); they are NOT interpolated here.
+    env_file:
+      - /var/lab/gitops/shannon.env
+    volumes:
+      # Durable host bind (2026-12-21 re-architecture, "VM is cattle, state is
+      # sacred"): migrated off the in-VM named volume gateway-stack_npm_db_data
+      # via cp-while-live into ~/gateway-data/npm-db. Survives colima delete.
+      - /Users/labadmin/gateway-data/npm-db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --silent"]
+      start_period: 30s
+      interval: 15s
+      timeout: 5s
+    networks:
+      - lab_network
+
+  gateway_proxy:
+    image: 192.168.0.15:5000/lab/nginx-proxy-manager:2.15.1
+    container_name: gateway_proxy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "81:81"
+      - "443:443"
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=America/Los_Angeles
+      - DB_MYSQL_HOST=gateway_npm_db
+      - DB_MYSQL_PORT=3306
+      # D3: DB_MYSQL_NAME / DB_MYSQL_USER / DB_MYSQL_PASSWORD come from the env
+      # file (derived aliases of NPM_DB_*). NOTE: NPM's code (lib/config.js)
+      # reads DB_MYSQL_NAME, NOT DB_MYSQL_DATABASE — the old _DATABASE var was
+      # silently ignored and forced a fallback to local SQLite. Fixed 2026-09-12.
+    env_file:
+      - /var/lab/gitops/shannon.env
+    volumes:
+      - /Users/labadmin/gateway-data/nginx/config:/etc/nginx/proxy_manager
+      - /Users/labadmin/gateway-data/nginx/data:/data
+      - /Users/labadmin/gateway-data/nginx/letsencrypt:/etc/letsencrypt
+    depends_on:
+      gateway_npm_db:
+        condition: service_healthy
+    networks:
+      - lab_network
+
+  # --- SECRET MANAGEMENT PLANE ---
+  vault:
+    # Durable single-node Vault — CANONICAL design: Docker core_vault with a real raft backend on a
+    # DURABLE Mac-side bind mount. The raft store lives on the Mac system volume (/Users/labadmin/gateway-data/vault),
+    # shared into the VM via virtiofs, so it SURVIVES VM recreation (colima delete / I/O corruption).
+    # Only the 100GB docker data disk and the Mac are durable; the 20GB VM root disk is NOT.
+    #   image v2.0.3 + run as root (-u 0) + VAULT_SKIP_CHOWN (see command).
+    # DO NOT use dev-mode or docker named volumes here: those live on the ephemeral VM root disk and were wiped.
+    image: 192.168.0.15:5000/lab/vault:2.0.3
+    container_name: core_vault
+    user: "0"   # REQUIRED so it can write the virtiofs bind mount (non-root uid gets EACCES)
+    restart: unless-stopped
+    command: ["sh", "-c", "VAULT_SKIP_CHOWN=true vault server -config=/vault/config/vault.hcl"]  # CMD form keeps image ENTRYPOINT (docker-entrypoint.sh), matching the live working container exactly
+    ports:
+      - "8200:8200"
+    environment:
+      - VAULT_API_ADDR=http://127.0.0.1:8200
+      - VAULT_DISABLE_MLOCK=true
+      - TZ=America/Los_Angeles
+    volumes:
+      - /Users/labadmin/gateway-data/vault:/vault/file   # durable raft storage (Mac virtiofs — survives VM recreate)
+      - /Users/labadmin/gateway-stack/vault-config:/vault/config   # host-managed (Ansible renders templates/vault.hcl.j2); absolute path required for GitOps
+      - /dev/null:/etc/vault.d/default.json:ro           # neutralize image default JSON config
+    networks:
+      - lab_network
+
+  # --- CENTRALIZED MONITORING ENGINE ---
+  prometheus:
+    image: 192.168.0.15:5000/lab/prometheus:v3.12.0
+    container_name: core_prometheus
+    restart: unless-stopped
+    # Required: the TSDB blocks under ~/gateway-data/prometheus are owned by
+    # uid 65534 (copied out of the old in-VM volume, which was populated by
+    # the nobody-uid container). Running as root lets Prometheus rewrite them
+    # ("rename ... permission denied" on block reload, 2026-12-18); same
+    # rationale as npm_db's user: "0" below.
+    user: "0"
+    ports:
+      - "9090:9090"
+    volumes:
+      - /Users/labadmin/gateway-stack/prometheus-config/prometheus.yml:/etc/prometheus/prometheus.yml:ro   # host-managed (Ansible-rendered); absolute path required for GitOps
+      - /Users/labadmin/gateway-stack/prometheus-config/rules:/etc/prometheus/rules:ro   # alert rules (Ansible-rendered from hosts/shannon/services/prometheus/); absolute path required for GitOps
+      - /Users/labadmin/gateway-data/prometheus:/prometheus   # durable host bind (2026-12-21); was named volume gateway-stack_prometheus_data
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      # Retention caps: the gateway data volume is small and Prometheus grew
+      # to ~9 GB unbounded (2026-12-18 near-full-disk incident). 15d keeps
+      # every alert/health-check window we use; the volume shrinks on the next
+      # compaction after this lands.
+      - '--storage.tsdb.retention.time=15d'
+      - '--storage.tsdb.retention.size=4GB'
+      - '--web.console.libraries=/usr/share/prometheus/consoles'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    networks:
+      - lab_network
+
+  # --- CENTRALIZED CLUSTER CONTROLLER — MOVED OUT OF THIS STACK --------------
+  # portainer + portainer_edge_agent now live in hosts/shannon/controller-
+  # compose.yml (project "shannon-controller"), started OUTSIDE GitOps. WHY:
+  # Portainer's GitOps deploy runs its own compose engine in-process; with the
+  # portainer service IN the deployed stack it decided its own (externally
+  # created) containers were stale and stopped + removed them before the
+  # replacement — killing its own deploy mid-flight ("Deployment interrupted
+  # by server restart") with most of the gateway down (2026-12-17, reproduced
+  # 3x even after labels/image IDs were converged). The deploy vehicle must
+  # not live in the stack it deploys (D4 principle; same pattern as
+  # registry-compose.yml). Do NOT add these services back here.
+
+  # --- IMAGE REGISTRY (LAN) — MOVED OUT OF THIS STACK ------------------------
+  # The registry:2 service (container lab_registry, port 5000, storage
+  # /Users/labadmin/gateway-data/registry) now lives in its OWN tiny compose:
+  # hosts/shannon/registry-compose.yml (project "lab-registry"), started
+  # outside GitOps by scripts/shannon-gitops-cutover.sh (and by boot-bringup.sh
+  # at every boot). WHY: GitOps auto-redeploy force-pulls every image ref of
+  # this stack — if the registry were IN the stack, the first deploy after a
+  # registry reference rewrite could never pull its own image (the registry is
+  # down while its own deploy runs). Keeping it outside breaks the bootstrap
+  # cycle. D11 rationale (why every OTHER ref points at 192.168.0.15:5000):
+  # Portainer's auto-update hard-codes compose pull, so no GitOps ref may point
+  # at Docker Hub/ghcr/quay (unauthenticated quota + delisting break deploys).
+  # HTTP (no TLS): LAN-trusted; the Colima daemon carries
+  # `insecure-registries: ["192.168.0.15:5000"]` (configured by the cutover
+  # script). Storage: Mac-side virtiofs bind (durable across VM recreation —
+  # named volumes live on the ephemeral colima VM root disk, same reason as
+  # vault).
+
+  # --- IDENTITY BACKBONE (AUTHENTIK ENGINE) ---
+  authentik_postgres:
+    image: 192.168.0.15:5000/lab/postgres:16-alpine
+    container_name: authentik_postgres
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d $${POSTGRES_DB} -U $${POSTGRES_USER}"]
+      start_period: 20s
+      interval: 30s
+      timeout: 5s
+    volumes:
+      - /Users/labadmin/gateway-data/authentik/postgres:/var/lib/postgresql/data   # durable Mac virtiofs
+    # D3: POSTGRES_PASSWORD / POSTGRES_USER / POSTGRES_DB are derived alias keys
+    # in the shared env file (from AUTHENTIK_POSTGRESQL__*).
+    env_file:
+      - /var/lab/gitops/shannon.env
+    networks:
+      - lab_network
+
+  authentik_redis:
+    image: 192.168.0.15:5000/lab/redis:7-alpine
+    container_name: authentik_redis
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep PONG"]
+      start_period: 10s
+      interval: 30s
+      timeout: 5s
+    volumes:
+      - /Users/labadmin/gateway-data/authentik/redis:/data   # durable Mac virtiofs
+    networks:
+      - lab_network
+
+  authentik_server:
+    image: 192.168.0.15:5000/lab/authentik-server:2026.8.2   # upgraded from 2026.5.3 on 2026-09-12 (DB backup at ~/authentik-pg-pre-2026.8.2-*.sql; no downgrade path); mirrored from ghcr.io/goauthentik/server
+    container_name: authentik_server
+    restart: unless-stopped
+    command: server
+    environment:
+      AUTHENTIK_REDIS__HOST: authentik_redis
+      AUTHENTIK_POSTGRESQL__HOST: authentik_postgres
+      AUTHENTIK_POSTGRESQL__USER: ${AUTHENTIK_POSTGRESQL__USER:-authentik}
+      AUTHENTIK_POSTGRESQL__NAME: ${AUTHENTIK_POSTGRESQL__NAME:-authentik}
+      # D3: AUTHENTIK_POSTGRESQL__PASSWORD + AUTHENTIK_SECRET_KEY come from the
+      # shared env file (native .env keys) — NOT interpolated here.
+    env_file:
+      - /var/lab/gitops/shannon.env
+    volumes:
+      - /Users/labadmin/gateway-data/authentik/media:/media                 # durable Mac virtiofs
+      - /Users/labadmin/gateway-data/authentik/custom-templates:/templates
+    ports:
+      - "${AUTHENTIK_PORT_HTTP:-9002}:9000"
+      - "${AUTHENTIK_PORT_HTTPS:-9445}:9443"
+    depends_on:
+      authentik_postgres:
+        condition: service_healthy
+      authentik_redis:
+        condition: service_healthy
+    networks:
+      - lab_network
+
+  authentik_worker:
+    image: 192.168.0.15:5000/lab/authentik-server:2026.8.2   # must match authentik_server version (outposts + server stay in lockstep)
+    container_name: authentik_worker
+    restart: unless-stopped
+    command: worker
+    environment:
+      AUTHENTIK_REDIS__HOST: authentik_redis
+      AUTHENTIK_POSTGRESQL__HOST: authentik_postgres
+      AUTHENTIK_POSTGRESQL__USER: ${AUTHENTIK_POSTGRESQL__USER:-authentik}
+      AUTHENTIK_POSTGRESQL__NAME: ${AUTHENTIK_POSTGRESQL__NAME:-authentik}
+      # D3: AUTHENTIK_POSTGRESQL__PASSWORD + AUTHENTIK_SECRET_KEY come from the
+      # shared env file (native .env keys) — NOT interpolated here.
+    env_file:
+      - /var/lab/gitops/shannon.env
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /Users/labadmin/gateway-data/authentik/media:/media                 # durable Mac virtiofs
+      - /Users/labadmin/gateway-data/authentik/custom-templates:/templates
+    depends_on:
+      authentik_postgres:
+        condition: service_healthy
+      authentik_redis:
+        condition: service_healthy
+    networks:
+      - lab_network
+
+  ldap_outpost:
+    image: 192.168.0.15:5000/lab/authentik-ldap:2026.8.2   # must match authentik server version exactly (docs requirement); mirrored from ghcr.io/goauthentik/ldap
+    container_name: ldap_outpost
+    restart: unless-stopped
+    ports:
+      - "389:3389"
+      - "6636:6636"
+    environment:
+      # goauthentik 2026.x ak-router REJECTS requests whose Host header matches a sibling service name on this docker network (empty-body 404 before reaching Django), so AUTHENTIK_HOST must NOT be http://authentik_server:9000 — that was the cause of permanent unhealthy state. host.docker.internal is injected by Colima into every container's /etc/hosts and reaches authentik via its VM-published port; verified working 2026-08-29.
+      AUTHENTIK_HOST: http://host.docker.internal:${AUTHENTIK_PORT_HTTP:-9002}
+      # D3: AUTHENTIK_TOKEN (the LDAP outpost token, derived alias of
+      # AUTHENTIK_LDAP_TOKEN) comes from the shared env file. Must match the
+      # CURRENT token of the "LDAP Outpost" instance in authentik (Outposts UI);
+      # a stale value yields 403 "Token invalid/expired". After rotating there,
+      # update .env, re-run the cutover script's env-seed step, recreate this
+      # service. (The OpenHands outpost uses a DIFFERENT token via its own env
+      # file — /var/lab/gitops/shannon-outpost.env.)
+    env_file:
+      - /var/lab/gitops/shannon.env
+    depends_on:
+      - authentik_server
+    networks:
+      - lab_network
+
+  upsnap:
+    image: 192.168.0.15:5000/lab/upsnap:5   # mirrored from ghcr.io/seriousm4x/upsnap
+    container_name: upsnap
+    network_mode: host # Broadcasts WoL magic packets on the local VLAN
+    restart: unless-stopped
+    # Split-horizon DNS pin (same rationale as sso_outpost): upsnap runs on host
+    # networking inside the Colima VM, whose upstream DNS returns the PUBLIC IP for
+    # robotics-lab.org (no LAN hairpin) — so PocketBase's OAuth2 token/userinfo
+    # calls to https://authentik.robotics-lab.org hang. Pin the domain to the LAN
+    # gateway. Needed for the native OIDC login (authentik app `upsnap-oidc`).
+    extra_hosts:
+      - "authentik.robotics-lab.org:192.168.0.15"
+    # Durable guard against PID/thread exhaustion leaking into the shared Colima VM.
+    # Observed re-leak (up to ~159k PIDs) starved Postgres fork slots ("could not fork … Resource temporarily unavailable").
+    # Hard-cap this container's process count so a leak can't take down other services.
+    # 2026-12-27: upsnap ping/scan children are `timeout`-wrapped execs that exit without
+    # being reaped when its Go supervisor misses SIGCHLD; at pids=4096 the zombies filled
+    # the cap within ~30 min and every exec failed ("fork/exec /bin/sh: resource temporarily
+    # unavailable"). Colima's VM (Ubuntu 24.04, systemd) does not reap container
+    # orphans, so the zombies accumulate inside the container. 65536 makes a leak a
+    # non-event (VM threads-max is 159810); the cap still exists purely as a last resort.
+    ulimits:
+      nproc: 65536
+    deploy:
+      resources:
+        limits:
+          pids: 65536
+    volumes:
+      - /Users/labadmin/gateway-data/upsnap:/app/pb_data  # durable host bind (2026-12-21); was named volume gateway-stack_upsnap_data. An earlier /var/gateway-data bind desynced on Colima SSHFS (2026-09-13) — ~/gateway-data is the virtiofs tree that has stayed durable since.
+      - /Users/labadmin/gateway-data/upsnap-keys:/keys:ro   # Break-glass SSH key (/keys/maint) for remote poweroff of Spark/Fermi (2026-12-21: durable host bind; was named volume gateway-stack_upsnap_keys). Reseed after swapping the key with `docker run --rm -v gateway-stack_upsnap_keys:/k -v ~/.ssh/labadmin-maintenance:/local:ro alpine sh -c 'cp /local /k/maint && chmod 600 /k/maint'` then `cp -a /Users/labadmin/gateway-data/upsnap-keys/. <volume-mount>` — or simpler: place the key directly at ~/gateway-data/upsnap-keys/maint mode 600.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      # Idempotent superuser bootstrap on every start: the image entrypoint is
+      # [/app/upsnap] with cmd serve — without this wrapper a wiped/recreated pb_data
+      # silently falls back to the __pbinstaller@example.com account and any client
+      # using the canonical creds (same values the lab MCP server caches from its
+      # env) gets 401 until an operator runs `superuser upsert` by hand (seen
+      # 2026-12-26 after the corruption rebuild). UPSNAP_SUPERUSER_* come from the
+      # shared env file; empty values fall through to plain serve.
+      - |
+        if [ -n "$${UPSNAP_SUPERUSER_EMAIL:-}" ] && [ -n "$${UPSNAP_SUPERUSER_PASSWORD:-}" ]; then
+          /app/upsnap superuser upsert "$$UPSNAP_SUPERUSER_EMAIL" "$$UPSNAP_SUPERUSER_PASSWORD" || true
+        fi
+        exec /app/upsnap serve
+    environment:
+      - TZ=America/Los_Angeles
+    env_file:
+      - /var/lab/gitops/shannon.env   # provides UPSNAP_SUPERUSER_EMAIL/PASSWORD (canonical, Vault-rendered secret/upsnap)
+
+  # --- HOMEKIT BRIDGE (HAP) — LOCAL IoT INTEGRATION ---
+  homebridge:
+    # Official HomeBridge image (includes homebridge-config-ui-x Web UI). The old
+    # oznu/homebridge:1.3.0 tag is a 2017-era build (Node v8, HB 0.4.x) that never
+    # started the config UI — nothing listened on 8510 despite HOMEBRIDGE_CONFIG_UI_PORT.
+    # NOTE: upstream tracks :latest — the lab-registry mirror FREEZES it at push
+    # time; re-run scripts/shannon-gitops-cutover.sh --mirror-only to pick up
+    # upstream updates deliberately.
+    image: 192.168.0.15:5000/lab/homebridge:latest   # mirrored from ghcr.io/homebridge/homebridge
+    container_name: core_homebridge
+    restart: unless-stopped
+    ports:
+      - "${HOMEBRIDGE_PORT:-8510}:8510"   # Config UI (web)
+      # HAP accessory traffic — pinned in /var/gateway-data/homebridge/config.json
+      # (main bridge port 8581, Shelly NG child bridge port 8582). Both TCP and UDP
+      # must be published so Apple Home can reach the accessory after discovery.
+      - "8581:8581/tcp"
+      - "8581:8581/udp"
+      - "8582:8582/tcp"
+      - "8582:8582/udp"
+    volumes:
+      - /Users/labadmin/gateway-data/homebridge:/homebridge   # durable Mac virtiofs
+    environment:
+      PUID: ${PUID:-504}
+      PGID: ${PGID:-20}
+      TZ: America/Los_Angeles
+      HOMEBRIDGE_CONFIG_UI_PORT: 8510
+      # D3: HOMEBRIDGE_ACCESSORY_PIN comes from the shared env file (native
+      # .env key, set via Ansible Vault vars/vault.yml) — NOT interpolated here.
+    env_file:
+      - /var/lab/gitops/shannon.env
+    networks:
+      - lab_network
+
+  # NOTE: The former AirConnect audio bridge was REMOVED 2026-08-31 — legacy-only AirPlay presentation is incompatible with iOS 18+/macOS Sequoia clients (upstream philippe44/AirConnect#532) and aircast is the Chromecast frontend only, useless for our all-Sonos setup. It previously ran natively via system LaunchDaemons because SSDP/mDNS cannot cross the Colima VM boundary in any mode; full decision record + historical diagnosis in hosts/shannon/SETUP.md.
+
+  # --- CONTROL PLANE (portainer + edge agent) MOVED TO controller-compose.yml --
+  # See the comment at the top of the services section ("CENTRALIZED CLUSTER
+  # CONTROLLER — MOVED OUT OF THIS STACK") and hosts/shannon/controller-compose.yml.
+  # The former portainer_edge_agent service lived here; both are now project
+  # "shannon-controller", outside GitOps. Do NOT add them back to this stack.
+
+  # --- MCP SERVICE PLANE (lab-mcp-server) ---
+  # Canonical Model Context Protocol endpoint exposing the gateway services (Vault, Portainer CE,
+  # authentik, UPSnap, Prometheus) to any host on the LAN over HTTP — no SSH into shannon needed.
+  # network_mode: host so it binds :9100 directly and reaches every sibling service by localhost/LAN IP
+  # exactly like upsnap does; clients connect to http://shannon.local:9100/mcp with a bearer token.
+  # Build context: CI owns this image. Every promote's build leg (ci-build-images.sh,
+  # per ci/images.manifest) hash-detects mcp/ changes, rebuilds and pushes
+  # :v1 to the lab registry, and the shannon redeploy force-pulls it — a shannon
+  # promote after ANY mcp/ source change is all that's needed. GitOps cannot build;
+  # hosts/shannon/deploy-mcp.sh is the break-glass on-host path (CI down / rapid
+  # iteration) and its smoke tests deliberately trip the LabMCPBreakGlassAuth alert.
+  lab_mcp:
+    image: 192.168.0.15:5000/lab/lab-mcp-server:v1
+    container_name: lab_mcp
+    restart: unless-stopped
+    network_mode: host   # binds 0.0.0.0:9100 on the Mac directly, like upsnap; no published ports needed
+    environment:
+      - LAB_MCP_HOST=0.0.0.0
+      - LAB_MCP_PORT=9100
+      # Backends — all reachable via localhost from inside Colima's VM (host networking + published ports).
+      - VAULT_BASE_URL=http://localhost:8200
+      - PORTAINER_BASE_URL=http://localhost:9000
+      - AUTHENTIK_BASE_URL=http://localhost:${AUTHENTIK_PORT_HTTP:-9002}
+      - UPSNAP_BASE_URL=http://localhost:8090
+      - PROMETHEUS_BASE_URL=http://localhost:9090
+      # NPM (nginx-proxy-manager 2.15) REST API — no tokens UI section exists, so mint via:
+      #   POST /api/tokens {"identity","secret"}  -> short JWT, then
+      #   GET  /api/tokens?expiry=365d&scope=user with that Bearer -> long-lived JWT.
+      - NPM_BASE_URL=http://localhost:81
+      # LDAP outpost (goauthentik) for POST /login user/password auth — published on localhost:389, verified reachable from lab_mcp.
+      - LDAP_BASE_URL=${LDAP_BASE_URL:-http://localhost:389}
+      # Group→role mapping (values are comma-separated group-name substrings matched against memberOf DNs).
+      # Real groups in goauthentik today: "lab-admins" (members: labadmin, matr); mcp-operators/mcp-users not yet created.
+      - MCP_GROUP_USER=${MCP_GROUP_USER:-mcp-users}
+      - MCP_GROUP_OPERATOR=${MCP_GROUP_OPERATOR:-mcp-operators}
+      - MCP_GROUP_ADMIN=${MCP_GROUP_ADMIN:-lab-admins,mcp-admins}
+      # D3: every CREDENTIAL (MCP_AUTH_TOKEN, MCP_ALLOW_WRITES, VAULT_TOKEN,
+      # PORTAINER_API_KEY, PORTAINER_USERNAME, PORTAINER_PASSWORD,
+      # AUTHENTIK_API_TOKEN, UPSNAP_SUPERUSER_EMAIL, UPSNAP_SUPERUSER_PASSWORD,
+      # NPM_API_TOKEN, LAB_MCP_OAUTH_CLIENT_ID, LAB_MCP_OAUTH_CLIENT_SECRET)
+      # comes from the shared env file — native .env keys. They
+      # are deliberately NOT listed above as ${VAR:-} environment entries:
+      # environment: overrides env_file, and under GitOps an unset interpolation
+      # would silently clobber the real value with the default (empty).
+    env_file:
+      - /var/lab/gitops/shannon.env
+
+  # --- DEV PLANE (Dockge) ---
+  # code-server (dev_code_server, code.robotics-lab.org) was RETIRED from
+  # shannon 2026-12-17 (113 GiB disk recovery; its config tree survives at
+  # /Users/labadmin/gateway-stack/services/code-server/config for a possible
+  # redeploy elsewhere). Ops notes: docs/gateway-manual.md "Dev Plane".
+
+  # Dockge — mobile-friendly compose-stack manager for Safari (docker.robotics-lab.org).
+  # Portainer stays at portainer.robotics-lab.org; Dockge is the touch-first stack editor.
+  dockge:
+    image: 192.168.0.15:5000/lab/dockge:1   # mirrored from louislam/dockge
+    container_name: core_dockge
+    restart: unless-stopped
+    ports:
+      - "5001:5001"
+    environment:
+      DOCKGE_STACKS_DIR: /Users/labadmin/gateway-stack
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /Users/labadmin/gateway-stack/services/dockge/data:/app/data
+    networks:
+      - lab_network
+
+  # --- LLM ROUTING PLANE (LiteLLM router) ---
+  # OpenAI-compatible front door across the two vLLM inference nodes:
+  #   spark-902f 192.168.0.163:8000 (GB10) + oppy 192.168.0.17:8000 (RTX 5090)
+  # round-robin + failover. Production home of the router = shannon (always-on
+  # gateway) — docs/scaling-inference-nodes.md tier 2 (the config first lived
+  # on oppy under profile "router"). Clients: openhands on oppy (moved off
+  # the gateway 2026-12-21, points here at http://192.168.0.15:4000/v1),
+  # OpenWebUI on spark, and the code-server agents (Cline/Roo/Continue).
+  # Image pinned via the lab-registry mirror of a ghcr digest (the public tag
+  # list only exposes rolling main-* tags, so the source pin IS the digest):
+  #   litellm 1.114.0 (latest) =
+  #   ghcr.io/berriai/litellm@sha256:083269b7619034e75be8fbbd04aa05abadcdd509cc48b786338bd81bf5754ab4
+  #   (2026-12-17; prior: 1.105.0 @ sha256:67831417...e6, 2026-10-06)
+  # To upgrade: pull that digest, re-tag as lab/litellm:<new>, push, update below.
+  litellm:
+    image: 192.168.0.15:5000/lab/litellm:1.114.0
+    container_name: core_litellm
+    restart: unless-stopped
+    ports:
+      - "4000:4000"
+    volumes:
+      # Live router config — managed by scripts/model-update/router-sync.sh, NOT
+      # by GitOps (GitOps staging cannot deliver files outside the compose).
+      - /Users/labadmin/gateway-stack/services/litellm/config.yaml:/app/config/litellm-config.yaml:ro
+      # reasoning_effort remap callback (litellm_settings.callbacks in the
+      # config resolves it relative to this file's dir — keep it in /app/config).
+      # Delivered by router-sync.sh alongside config.yaml.
+      - /Users/labadmin/gateway-stack/services/litellm/plugins/qwen_reasoning_effort_map.py:/app/config/qwen_reasoning_effort_map.py:ro
+      # completion-window guard callback (same wiring: resolves relative to
+      # this file's dir; added 2026-12-18 to clamp oversized
+      # max_completion_tokens before mixed-window routing).
+      - /Users/labadmin/gateway-stack/services/litellm/plugins/completion_window_guard.py:/app/config/completion_window_guard.py:ro
+      # inference telemetry callback (metadata-only per-query capture into
+      # fermi's nas_postgres, db `litellm`, table inference_telemetry —
+      # docs/inference-telemetry.md; added 2026-12-22. Same wiring: resolves
+      # relative to this file's dir; fail-open, so a DB outage costs telemetry
+      # rows, never inference). Delivered by router-sync.sh alongside config.yaml.
+      - /Users/labadmin/gateway-stack/services/litellm/plugins/inference_telemetry.py:/app/config/inference_telemetry.py:ro
+    environment:
+      - LITELLM_CONFIG_FILE=/app/config/litellm-config.yaml
+      - DETAILED_DEBUG=${LITELLM_DETAILED_DEBUG:-false}
+      - LITELLM_WORKERS=1   # single gunicorn worker: the 20 GiB VM can't afford the default multi-worker footprint
+      # D3: LITELLM_MASTER_KEY comes from the shared env file (native .env key).
+      # D3: DATABASE_URL + POSTGRES_PASSWORD (telemetry creds for the
+      # inference_telemetry callback) come from the same env file — secrets
+      # never interpolate through this compose file.
+      - LITELLM_DATABASE_URL=${DATABASE_URL:-}
+    env_file:
+      - /var/lab/gitops/shannon.env
+    command: ["--config", "/app/config/litellm-config.yaml"]
+    deploy:
+      resources:
+        limits:
+          memory: 2048M   # litellm proxy with router + config cache; single worker (2026-10-06: 512M was OOM-hung; 2026-12-17: 1.114 idles ~900MiB — gc.freeze pins ~2.1M startup objects — so 1024M was ~86% and too tight)
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; r=urllib.request.urlopen('http://localhost:4000/health/liveliness', timeout=5); sys.exit(0 if r.status==200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    networks:
+      - lab_network
+
+  # --- AGENT PLANE (OpenHands root-admin agent) — MIGRATED to oppy ---
+  # The OpenHands SERVER (dev_openhands) moved to oppy 2026-12-21 so a shannon
+  # redeploy no longer bounces the lab's remote dev agent. The service now
+  # lives in hosts/oppy/docker-compose.yml (`openhands`, oppy-stack, port
+  # 3001 on 192.168.0.17). Do NOT re-add a server service here; two servers
+  # would split conversation state across two FILE_STORE mounts. Migration
+  # runbook (state rsync, provider PATCH, env seed): docs/remote-ops-runbook.md.
+  # Only the SSO outpost (openhands_outpost below) stays on the gateway — NPM
+  # keeps routing openhands.robotics-lab.org / hands.robotics-lab.org to it,
+  # and it proxies to the oppy instance.
+
+  # --- SSO GATE (authentik proxy outpost) in front of OpenHands ---
+  # P0.2 of the access-unification plan: openhands.robotics-lab.org is served by
+  # THIS outpost, not directly by dev_openhands:3001. Unauthenticated visitors
+  # are redirected to the authentik login flow; after SSO, access is gated to
+  # the lab-admins group via the "OpenHands" application (group-gated,
+  # policy_engine_mode any). The outpost proxies to the target set on the
+  # "OpenHands Proxy" proxy provider (internal_host — since the 2026-12-21
+  # migration this is the oppy instance, http://192.168.0.17:3001; PATCH the
+  # provider's internal_host if oppy's IP or the OpenHands port changes, not
+  # this file).
+  # The provider/outpost/application objects live in authentik (created via
+  # the internal API 2026-12-17, see docs/remote-ops-runbook.md). The outpost
+  # authenticates to authentik with its own API token (AK_OUTPOST_TOKEN,
+  # ~/gateway-stack/.env — minted from the outpost's service-account token,
+  # Admin -> Tokens -> "ak-outpost-...-api" -> view key).
+  # Type-specific image: 2026.x split the generic "outpost" image into
+  # per-type images (ghcr.io/goauthentik/proxy); port 9000 = plain HTTP proxy.
+  openhands_outpost:
+    image: 192.168.0.15:5000/lab/authentik-proxy:2026.8.2   # mirrored from ghcr.io/goauthentik/proxy
+    container_name: core_openhands_outpost
+    restart: unless-stopped
+    ports:
+      - "9301:9000"
+    environment:
+      TZ: America/Los_Angeles
+      # 2026.x outpost images renamed the config env vars (AUTHENTIK_* prefix,
+      # config-rs based); the AK_OUTPOST_URL / AK_OUTPOST_TOKEN names from
+      # 2024-era outposts no longer exist — the container exits without
+      # AUTHENTIK_HOST + AUTHENTIK_TOKEN.
+      # The 2026 Rust outpost uses AUTHENTIK_HOST for BOTH its backend API
+      # calls AND the base of the browser-facing OAuth login redirect, so it
+      # must be reachable from two different places at once:
+      #   * the outpost container (lab_network bridge → colima NAT → VM), and
+      #   * the user's browser (LAN/public).
+      # The bridge gateway 172.19.0.1 satisfies the first but not the second
+      # (the browser lands on a colima-internal IP and the SSO login page
+      # never loads). The VM's own published port satisfies both: containers
+      # reach 192.168.0.15 through colima NAT, browsers over the LAN.
+      # The IP default exists only because the browser-facing URL must be
+      # reachable from user browsers; the domain form
+      # (https://authentik.robotics-lab.org) is fully live on the LAN already
+      # (NPM wildcard *.robotics-lab.org cert, ssl_forced, websocket upgrade
+      # on) and avoids the "Not secure" warning + plaintext OAuth redirect.
+      # To switch: set OUTPOST_AUTHENTIK_HOST=https://authentik.robotics-lab.org
+      # in the .env, recreate this service, then PATCH the outpost instance
+      # config authentik_host to the same URL (see below) and clear cookies
+      # for both hosts before testing.
+      # DONE 2026-12-18: switched to the domain form (OUTPOST_AUTHENTIK_HOST in
+      # shannon.env) + the extra_hosts pin below + embedded-outpost DB _config.
+      # The extra_hosts pin is REQUIRED: robotics-lab.org now has public DNS
+      # (split-horizon), and inside the Colima VM the public record does NOT
+      # hairpin to the LAN — without the pin the outpost times out reaching
+      # its own AUTHENTIK_HOST domain.
+      # Also (root-caused 2026-12-17): the 2026.8.2 Rust outpost validates the
+      # OAuth token's iss claim against the *server-side instance config*
+      # `authentik_host` of the "OpenHands Outpost" outpost, which defaults to
+      # "http://localhost:9002/". When it differs from AUTHENTIK_HOST the
+      # outpost tags its token-exchange POST with Host: localhost:9002, the
+      # server mints the token with iss=http://localhost:9002/ and the outpost
+      # rejects it (InvalidIssuer -> SSO redirect loop). Keep the two in sync:
+      # PATCH /api/v3/outposts/instances/<uuid>/ {"config":{"authentik_host":"https://authentik.robotics-lab.org/"}}
+      # Default is the DOMAIN form (D3: the git-safe default IS the production
+      # value): the browser-facing handoff must not contain the raw IP (no
+      # "Not secure" warning). The IP form http://192.168.0.15:9002 is
+      # break-glass only — container-direct access with no NPM in front.
+      AUTHENTIK_HOST: ${OUTPOST_AUTHENTIK_HOST:-https://authentik.robotics-lab.org}
+    extra_hosts:
+      # Split-horizon DNS pin: when AUTHENTIK_HOST is the public domain, force
+      # container-side resolution to the LAN gateway (the VM's upstream DNS
+      # returns the public IP, which does not hairpin). Harmless for the IP
+      # default form. Keep in sync with AUTHENTIK_HOST above.
+      - "authentik.robotics-lab.org:192.168.0.15"
+      # D3: AUTHENTIK_TOKEN (the outpost's own API token, minted from the
+      # outpost's service account) comes from a DEDICATED env file — the LDAP
+      # outpost needs a DIFFERENT AUTHENTIK_TOKEN value from the shared file,
+      # so the two cannot share one. Seed: scripts/shannon-gitops-cutover.sh
+      # writes /var/lab/gitops/shannon-outpost.env from AK_OUTPOST_TOKEN.
+    env_file:
+      - /var/lab/gitops/shannon-outpost.env
+    networks:
+      - lab_network
+
+  # --- ADMIN-PLANE SSO GATE (authentik proxy outpost, wave 1) ---
+  # Serves the browser-facing admin UIs that have no native OIDC: Portainer CE
+  # (portainer.robotics-lab.org), Dockge (docker.robotics-lab.org) and Prometheus
+  # (prometheus.robotics-lab.org). Same mechanism as core_openhands_outpost, so
+  # every proxied app shares ONE authentik_session cookie — a single login covers
+  # all of them (native-OIDC apps like Open WebUI do not; see
+  # docs/security-auth.md "Single Sign-On Application Matrix").
+  #
+  # WHY A SEPARATE CONTAINER instead of adding these apps to
+  # core_openhands_outpost: a proxy outpost delivers config for every provider
+  # bound to its service connection, so one broken provider (wrong external_host,
+  # missing policy) can fail the whole outpost. OpenHands is the lab's remote
+  # ops agent — it must not be taken down by an admin-plane SSO experiment (the
+  # 2026-12-21 re-home off shannon exists for exactly that reason). Separate
+  # container = separate blast radius; a restart here leaves `hands` untouched.
+  #
+  # The three applications/providers/policies live in authentik (internal API
+  # /api/v3/core/applications/ + /api/v3/providers/proxy/, bound to this outpost
+  # via a service connection) — NOT in this file. This file only owns the
+  # container. NPM routes the three domains to 192.168.0.15:9302 instead of to
+  # the apps directly; the outpost then forwards to each provider's
+  # internal_host.
+  #
+  # BREAK-GLASS: the raw ports (9443/5001/9090) stay reachable on the LAN, so a
+  # broken outpost rule can never lock you out of the plane you would use to fix
+  # it. Do not firewall them as part of this work.
+  #
+  # Token: AUTHENTIK_TOKEN comes from a DEDICATED env file
+  # (/var/lab/gitops/shannon-sso-outpost.env) — each outpost instance mints its
+  # own service-account token, which is why the LDAP outpost and the OpenHands
+  # outpost already use separate files. On shannon the canonical
+  # /var/lab/gitops path exists ONLY inside the portainer container (bind
+  # mount), so the seedable host copy is the gateway mirror:
+  #   on shannon (no sudo): printf 'AUTHENTIK_TOKEN=<token>\n' > /tmp/sso-outpost.env
+  #   install -m 600 /tmp/sso-outpost.env ~/gateway-stack/gitops/shannon-sso-outpost.env
+  # (BSD install on macOS rejects /dev/stdin as a source — use a temp file.
+  #  See docs/remote-ops-runbook.md step 2 for the full operator procedure.)
+  # (the token is minted from the outpost's service account after step 2 of
+  #  docs/remote-ops-runbook.md "Admin-plane SSO (wave 1)" creates the instance).
+  sso_outpost:
+    image: 192.168.0.15:5000/lab/authentik-proxy:2026.8.2   # mirrored from ghcr.io/goauthentik/proxy; VERSION-LOCKED to the authentik server
+    container_name: core_sso_outpost
+    restart: unless-stopped
+    ports:
+      - "9302:9000"          # 9301 stays OpenHands; 9302 = admin plane
+    environment:
+      TZ: America/Los_Angeles
+      # 2026.x Rust outpost: AUTHENTIK_HOST is used for BOTH the backend API and
+      # the base of the browser-facing login redirect, so it must be reachable
+      # from the container AND from user browsers. Domain form only — the raw IP
+      # triggers a "Not secure" warning in the OAuth redirect (see
+      # docs/security-auth.md "Browser-facing authority").
+      # GOTCHA: the 2026.8.2 outpost validates the OAuth token's `iss` claim
+      # against the *server-side* instance config `authentik_host`. After
+      # creating this outpost instance, PATCH it into lockstep:
+      #   PATCH /api/v3/outposts/instances/<uuid>/ \
+      #     {"config":{"authentik_host":"https://authentik.robotics-lab.org/"}}
+      # Mismatch => InvalidIssuer at token.rs:22 => ERR_TOO_MANY_REDIRECTS.
+      AUTHENTIK_HOST: ${SSO_OUTPOST_AUTHENTIK_HOST:-https://authentik.robotics-lab.org}
+    extra_hosts:
+      # Split-horizon DNS pin (REQUIRED, same as openhands_outpost): robotics-
+      # lab.org has a public DNS record and the public IP does not hairpin from
+      # inside the Colima VM, so without this the outpost times out reaching its
+      # own AUTHENTIK_HOST. Keep in sync with AUTHENTIK_HOST above.
+      - "authentik.robotics-lab.org:192.168.0.15"
+    env_file:
+      - /var/lab/gitops/shannon-sso-outpost.env
+    networks:
+      - lab_network
+
+# volumes: (none since 2026-12-21 — all state is durable host bind mounts
+# under ~/gateway-data/, see the migration note in the service definitions)
+  # (2026-12-21 re-architecture) All formerly-pinned named volumes
+  # (gateway-stack_npm_db_data / _prometheus_data / _upsnap_data /
+  # _upsnap_keys) migrated to durable host bind mounts under
+  # ~/gateway-data/ — "VM is cattle, state is sacred". The old pinned-name
+  # declarations lived here to make the gateway-stack → shannon-stack project
+  # rename reuse live data; that migration is complete and the volumes are
+  # retired (kept on the daemon as a fallback until the next full backup run
+  # confirms the new paths). If you re-add any named volume here, pin its
+  # LIVE name — scripts/shannon-gitops-cutover.sh verifies pins before swaps.
+
+networks:
+  lab_network:
+    driver: bridge

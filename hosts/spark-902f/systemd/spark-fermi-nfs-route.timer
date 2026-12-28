@@ -1,0 +1,21 @@
+# =============================================================================
+# spark-fermi-nfs-route.timer — re-run the Fermi route pinning every 5 min.
+# -----------------------------------------------------------------------------
+# The service script is a no-op-safe retry (it always exits 0): when the 100G
+# uplinks hold DHCP leases the routes get pinned; when they don't (2026-10-06:
+# both uplinks leaseless, NFS running over the 10G fallback) the pins are
+# skipped and retried on the next tick — self-healing once leases return.
+# The boot-time run is done by the existing spark-fermi-nfs-route.service
+# (After=network-online.target); this timer only adds the periodic re-pin.
+# =============================================================================
+[Unit]
+Description=Re-pin Fermi NAS routes onto the data uplinks every 5 min
+
+[Timer]
+OnBootSec=6min
+OnUnitActiveSec=5min
+AccuracySec=30s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

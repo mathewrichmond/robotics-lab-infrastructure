@@ -1,0 +1,52 @@
+---
+# ============================================================================
+# Storage Node Variables (Fermi — Asustor NAS)
+# ----------------------------------------------------------------------------
+# Applies to the [storage] host group. Fermi runs a Btrfs-backed ADM/Linux
+# filesystem where Copy-on-Write (CoW) must be selectively disabled for database
+# paths (+C attribute) and explicitly enabled for integrity-sensitive directories.
+# ============================================================================
+
+# --- User ID Synchronization --------------------------------------------------
+# Local labadmin UIDs are per-host (see inventory.ini): Spark=1001, Shannon=504, Fermi=1000.
+# NFS operations on fermi use all_squash + anonuid/anongid mapping to UID 1000 in nfs-exports.j2,
+# so client-side local UIDs do NOT need to match — the export maps all requests to labadmin(1000).
+storage_user_uid: "{{ hostvars[inventory_hostname].labadmin_uid | default(1000) }}"
+storage_user_gid: "{{ hostvars[inventory_hostname].labadmin_gid | default(1000) }}"
+
+# --- Btrfs Safety Settings ---------------------------------------------------
+btrfs_disable_cow: true  # Triggers chattr +C validation playbook task for paths where cow_enabled is false
+
+# --- Storage Directory Ledger --------------------------------------------------
+# Paths must match hosts/fermi/docker-compose.yml volume mounts.
+# SSD volumes (/volume2/) for databases, HDD volumes (/volume1/) for datasets.
+# ---------------------------------------------------------------------------------
+# Dual-NFS-Export Strategy (dataset-library only):
+#   1. Control path — exported to 192.168.0.0/24 via Spark's 2.5GbE NIC (.163)
+#      Uses sync, standard rsize/wsize for control-plane traffic and small reads.
+#   2. Data path — exported to 192.168.0.165 via Spark's SFP/10GbE data NIC (.165)
+#      Uses async + noatime + rsize/wsize=1M (1048576) for high-throughput bulk transfers.
+# Both exports use all_squash→labadmin(1000:1000), so dataset-library mode "0775"
+# grants Spark full read-write access as the owning UID/GID without additional ACLs.
+fermi_directories:
+  - path: "/volume1/dataset-library"   # ML training data — HDD pool (CoW enabled); also MinIO's /data mount + NFS export target (see docker-compose.yml `minio` service)
+    mode: "0775"
+    cow_enabled: true
+  - path: "/volume1/model-registry"    # Model weights/artifacts — HDD pool (CoW enabled)
+    mode: "0755"
+    cow_enabled: true
+  - path: "/volume1/model-mgr/weights" # Triton model layouts + dispatcher-written weights — HDD pool (CoW enabled)
+    mode: "0755"
+    cow_enabled: true
+  - path: "/volume2/docker-stacks/ml-storage" # Docker stack configs/volumes for ML services — SSD volume (CoW disabled)
+    mode: "0750"
+    cow_enabled: false
+  - path: "/volume1/dataset-mgr/s3_data"     # Legacy/secondary S3 data dir — HDD pool (CoW enabled); unused by current compose stack, retained for forward-compat
+    mode: "0755"
+    cow_enabled: true
+  - path: "/volume1/dataset-mgr/master"      # Master dataset library (FiftyOne is NOT run on Fermi — it has no headless server mode and was removed from the stack; use this interactively on Spark/Oppy) — HDD pool (CoW enabled)
+    mode: "0775"
+    cow_enabled: true
+  - path: "/volume2/postgres-data"     # PostgreSQL data — SSD volume (CoW disabled for DB perf)
+    mode: "0700"
+    cow_enabled: false
