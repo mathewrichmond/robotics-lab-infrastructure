@@ -6,7 +6,7 @@ Agent skills documenting how to use the robotics lab's canonical MCP endpoint (`
 
 | Skill | Covers |
 |---|---|
-| [lab-dev-workflow](lab-dev-workflow/SKILL.md) | **Start here for any code/config change.** The software-development lifecycle: branch → PR → merge → **promote** → verify, the definition of done (merged ≠ deployed ≠ verified), when a promote is NOT needed, and the per-interface table (VS Code/Copilot, OpenHands, Open WebUI). |
+| [lab-dev-workflow](lab-dev-workflow/SKILL.md) | **Start here for any code/config change.** The software-development lifecycle: worktree isolation → branch → PR → merge → **promote** → verify, the definition of done (merged ≠ deployed ≠ verified), when a promote is NOT needed, and the per-interface table (VS Code/Copilot, OpenHands, Open WebUI). Worktree policy for parallel agent threads: [docs/ci-worktree-hygiene.md](../../docs/ci-worktree-hygiene.md). |
 | [lab-services-mcp](lab-services-mcp/SKILL.md) | **Start here for MCP access.** Endpoint URL, auth setup for common clients (VS Code/Copilot, Claude Desktop, Python FastMCP client), full tool inventory, read-only-by-default safety model. |
 | [lab-vault-secrets](lab-vault-secrets/SKILL.md) | Vault KV v2 health/list/read/write patterns and gotchas. |
 | [lab-portainer-containers](lab-portainer-containers/SKILL.md) | Listing endpoints/containers across hosts, tailing logs, guarded start/stop/restart/remove actions. |

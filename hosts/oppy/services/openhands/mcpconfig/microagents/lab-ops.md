@@ -52,6 +52,20 @@ mgmt-stack ansible role) to the gateway-stack dir — e.g.
 `rsync -a services/openhands/mcpconfig/microagents/ ~/gateway-stack/services/openhands/mcpconfig/microagents/`.
 Treat the escape hatch `lab_http_get` as read-only-by-convention.
 
+## Workspace hygiene (parallel sessions share this bind)
+Other agent threads may be using the same repo concurrently. Rules:
+- Run `git worktree list` and `git status` before ANY branch operation.
+  Never `git checkout` over a branch another session holds, and never
+  stash/reset uncommitted work that isn't yours.
+- **Do not create git worktrees here.** `/home/user/lab-repo` is a bind
+  mount of the dev-host clone; a worktree made inside the container lands
+  on oppy's filesystem, split from the `.git` metadata — broken for every
+  other thread. (Dev-host agents use worktrees instead; see the
+  `lab-dev-workflow` skill / `docs/ci-worktree-hygiene.md`.)
+- Keep the edit→push window tight: make your topic-branch commits, push,
+  open the PR, and return the bind to `main` when done. Don't sit on a
+  topic branch with unpushed work.
+
 ## Deploy loop (peg model v2 — how you "deploy")
 **Merging to `main` deploys NOTHING.** The GitOps source poll is permanently
 paused; a promote is the only thing that ships a change.
