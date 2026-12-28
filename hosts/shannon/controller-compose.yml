@@ -95,6 +95,11 @@ services:
     environment:
       EDGE: "1"
       AGENT_CLUSTER_ADDR: "unix:///var/run/docker.sock"
+      # The edge agent reads EDGE_ID/EDGE_KEY (NOT the PORTAINER_EDGE_* names —
+      # same mapping as spark/fermi/oppy agent-compose.yml). shannon.env carries
+      # PORTAINER_EDGE_AGENT_ID/PORTAINER_EDGE_KEY; map them here.
+      EDGE_ID: ${PORTAINER_EDGE_AGENT_ID}
+      EDGE_KEY: ${PORTAINER_EDGE_KEY}
     env_file:
       - ${LAB_GITOPS_HOST_DIR:-/Users/labadmin/gateway-stack/gitops}/shannon.env
     volumes:
