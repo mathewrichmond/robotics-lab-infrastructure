@@ -11,6 +11,8 @@
 *.swp
 .idea/
 .vscode/
+.venv/
+venv/
 
 # GitOps Cryptographic & Environment State Protections
 .env
