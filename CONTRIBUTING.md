@@ -28,6 +28,29 @@ branch → commit → PR → CI green → review + approve → merge → (promot
 
 - **Branch naming:** short, descriptive, kebab-case — e.g.
   `fix/upsnap-device-perms`, `feat/mcp-batch-tool`.
+
+## CI check names vs workflow files
+
+Branch protection requires five status-check contexts that are JOB names, not
+workflow-file names — they can drift when workflows are renamed:
+
+| Required check | Where it runs |
+|---|---|
+| `mcp-tests` | `ci-pr-validate.yml` (every PR) |
+| `validate` | `ci-pr-validate.yml` (every PR) |
+| `validate-composes`, `validate-scripts`, `validate-labctl` | `lifecycle-validate.yml` (every PR; path-filtered on push to `main`) |
+
+If a workflow is renamed or a job renamed, update the branch-protection
+contexts in the SAME change:
+
+```sh
+gh api -X PUT repos/<owner>/<repo>/branches/main/protection \
+  -f required_status_checks='["strict",...]' ...
+```
+
+A required context that no workflow ever reports blocks every PR (GitHub
+waits forever). After the 2026-12 history rewrite removed the old
+`validate.yml`, the checks were re-pointed to the job names above.
 - **Commits:** conventional style — `feat(scope): ...`, `fix(ci): ...`,
   `docs: ...`, `security: ...`.
 - **Issues:** use the templates (bug report, feature request, deploy
