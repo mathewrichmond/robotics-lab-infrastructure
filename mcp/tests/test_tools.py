@@ -468,3 +468,41 @@ async def test_deploy_promote_dispatch_error_surfaced(backend, monkeypatch):
     backend.on("POST", "dispatches", 422, {"message": "Workflow not found"})
     out = await m.deploy_promote("spark", "", confirm=True)
     assert "422" in out
+
+
+# --------------------------------------------------------- release deploys --
+
+
+async def test_deploy_release_requires_confirm(backend):
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(m, "ALLOW_WRITES", True)
+    with pytest.raises(PermissionError, match="confirm=true"):
+        await m.deploy_release("v0.2.0", "all", confirm=False)
+    monkey.undo()
+
+
+async def test_deploy_release_rejects_bad_tag(backend, monkeypatch):
+    monkeypatch.setattr(m, "ALLOW_WRITES", True)
+    monkeypatch.setattr(m, "MCP_GITHUB_DEPLOY_TOKEN", "fake-pat")
+    with pytest.raises(ValueError, match="release tag"):
+        await m.deploy_release("0.2.0", "all", confirm=True)
+
+
+async def test_deploy_release_rejects_bad_scope(backend, monkeypatch):
+    monkeypatch.setattr(m, "ALLOW_WRITES", True)
+    monkeypatch.setattr(m, "MCP_GITHUB_DEPLOY_TOKEN", "fake-pat")
+    with pytest.raises(ValueError, match="unknown scope"):
+        await m.deploy_release("v0.2.0", "gateway", confirm=True)
+
+
+async def test_deploy_release_dispatches_fleet(backend, monkeypatch):
+    monkeypatch.setattr(m, "ALLOW_WRITES", True)
+    monkeypatch.setattr(m, "MCP_GITHUB_DEPLOY_TOKEN", "fake-pat")
+    backend.on("POST", "dispatches", 204, "")
+    out = await m.deploy_release("v0.2.0", "all", confirm=True)
+    assert "v0.2.0" in out and "scope=all" in out
+    method, base, path = backend.calls[-1]
+    assert method == "POST"
+    assert (base + "/" + path.lstrip("/")) == (
+        m.GITHUB_API_BASE + f"/repos/{m.GITHUB_DISPATCH_REPO}/actions/workflows/{m.GITHUB_RELEASE_DEPLOY_WORKFLOW}/dispatches"
+    )

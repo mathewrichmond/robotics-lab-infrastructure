@@ -29,8 +29,10 @@ How the lab MCP server (`mcp/`, container `lab_mcp` on shannon) goes from source
 ## GitHub release record
 
 Repo-wide GitHub Releases are cut off `main` by tag (`vX.Y.Z`) via
-[.github/workflows/release.yml](../.github/workflows/release.yml) — a record,
-not a deploy trigger. After an MCP change ships (steps 1–5 above), cut a
+[.github/workflows/release.yml](../.github/workflows/release.yml) — cutting
+the release records it but deploys nothing; rolling it out to hosts is the
+separate **Release deploy** pipeline (`release-deploy.yml` / MCP
+`deploy_release`). After an MCP change ships (steps 1–5 above), cut a
 matching tag `v<mcp-version>` on `main` so the release notes the shipped MCP
 version. Full conventions: [docs/github-release-process.md](github-release-process.md).
 

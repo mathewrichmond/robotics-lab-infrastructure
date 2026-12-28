@@ -4,8 +4,10 @@
 #   - push of a `v*` tag (validated semver + validated to be on main's history)
 #   - manual workflow_dispatch with a tag input
 #
-# A release is a RECORD, not a deploy trigger: promoting code to a host is
-# always the deliberate Promote pipeline (docs/ci-dag-deployment.md).
+# A release is a DEPLOYABLE unit, not an auto-deploy: cutting the release
+# records it; rolling it out to hosts is the deliberate Release deploy
+# pipeline (release-deploy.yml / scripts/ci-release-deploy.sh / MCP
+# deploy_release). See docs/github-release-process.md.
 name: Release
 
 on:

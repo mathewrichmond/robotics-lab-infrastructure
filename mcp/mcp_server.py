@@ -154,9 +154,13 @@ LDAP_GROUP_ADMIN = _env("MCP_GROUP_ADMIN", "mcp-admins")
 MCP_GITHUB_DEPLOY_TOKEN = _env("MCP_GITHUB_DEPLOY_TOKEN")
 GITHUB_DISPATCH_REPO = _env("LAB_MCP_GITHUB_REPO", "mathewrichmond/robotics-lab-infrastructure")
 GITHUB_DISPATCH_WORKFLOW = _env("LAB_MCP_GITHUB_WORKFLOW", "promote.yml")
+GITHUB_RELEASE_DEPLOY_WORKFLOW = _env("LAB_MCP_GITHUB_RELEASE_WORKFLOW", "release-deploy.yml")
 GITHUB_API_BASE = _env("LAB_MCP_GITHUB_API", "https://api.github.com").rstrip("/")
 # Nodes promotable via deploy_promote — must match promote.yml's `node` choice input.
+# release-deploy.yml's `scope` enum (spark, fermi, oppy, shannon) must match this tuple.
 DEPLOY_NODES = ("spark", "fermi", "oppy", "shannon")
+# Tag shape for release deploys — must match release-deploy.yml's tag input pattern.
+RELEASE_TAG_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$")
 
 SESSION_TTL_SECONDS = int(_env("LAB_MCP_SESSION_TTL", str(8 * 3600)))
 
@@ -1186,6 +1190,49 @@ async def deploy_promote(
     )
     if node_l == "shannon":
         out += " NOTE: shannon is the fleet's last deploy target — a forced redeploy bounces the gateway ~30-60s and Vault returns sealed (auto-unsealed by the pipeline)."
+    return out
+
+
+@mcp.tool(auth=_gate(ROLE_DEVELOPER))
+async def deploy_release(
+    tag: str = Field(description="Release tag to deploy fleet-wide, e.g. v0.2.0 — must already exist as a GitHub release on a main ancestor."),
+    scope: str = Field(description="Deploy order: 'all' = fleet in order spark,fermi,oppy,shannon (shannon last); or one node name to deploy only that node (shannon still last fleet-wide)."),
+    confirm: bool = False,
+) -> str:
+    """Roll a tagged GitHub release out to hosts via the release-deploy workflow, ONE node at a time, shannon last.
+
+    Safe-by-design: a failing node stops the sequence automatically; roll it back first
+    (scripts/ci-rollback.sh — operator-only) before advancing the next node. This is the
+    RELEASE path: each node pins the release's commit (recorded in deployments/pegs.env).
+    For normal main-tip deploys of one node use deploy_promote instead.
+    """
+    blocked = require_writes(f"deploy_release {tag} ({scope})")
+    if blocked or not confirm:
+        raise PermissionError(blocked or "confirm=true required for release deployments.")
+    if not MCP_GITHUB_DEPLOY_TOKEN:
+        raise RuntimeError("MCP_GITHUB_DEPLOY_TOKEN is not configured on this server.")
+    tag_l = (tag or "").strip()
+    if not RELEASE_TAG_RE.match(tag_l):
+        raise ValueError(f"'{tag}' is not a release tag — expected vMAJOR.MINOR.PATCH(-prerelease), e.g. v0.2.0.")
+    scope_l = (scope or "all").strip().lower()
+    if scope_l != "all" and scope_l not in DEPLOY_NODES:
+        raise ValueError(f"unknown scope '{scope}' — use 'all' or one of {', '.join(DEPLOY_NODES)}.")
+    headers = {"Authorization": f"Bearer {MCP_GITHUB_DEPLOY_TOKEN}", "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+    code, _payload = await request(
+        "POST", GITHUB_API_BASE,
+        f"/repos/{GITHUB_DISPATCH_REPO}/actions/workflows/{GITHUB_RELEASE_DEPLOY_WORKFLOW}/dispatches",
+        json_body={"ref": "main", "inputs": {"tag": tag_l, "scope": scope_l}},
+        headers=headers,
+    )
+    if code >= 400:
+        return f"release-deploy dispatch FAILED ({code}) — check the workflow exists and the token has Actions:write."
+    out = f"Release deploy of {tag_l} (scope={scope_l}) dispatched — watch: gh run list --workflow release-deploy.yml -R {GITHUB_DISPATCH_REPO}"
+    if scope_l == "all":
+        out += " Fleet order spark -> fermi -> oppy -> shannon; shannon is promoted LAST and bounces the gateway ~30-60s (Vault returns sealed, auto-unsealed). A failing node stops the sequence — roll it back before advancing."
+    elif scope_l == "shannon":
+        out += " NOTE: shannon is the fleet's last deploy target — the redeploy bounces the gateway ~30-60s."
+    else:
+        out += " Promote the remaining nodes one at a time after verifying this one."
     return out
 
 

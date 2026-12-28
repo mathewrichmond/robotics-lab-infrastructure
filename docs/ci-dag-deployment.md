@@ -188,6 +188,33 @@ back in history.
 
 Flags: `--dry-run`, `--no-deploy`, `--no-issue`, `--to <sha>`.
 
+## Release deploy contract (`scripts/ci-release-deploy.sh`)
+
+Rolling a tagged GitHub Release out to hosts — the fleet-wide counterpart of
+the per-node promote:
+
+1. **Trigger is deliberate.** Dispatch
+   `.github/workflows/release-deploy.yml` (`workflow_dispatch` with `tag` +
+   `scope`), run the script from a checkout, or call the MCP tool
+   `deploy_release(tag, scope, confirm=true)` (developer tier). Cutting a
+   release tag alone deploys nothing.
+2. **The tag must exist and be an ancestor of `main`.** The script deploys the
+   tagged commit itself, not `main`'s tip.
+3. **Scope.** `all` walks spark → fermi → oppy → **shannon last** (gateway
+   bounce budget); a single node name rolls just that node.
+4. **Per node:** record the previous peg → set `NODE=<tag-sha>` in
+   `deployments/pegs.env` on `main` → force-push the tag onto `deploy/<node>`
+   → `ci-redeploy.sh <node>` → post-deploy probes.
+5. **Fail-stop with per-node rollback.** If any node's redeploy or probes
+   fail, that node's `deploy/<node>` branch is restored to its pre-run tip and
+   its peg to the previous value; the sequence stops (later nodes are untouched
+   and keep the previous release). Announce issues bracket each node.
+6. **Rolling back to an older release** = re-run the same pipeline with the
+   older tag. Per-node emergency rollback remains
+   `scripts/ci-rollback.sh <node>`.
+
+Flags: `--dry-run`, `--no-deploy`.
+
 ## Image build contract
 
 - Inventory: `ci/images.manifest` (`kind|name|context|dockerfile|tag|upstream`).
