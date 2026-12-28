@@ -93,15 +93,18 @@ if [[ -f "$MARKER" ]]; then
     # by itself; this only matters after VM/container loss. Portainer runs on
     # its OWN dedicated network (controller_net) so a shannon-stack redeploy can
     # tear down the stack network without portainer blocking it (2026-12-24 fix).
-    # The gateway's edge agent was RETIRED 2026-12-21 (Portainer data-wipe
-    # recovery: spark/fermi/oppy are node agents; a gateway agent re-registered
-    # over oppy's env-id and broke its registration). Endpoint ids are NOT
-    # stable across rebuilds — scripts resolve endpoints by NAME (spark-edge-
-    # node-01 / fermi-edge-node-01 / oppy-edge-node-01 / shannon-local).
-    # If a local endpoint is ever re-added, run
-    # scripts/portainer-edge-setup.sh shannon first and re-check the wiring.
+    # The gateway's edge agent (portainer_edge_agent) was RETIRED 2026-12-21
+    # and RESTORED 2026-12-29 as the "shannon-local" edge endpoint — the wiped
+    # Portainer has no built-in local endpoint, and ci-redeploy.sh resolves
+    # shannon deploys through that endpoint NAME. Endpoint ids are NOT stable
+    # across rebuilds — scripts resolve endpoints by NAME (spark-edge-node-01
+    # / fermi-edge-node-01 / oppy-edge-node-01 / shannon-local). If the local
+    # endpoint is ever removed again: run scripts/portainer-edge-setup.sh
+    # shannon-local to mint a fresh key, update PORTAINER_EDGE_AGENT_ID /
+    # PORTAINER_EDGE_KEY in ~/gateway-stack/gitops/shannon.env, restart
+    # portainer, and re-check the wiring.
     if [[ -f "$REPO_DIR/hosts/shannon/controller-compose.yml" ]]; then
-        $COMPOSE_CMD -f "$REPO_DIR/hosts/shannon/controller-compose.yml" -p shannon-controller up -d --no-deps portainer >>"$LOG_FILE" 2>&1 \
+        $COMPOSE_CMD -f "$REPO_DIR/hosts/shannon/controller-compose.yml" -p shannon-controller up -d >>"$LOG_FILE" 2>&1 \
             && log "shannon-controller (portainer) is up." \
             || log "WARN: shannon-controller bring-up failed — see $LOG_FILE. (Portainer UI/API at :9000 will be down until fixed.)"
     else
