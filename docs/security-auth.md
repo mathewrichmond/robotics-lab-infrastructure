@@ -52,6 +52,7 @@ Web apps and services are onboarded into authentik with one of **three integrati
 | lab-mcp | `lab-mcp` | **Native OAuth2** (MCP/CLI client) | `mcp-user`/`mcp-developer`/`mcp-operator`/`mcp-admin` roles backed by OAuth2 tokens. | Bearer token per client. |
 | lab-mcp-openhands | `lab-mcp-openhands` | **Native OAuth2** (OpenHands agent) | The OpenHands sandbox reaches lab-mcp with its own OAuth2 client. **Downgraded to `mcp-developer` tier (2026-12-19 pilot)** — read + `deploy_promote` only; no Vault reads, container actions, or power control. | Bearer token per agent run. |
 | LDAP Service | `ldap-service` | **LDAP provider** (not OAuth2) | Bind auth for LDAP-protocol apps (SSSD/PAM clients, Asustor ADM). | Per-bind session. |
+| Lab Email (MXroute) | `email` | **Outpost proxy gate + entitlement group** (2026-12-28) — app launch page links to `https://webmail.robotics-lab.org` (Roundcube on MXroute, CNAME `webmail` → `sunfire.mxrouting.net`); gated by expression policy `mail-users-required` (`ak_is_group_member(request.user, name="mail-users")`) | User opens the `email` app in the authentik catalog → outpost gate → policy check → launch page with webmail URL + IMAP/SMTP connection info → logs in to Roundcube with the **mailbox password**. MXroute has no SSO (no SAML/OIDC), so mailbox-level auto-login is impossible — gate ≠ auto-land, same class as Dockge/NPM above. | Two sessions: shared-cookie outpost SSO for the gate; separate Roundcube session for the mailbox. **Entitlement:** membership in authentik group `mail-users` (or a child of it — `lab-admins` is a child, so lab admins inherit email access) means "mailbox is provisioned." No group membership → the app is invisible/blocked. |
 
 > **Proxy-mode apps share one cookie SSO**: OpenHands (outpost `:9301`) plus the wave-1 admin plane — Portainer, Dockge, Prometheus behind the dedicated `core_sso_outpost` (`:9302`, separate container = separate blast radius; see the compose comments). One authentik login covers all four in the browser. Native-OIDC apps (Open WebUI, MinIO) each open their *own* session from an authentik token, so you sign into each once per browser session — they do **not** share the outpost cookie. To reduce repeat prompts for native-OIDC apps, raise the global session lifetime under **authentik → System → Brands/Login flows** (the default flow's session duration), rather than proxying them.
 >
@@ -169,6 +170,7 @@ Live-verified against authentik (`authentik_apps` / `authentik_users` MCP tools)
 | lab-mcp-openhands | native OAuth2 (dedicated machine client) | ✅ integrated |
 | MinIO Console | native OIDC — **STS/`mc`/S3-API clients only**, not the console login (release limitation, see caveat above) | ✅ partial by design |
 | LDAP Service | LDAP provider (bind auth for SSSD/PAM/ADM) | ✅ integrated |
+| Lab Email (MXroute) | outpost proxy gate + `mail-users` entitlement policy | ✅ integrated (2026-12-28) — gate only; mailbox login is MXroute-native (no SSO possible) |
 
 ### NOT integrated — retains its own auth (intentional for now)
 
