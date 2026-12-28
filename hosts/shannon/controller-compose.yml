@@ -77,15 +77,37 @@ services:
     networks:
       - controller_net
 
-  # portainer_edge_agent — RETIRED 2026-12-21 (Portainer data-wipe recovery).
-  # All three edge endpoints are node agents now (spark=1, fermi=2, oppy=3);
-  # this service's stale key (old fingerprint, env-id 3) collided with oppy's
-  # registration on env-id 3 and permanently broke oppy's ws handshake
-  # ("invalid Edge identifier"). The gateway needs no edge agent of its own.
-  # If a local endpoint is ever re-added: run scripts/portainer-edge-setup.sh
-  # shannon to mint a fresh key, restore this service (git history has it),
-  # and drop --no-deps from the boot-bringup.sh compose invocation.
-  # (Original service definition: see commit before this one.)
+  portainer_edge_agent:
+    # RESTORED 2026-12-29 as the "shannon-local" endpoint. History: the gateway
+    # edge agent was RETIRED 2026-12-21 (stale key collided with oppy's
+    # registration on env-id 3, breaking oppy's ws handshake) — but the wiped
+    # 2026-12-28 Portainer has no built-in local endpoint either, which left
+    # ci-redeploy.sh's shannon path (endpoint "shannon-local", stack
+    # "shannon-stack") unresolvable. Fix: re-added as a proper EDGE endpoint
+    # named shannon-local with a FRESH self-registering key (env-id
+    # "shannon-local" — unique, cannot collide with node agents), matching the
+    # pattern of spark/fermi/oppy agent-compose.yml. Key + id come from
+    # PORTAINER_EDGE_AGENT_ID / PORTAINER_EDGE_KEY in shannon.env (minted by
+    # scripts/portainer-edge-setup.sh shannon-local).
+    image: 192.168.0.15:5000/lab/portainer-agent:2.21.5   # mirrored from portainer/agent
+    container_name: portainer_edge_agent
+    restart: always
+    environment:
+      EDGE: "1"
+      AGENT_CLUSTER_ADDR: "unix:///var/run/docker.sock"
+    env_file:
+      - ${LAB_GITOPS_HOST_DIR:-/Users/labadmin/gateway-stack/gitops}/shannon.env
+    volumes:
+      # Docker socket — Colima's actual socket path (same as portainer above).
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/lib/docker/volumes:/var/lib/docker/volumes
+      # Durable host bind (same principle as portainer's /data — never pin a
+      # named volume here; the 2026-12-21 re-architecture retired these).
+      - /Users/labadmin/gateway-data/portainer-edge-agent:/data
+    networks:
+      - controller_net
+    depends_on:
+      - portainer
 
 networks:
   controller_net:
@@ -111,5 +133,6 @@ volumes: {}
   # bind /Users/labadmin/gateway-data/portainer (see the service volumes above).
   # The named volume gateway-stack_portainer_data is retired; keep it on the
   # daemon until a backup run confirms the new path. portainer_edge_data was
-  # dropped 2026-12-21 with the retired gateway edge agent — never recreate
-  # that service without re-reading the retirement note above.
+  # dropped 2026-12-21 with the retired gateway edge agent; the 2026-12-29
+  # restoration uses a host bind (/Users/labadmin/gateway-data/
+  # portainer-edge-agent), never a named volume.

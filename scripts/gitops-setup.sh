@@ -80,7 +80,7 @@ node_endpoint() { # node -> Portainer edge endpoint name
         spark) echo "spark-edge-node-01" ;;
         fermi) echo "fermi-edge-node-01" ;;
         oppy)  echo "oppy-edge-node-01" ;;
-        shannon) echo "local" ;;   # Portainer's built-in local Docker endpoint (Colima socket)
+        shannon) echo "shannon-local" ;;   # Edge endpoint "shannon-local" (gateway edge agent, restored 2026-12-29 — the wiped Portainer has no built-in local endpoint)
         *) return 1 ;;
     esac
 }
@@ -217,11 +217,12 @@ for NODE in "$@"; do
     log "=== node: $NODE (endpoint=$EP workflow=$WF) ==="
 
     # Edge endpoint (delegates to the battle-tested provisioning script).
-    # Shannon targets Portainer's LOCAL endpoint — nothing to provision.
+    # Shannon uses its OWN edge endpoint ("shannon-local", the gateway edge
+    # agent in controller-compose.yml) — 2026-12-29: the wiped Portainer has
+    # no built-in local endpoint, so shannon is provisioned exactly like the
+    # node agents.
     EDGE_KEY=""
-    if node_is_local "$NODE"; then
-        :
-    elif [[ -x "$SCRIPT_DIR/portainer-edge-setup.sh" ]]; then
+    if [[ -x "$SCRIPT_DIR/portainer-edge-setup.sh" ]]; then
         EDGE_KEY=$("$SCRIPT_DIR/portainer-edge-setup.sh" "$EP" 2>/dev/null | awk -F'\t' -v n="$EP" '$1==n{print $2}')
         [[ -n "$EDGE_KEY" ]] || { log "FAILED: could not provision/resolve edge endpoint '$EP'"; FAIL=1; continue; }
     fi
@@ -274,19 +275,26 @@ PY
    on the host before the first GitOps deploy (GitOps cannot build): sudo docker
    compose -f <clone>/hosts/fermi/docker-compose.yml build."
         ;;
-        shannon) SHANNON_NOTES="   NOTE (shannon): this workflow targets the LOCAL endpoint (Colima
-   docker socket) — there is NO edge agent step. The checklist above applies
-   from step 4 onward, with shannon specifics:
+        shannon) SHANNON_NOTES="   NOTE (shannon): this workflow targets the edge endpoint
+   'shannon-local' — the gateway edge agent (portainer_edge_agent in
+   controller-compose.yml, restored 2026-12-29; the wiped Portainer has no
+   built-in local endpoint). The checklist above applies from step 4 onward,
+   with shannon specifics:
      * env files live ONLY in the gateway copy (the portainer container mounts
        ~/gateway-stack/gitops as /var/lab/gitops:ro):
          /Users/labadmin/gateway-stack/gitops/shannon.env          (shared + derived aliases)
          /Users/labadmin/gateway-stack/gitops/shannon-outpost.env  (outpost AUTHENTIK_TOKEN)
        Both are (re)generated from ~/gateway-stack/.env by
-       scripts/shannon-gitops-cutover.sh — do not hand-edit.
-     * steps 1-3 (edge agent) and 6 (old project down) were done by
-       scripts/shannon-gitops-cutover.sh BEFORE this script ran; the standalone
-       lab-registry project (hosts/shannon/registry-compose.yml) must be up —
-       every image ref in the stack is pulled from 192.168.0.15:5000.
+       scripts/shannon-gitops-cutover.sh — do not hand-edit. EXCEPTION:
+       PORTAINER_EDGE_AGENT_ID / PORTAINER_EDGE_KEY are minted by
+       scripts/portainer-edge-setup.sh shannon-local and must be written into
+       shannon.env by hand (the cutover script does not manage them).
+     * the agent container itself comes up with the shannon-controller project
+       (controller-compose.yml), NOT this script; portainer restart: always
+       keeps it alive across reboots.
+     * the standalone lab-registry project (hosts/shannon/registry-compose.yml)
+       must be up — every image ref in the stack is pulled from
+       192.168.0.15:5000.
      * rollback: pause/delete this workflow, then
        scripts/shannon-gitops-cutover.sh --rollback (see plan doc §6.2)."
         ;;
