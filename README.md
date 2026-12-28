@@ -408,3 +408,4 @@ The `chattr +C` command only applies to **empty** directories. To ensure proper 
 | `onboard-node.yml` | Full node onboarding with SSSD, Docker, Wake-on-LAN, and Portainer Edge Agent |
 | `validate-storage.yml` | Storage validation to verify Btrfs CoW attributes are correctly set |
 
+# protection test
