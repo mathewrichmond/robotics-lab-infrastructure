@@ -155,6 +155,39 @@ direct disk access (loop device + mount -o offset).
 attempt was removed. The stashed datadisk on the backup drive remains intact
 and unmodified.
 
+## Addendum: 2026-12-28 shannon deploy-path recovery (complete)
+
+The 2026-12-21 wipe destroyed the Portainer *configuration* (endpoints,
+GitOps sources/workflows, stacks) even though the workload containers kept
+running. Rebuilding shannon's own deploy path required three pieces:
+
+1. **shannon-local edge endpoint** (current id 9) — the gateway's edge agent
+   service was restored via `hosts/shannon/controller-compose.yml` (PR #122)
+   and a fresh edge key minted through `scripts/portainer-edge-setup.sh`
+   (key reused when the endpoint already exists; idempotent).
+2. **Two agent-bootstrap fixes** found during recovery:
+   - PR #124: `controller-compose.yml` now maps `EDGE_ID`/`EDGE_KEY` from
+     `PORTAINER_EDGE_AGENT_ID`/`PORTAINER_EDGE_KEY` — the agent binary reads
+     the former names, so it previously started with no identity
+     (`Status=1`, `Heartbeat=false`, `LastCheckIn=0`).
+   - PR #125: `boot-bringup.sh` passes `--env-file ~/gateway-stack/gitops/shannon.env`
+     to the controller compose up — compose `${...}` interpolation does NOT
+     read the service-level `env_file`, so without the flag a reboot recreated
+     the agent with empty identity again.
+3. **shannon-stack GitOps workflow** (current id 6 / stack id 9 on endpoint 9)
+   via `./scripts/gitops-setup.sh shannon`, tracking
+   `refs/heads/deploy/shannon`. PR #123 fixed the script: Portainer 2.45
+   rejects `AutoUpdate: {"Interval": ""}` on stack create (400 "Webhook or
+   Interval must be provided"), so workflows are created with `Interval: "60s"`
+   — deploy-inert under the permanently-paused source poll.
+
+**Final state:** workflow source/artifact/target all healthy, endpoint 9
+heartbeat live, all 19 workload containers Up/healthy, running services owned
+by the new project dir `/data/compose/9/hosts/shannon` (wiped-era
+`/data/compose/4` project superseded), `ci-redeploy.sh --status` resolves
+`shannon-local`. Endpoint/stack ids are current-as-of-recovery; always resolve
+by name after any future wipe.
+
 ## Timeline (PST)
 
 - 2026-12-20 23:42 — portainer + edge-agent containers and both volumes recreated
