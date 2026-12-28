@@ -1,0 +1,4 @@
+# Everything in this repo is owned by the maintainer by default.
+# Add narrower rules below (last matching rule wins) as collaborators
+# take ownership of subsystems.
+* @mathewrichmond

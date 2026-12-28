@@ -1,0 +1,58 @@
+name: "🐛 Bug report"
+description: Something in the infrastructure (compose stacks, scripts, CI, MCP server, provisioning) is not working.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before filing: check open issues and whether a `ci-deployment` alert issue already exists for this.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the bug, including what you expected instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Deployment / promotion pipeline
+        - Compose stack (host)
+        - Shell script (scripts/)
+        - CI workflow (.github/workflows)
+        - MCP server (mcp/)
+        - Provisioning / Ansible
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: Affected host (if applicable)
+      placeholder: e.g. shannon, fermi, spark-902f, oppy
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run '...'
+        2. See error
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs / output
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-flight
+      options:
+        - label: I searched existing issues (open and closed)
+          required: true
+        - label: This is not a security vulnerability (I would report that privately per SECURITY.md)
+          required: true

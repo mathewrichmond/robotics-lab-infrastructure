@@ -26,6 +26,14 @@ How the lab MCP server (`mcp/`, container `lab_mcp` on shannon) goes from source
    `scripts/ci-rollback.sh shannon`. (Merging alone deploys nothing.)
 5. **Verify** — `curl http://shannon.local:9100/health` shows the new version; `/metrics` shows `lab_mcp_info{version="x.y.z"}`; `whoami` over MCP works.
 
+## GitHub release record
+
+Repo-wide GitHub Releases are cut off `main` by tag (`vX.Y.Z`) via
+[.github/workflows/release.yml](../.github/workflows/release.yml) — a record,
+not a deploy trigger. After an MCP change ships (steps 1–5 above), cut a
+matching tag `v<mcp-version>` on `main` so the release notes the shipped MCP
+version. Full conventions: [docs/github-release-process.md](github-release-process.md).
+
 ## Pinned-version rollback
 
 Because every build is also pushed as `<version>`, rollback is a compose edit:
