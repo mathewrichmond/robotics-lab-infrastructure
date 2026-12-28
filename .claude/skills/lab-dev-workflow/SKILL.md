@@ -74,7 +74,8 @@ common agent failure in this lab. A change is only done when it is either
 | `ci-pr-validate.yml` | every PR to `main` | validate/build-sanity gate (bash, compose parse, probes/manifest). No paths-ignore — runs even on docs-only PRs. | No |
 | `lifecycle-validate.yml` | PRs + push to `main` touching composes/`labctl.sh`/ansible | compose validation repo-wide, shellcheck (changed=fatal, repo-wide=advisory), ansible syntax check | No |
 | `build-images.yml` | push to `main` touching `ci/images.manifest`, `scripts/ci-build-images.sh`, `mcp/**`, `hosts/fermi/services/mlflow/**`, `hosts/fermi/services/dispatcher/**`; + manual dispatch | hash-gated pre-build/push of images to the lab registry `192.168.0.15:5000/lab/*` (warm cache before a promote, recover after a registry reset) | No — images only |
-| `promote.yml` | workflow_dispatch only (humans via `gh`/UI; MCP `deploy_promote` starts it) | **the only path that puts code on a host**: validate → build → repin `deploy/<node>` + redeploy → probe → record mode (pin back on failure) | **YES** |
+| `promote.yml` | workflow_dispatch only (humans via `gh`/UI; MCP `deploy_promote` starts it) | **the per-node deploy path**: validate → build → repin `deploy/<node>` + redeploy → probe → record mode (pin back on failure) | **YES** |
+| `release-deploy.yml` | workflow_dispatch only (humans via `gh`/UI; MCP `deploy_release` starts it) | **the fleet release-deploy path**: rolls a tagged GitHub Release (`vX.Y.Z` that is an ancestor of `main`) to nodes spark → fermi → oppy → shannon (or one node), per-node fail-stop with peg + deploy-branch rollback; re-run with an older tag to roll back | **YES** |
 | `ci-deploy.yml` | workflow_dispatch only (DEPRECATED) | manual validate+build escape hatch over `main`; kept for sanity checks / warming the image cache. Does NOT deploy. | No |
 
 Rules of thumb: a promote failing or a node out of sync → `lab-gitops`.

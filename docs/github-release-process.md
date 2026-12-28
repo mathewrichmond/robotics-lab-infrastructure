@@ -34,7 +34,20 @@ GitHub Releases are cut from `main` by [`.github/workflows/release.yml`](.github
 
 ## Releases vs deployments
 
-A GitHub Release is a **record**, not a deploy trigger. Putting code on a host
-is always the deliberate promote pipeline
-([docs/ci-dag-deployment.md](docs/ci-dag-deployment.md)). Cutting a release
-does not promote anything.
+Cutting a GitHub Release (tag `vX.Y.Z` on `main`) records the release — it
+does NOT deploy anything by itself. Putting code on a host is always
+deliberate:
+
+- **One node, main tip or pin** → the Promote pipeline
+  ([docs/ci-dag-deployment.md](docs/ci-dag-deployment.md)) or MCP
+  `deploy_promote`.
+- **A tagged release, fleet-wide (or one node), with fail-stop rollback** →
+  the **Release deploy** pipeline: `.github/workflows/release-deploy.yml`
+  (dispatch with tag + scope), `scripts/ci-release-deploy.sh <tag> <scope>`,
+  or MCP `deploy_release(tag, scope, confirm=true)`. Fleet scope rolls
+  spark → fermi → oppy → shannon (shannon last); a failing node restores its
+  previous deploy branch + peg and stops the sequence. To roll the fleet back
+  to a previous release, re-run the same pipeline with the older tag.
+
+So: a release is a **deployable unit** — but deploying it is still a
+deliberate action, never a side effect of the tag push or the merge.

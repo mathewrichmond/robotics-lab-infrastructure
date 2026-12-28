@@ -33,6 +33,14 @@ last deployed state), not the deployment target:
   previous `pegs.env` recorded state ("pin override", `--to <sha>` overrides),
   redeploys, alert issue FIRST. Never rewrites `main` history. The node stays
   pinned until `ci-node-mode.sh <node> --mode main` clears the pin.
+- **Release deploy (fleet):** `release-deploy.yml` /
+  `scripts/ci-release-deploy.sh <tag> <scope>` / MCP
+  `deploy_release(tag, scope, confirm=true)` — rolls a tagged GitHub Release
+  (must be an ancestor of `main`) to all nodes (spark → fermi → oppy →
+  shannon) or one, per-node fail-stop: a failed node gets its peg and
+  `deploy/<node>` branch restored and the sequence stops. Re-run with an
+  older tag to roll back a release. Cutting a release tag alone deploys
+  nothing. Contract: docs/ci-dag-deployment.md.
 
 Changes to code still go through a PR (`ci-pr-validate.yml` gates every PR;
 `lifecycle-validate.yml` additionally checks compose files, `labctl.sh`, and

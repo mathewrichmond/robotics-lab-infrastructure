@@ -280,3 +280,12 @@ tar czf /mnt/dd/volumes-rescue.tar.gz -C /mnt/dd/var/lib/docker/volumes .
 - The `alpine:3.21` image used for volume tars is pulled on demand if absent.
 - If you add a new named volume to the gateway stack, it is picked up
   automatically (the script matches `gateway-stack_*` / `gateway_stack_*`).
+- **Cloudflare DNS API token rotation** (cert renewal DNS-01): the live
+  credential is the certbot creds file — host path
+  `~/gateway-data/nginx/letsencrypt/credentials/credentials-1` on shannon,
+  mounted `/etc/letsencrypt/credentials/credentials-1` in the gateway_proxy
+  container (the NPM DB's `certificate.meta` copies are regenerated on each
+  challenge). To rotate: mint a new zone-scoped DNS:Edit token in Cloudflare
+  → overwrite the creds file with `dns_cloudflare_api_token=<new>` (chmod
+  600) → renew a test cert (or no-op PUT a proxy host) to confirm → revoke
+  the old token. No repo file ever contains the token value.

@@ -100,7 +100,7 @@ remote_deploy_tip() { # node -> sha of refs/heads/deploy/<node> ("" when unset)
 }
 
 record_pegs() { # node sha  — rewrite pegs.env on a fresh sync of origin/main, commit, push with retry
-  local node="$1" sha="$2" tmp pushed i
+  local node="$1" sha="$2" tmp pushed
   git fetch -q origin main
   git checkout -q origin/main -- deployments/pegs.env
   if grep -qE "^${node}=" "$PEGS_FILE"; then
@@ -118,7 +118,8 @@ record_pegs() { # node sha  — rewrite pegs.env on a fresh sync of origin/main,
   git config user.email "$(git config user.email || echo ci@robotics-lab.local)"
   git commit -q -m "chore(ci): release-deploy ${node} to ${TAG} (${SHORT})" || die "peg commit failed"
   pushed=0
-  for i in 1 2 3; do
+
+  for _ in 1 2 3; do
     if git push -q origin HEAD:main; then pushed=1; break; fi
     git fetch -q origin
     git rebase -q origin/main || { git rebase --abort; break; }

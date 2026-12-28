@@ -49,8 +49,9 @@ gh api -X PUT repos/<owner>/<repo>/branches/main/protection \
 ```
 
 A required context that no workflow ever reports blocks every PR (GitHub
-waits forever). After the 2026-12 history rewrite removed the old
-`validate.yml`, the checks were re-pointed to the job names above.
+waits forever — "Expected — Waiting for status to be reported"), so when
+renaming a workflow or job, re-point the protection contexts in the SAME
+change.
 - **Commits:** conventional style — `feat(scope): ...`, `fix(ci): ...`,
   `docs: ...`, `security: ...`.
 - **Issues:** use the templates (bug report, feature request, deploy
