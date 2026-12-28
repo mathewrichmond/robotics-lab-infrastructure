@@ -16,20 +16,24 @@
 # A workflow IS a git-backed compose stack, created with
 #   POST /api/stacks/create/standalone/repository?endpointId=<N>
 #   { Name, RepositoryURL, RepositoryReferenceName: "refs/heads/deploy/<node>",
-#     ComposeFile, AdditionalFiles: [], AutoUpdate: {"Interval": ""},
+#     ComposeFile, AdditionalFiles: [], AutoUpdate: {"Interval": "60s"},
 #     SourceID: <lab-infra source id> }
 # The stack name becomes the workflow name (must equal the compose top-level
 # `name:` field — D5). SourceID reuses the source's stored token credentials,
 # so no repo auth lives in the workflow. The stack tracks the node's peg branch
-# (deploy/<node>) and the source poll is PAUSED (Interval "" in the payload is
-# a no-op — the poll lives on the source; keep it paused per the peg model:
-# deploys only happen via forced redeploy from a promote, ci-promote.sh).
+# (deploy/<node>). The stack-level 60s interval is REQUIRED by Portainer 2.45
+# validation ("Webhook or Interval must be provided" on empty) and is
+# deploy-inert: the source poll interval is "" (PAUSED), so the tracked ref is
+# never refreshed from GitHub on a timer — deploys only happen via forced
+# redeploy from a promote, ci-promote.sh / ci-redeploy.sh (peg model v2).
 #
 # ⚠ CUTOVER CONTRACT (docs/gitops-central-ops-plan.md §6): creating the workflow
 # ARMS auto-deploy (60 s source sync). Before a node's workflow is created, that
 # node must already have: (a) its edge agent refreshed with the printed
 # EDGE_KEY, (b) the canonical env file seeded (gitops-env-seed.sh), (c) its old
 # compose project stopped. Order matters — this script prints the checklist.
+# (2026-12-29: the source poll is paused, so the timer is deploy-inert, but the
+# ordering rule still stands for bring-up.)
 #
 # Usage:
 #   ./scripts/gitops-setup.sh <node> [<node> ...]     # nodes: spark fermi oppy shannon
@@ -251,7 +255,13 @@ print(json.dumps({"Name": "$WF",
   "RepositoryReferenceName": "refs/heads/deploy/$NODE",
   "ComposeFile": "$PATH_IN_REPO",
   "AdditionalFiles": [],
-  "AutoUpdate": {"Interval": ""},
+  # Portainer 2.45 REJECTS an empty AutoUpdate interval on stack creation
+  # ("Webhook or Interval must be provided") — every existing workflow on this
+  # instance carries Interval "60s" (the read-only /api/gitops/workflows view
+  # hides it as null). It is deploy-inert: the source poll is paused (source
+  # Interval ""), so the tracked ref never refreshes on a timer; deploys only
+  # happen via forced redeploy from a promote (peg model v2).
+  "AutoUpdate": {"Interval": "60s"},
   "SourceID": $SOURCE_ID}))
 PY
 )" >/dev/null; then
