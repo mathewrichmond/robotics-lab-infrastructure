@@ -97,7 +97,12 @@ services:
       AGENT_CLUSTER_ADDR: "unix:///var/run/docker.sock"
       # The edge agent reads EDGE_ID/EDGE_KEY (NOT the PORTAINER_EDGE_* names —
       # same mapping as spark/fermi/oppy agent-compose.yml). shannon.env carries
-      # PORTAINER_EDGE_AGENT_ID/PORTAINER_EDGE_KEY; map them here.
+      # PORTAINER_EDGE_AGENT_ID/PORTAINER_EDGE_KEY; map them here. These are
+      # COMPOSE interpolation vars, so they resolve from the environment compose
+      # runs in, NOT from the env_file below (env_file feeds the container, not
+      # interpolation) — recreate with:
+      #   docker compose --env-file /Users/labadmin/gateway-stack/gitops/shannon.env \
+      #     -f hosts/shannon/controller-compose.yml -p shannon-controller up -d
       EDGE_ID: ${PORTAINER_EDGE_AGENT_ID}
       EDGE_KEY: ${PORTAINER_EDGE_KEY}
     env_file:
