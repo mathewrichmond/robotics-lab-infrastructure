@@ -72,14 +72,15 @@ cmd_cleanup() {
   local_sha="$(git -C "$REPO_ROOT" rev-parse "$branch")"
   remote_sha="$(git -C "$REPO_ROOT" rev-parse "origin/$branch")"
   if [ "$local_sha" != "$remote_sha" ]; then
+    # Local ahead of origin (origin is an ancestor) would orphan commits.
+    # Local diverged is equally unsafe. Only exact match proceeds.
     die "local $branch ($local_sha) != origin/$branch ($remote_sha) — push or reconcile first"
   fi
   if [ -d "$wt" ] && [ -n "$(git -C "$wt" status --porcelain 2>/dev/null)" ]; then
     die "worktree $wt has uncommitted changes — commit + push or discard them first"
   fi
 
-  if git -C "$REPO_ROOT" worktree list --porcelain \
-      | grep -q "^worktree $wt$"; then
+  if grep -q "^worktree $wt$" <<< "$(git -C "$REPO_ROOT" worktree list --porcelain)"; then
     git -C "$REPO_ROOT" worktree remove "$wt"
     echo "Removed worktree: $wt"
   else
