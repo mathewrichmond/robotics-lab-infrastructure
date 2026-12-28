@@ -269,7 +269,7 @@ tar czf /mnt/dd/volumes-rescue.tar.gz -C /mnt/dd/var/lib/docker/volumes .
 | Vault root token + unseal shares | `~/gateway-stack` → no: `~/gateway-data/vault-unseal-keys.json` (durable Mac virtiofs; macstate `macstate/gateway-data/`) → restored to `~/gateway-data/` |
 | All service tokens/passwords (NPM, Portainer, authentik, UPSnap, code-server, MCP) | `~/gateway-stack/.env` (macstate) — **note**: Vault tokens are 720h — if a restore is >30 days old, mint a fresh one via root token (see repo memory note) |
 | NPM admin password | `~/tmp-ops/npm_newpw.txt` pattern — if lost, reset via bcrypt UPDATE in the restored MariaDB (`/tmp/npm_pw_reset` pattern in repo memory) |
-| Cloudflare DNS-01 token (NPM cert renewal) | Inside the NPM DB itself (`certificate.meta`) — covered by both the volume tar and the mariadb dump |
+| Cloudflare DNS-01 token (NPM cert renewal) | Certbot creds file — `/etc/letsencrypt/credentials/credentials-1` inside `gateway_proxy` = host path `~/gateway-data/nginx/letsencrypt/credentials/credentials-1` (chmod 600; referenced by `renewal/npm-1.conf` `dns_cloudflare_credentials`). Covered by the `~/gateway-data` volume tar (it is NOT in the NPM DB — `certificate.meta` holds only the PEMs). **Rotation:** create a new zone-scoped DNS:Edit token in the Cloudflare dashboard, overwrite the creds file with `dns_cloudflare_api_token=<new>` (keep 600), then revoke the old token — NPM's hourly renewal reads the file at renewal time. Verified 2026-12 token is zone-scoped DNS:Edit for robotics-lab.org |
 | Colima VM spec | `macstate/colima/colima.json` (or just the flags in 5.3) |
 
 ## 7. Maintenance
