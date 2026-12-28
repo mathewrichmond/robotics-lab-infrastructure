@@ -21,8 +21,9 @@ vars:
   # Defaults — callers may override at play level.
   portainer_api_url: "http://localhost:9000"
   portainer_admin_user: "admin"
-  # Prefer vault; fall back to the lab default already used across .env files.
-  portainer_admin_password: "{{ vault_portainer_admin_password | default('PortainerAdmin2026!') }}"
+  # Required from vault — no hardcoded fallback (a default would become a
+  # public credential the moment this repo is public).
+  portainer_admin_password: "{{ vault_portainer_admin_password }}"
   # node name -> repo host dir (null = gateway self-management via gateway_stack_dir)
   portainer_edge_nodes:
     - { name: shannon-edge-node-01,   host_dir: null }

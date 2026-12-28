@@ -52,7 +52,7 @@ if grep -q '^PORTAINER_EDGE_AGENT_ID=' "$ENV_FILE" 2>/dev/null; then
         echo ""
         echo "🔑 PORTAINER_EDGE_KEY is a placeholder — provisioning endpoint '$EDGE_NODE' on Portainer..."
         KEY_LINE=$("$SCRIPT_DIR/portainer-edge-setup.sh" \
-            --admin-pass "${PORTAINER_ADMIN_PASSWORD:-PortainerAdmin2026!}" \
+            ${PORTAINER_ADMIN_PASSWORD:+--admin-pass "$PORTAINER_ADMIN_PASSWORD"} \
             "$EDGE_NODE" 2>/dev/null | awk -F'\t' -v n="$EDGE_NODE" '$1==n{print $2; exit}')
         NEW_KEY="$KEY_LINE"
         if [[ -n "$NEW_KEY" ]]; then

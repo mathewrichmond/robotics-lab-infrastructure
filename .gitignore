@@ -43,3 +43,6 @@ __pycache__/
 
 # python build artifacts (mcp editable installs)
 *.egg-info/
+
+# Migration artifacts (may embed credential hashes / provider tokens) — never commit
+provisioning/backups/
