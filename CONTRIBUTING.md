@@ -29,29 +29,46 @@ branch → commit → PR → CI green → review + approve → merge → (promot
 - **Branch naming:** short, descriptive, kebab-case — e.g.
   `fix/upsnap-device-perms`, `feat/mcp-batch-tool`.
 
-## CI check names vs workflow files
+## Branch protection & review policy
 
-Branch protection requires five status-check contexts that are JOB names, not
-workflow-file names — they can drift when workflows are renamed:
+`main` is protected: **no direct pushes, no deletions, force-pushes**,
+everything lands via PR with **strict required status checks**. The required
+contexts are JOB names (not workflow-file names) — they can drift when
+workflows are renamed:
 
 | Required check | Where it runs |
 |---|---|
 | `mcp-tests` | `ci-pr-validate.yml` (every PR) |
 | `validate` | `ci-pr-validate.yml` (every PR) |
-| `validate-composes`, `validate-scripts`, `validate-labctl` | `lifecycle-validate.yml` (every PR; path-filtered on push to `main`) |
 
-If a workflow is renamed or a job renamed, update the branch-protection
-contexts in the SAME change:
+`validate-composes`, `validate-scripts`, `validate-labctl` in
+`lifecycle-validate.yml` run on every PR too (path-filtered), but are NOT
+required contexts — they only fire when composes/`labctl.sh`/ansible paths
+change, and a required context whose workflow skips would block every PR.
+
+Review policy: **0 required approving reviews** with strict status checks.
+GitHub cannot express "author may self-merge, contributors need maintainer
+approval" — authors can't approve their own PRs and admins can't bypass
+required reviews. So the review gate is 0 and the maintainer (repo owner)
+reviews contributor PRs as a **process** rule before merging; the enforced
+gate is branch → PR → green CI. If outside collaborators are ever added as
+write users, revisit this (e.g., CODEOWNERS + 1 review required).
+
+If a workflow or job is renamed, re-point the protection contexts in the
+SAME change (a required context no workflow reports blocks every PR — GitHub
+waits forever on "Expected — Waiting for status to be reported"):
 
 ```sh
-gh api -X PUT repos/<owner>/<repo>/branches/main/protection \
-  -f required_status_checks='["strict",...]' ...
+cat > /tmp/prot.json <<'JSON'
+{"required_status_checks": {"strict": true, "contexts": ["mcp-tests", "validate"]},
+ "enforce_admins": false,
+ "required_pull_request_reviews": {"dismiss_stale_reviews": true,
+   "require_code_owner_reviews": false, "required_approving_review_count": 0},
+ "restrictions": null}
+JSON
+gh api -X PUT repos/<owner>/<repo>/branches/main/protection --input /tmp/prot.json
 ```
 
-A required context that no workflow ever reports blocks every PR (GitHub
-waits forever — "Expected — Waiting for status to be reported"), so when
-renaming a workflow or job, re-point the protection contexts in the SAME
-change.
 - **Commits:** conventional style — `feat(scope): ...`, `fix(ci): ...`,
   `docs: ...`, `security: ...`.
 - **Issues:** use the templates (bug report, feature request, deploy
@@ -66,8 +83,12 @@ change.
 
 Releases are cut off `main` by tag: push a `vX.Y.Z` annotated tag (or use
 **Actions → Release → Run workflow**) and the Release workflow creates a
-GitHub Release with auto-generated notes. Conventions and the MCP version
-flow: [docs/github-release-process.md](docs/github-release-process.md).
+GitHub Release with auto-generated notes. Cutting a release does NOT deploy
+anything — rolling a tagged release out to hosts is the deliberate
+**Release deploy** pipeline (`release-deploy.yml`, `scripts/ci-release-deploy.sh`,
+MCP `deploy_release`); re-run it with an older tag to roll back. Conventions,
+the MCP version flow, and the deploy contract:
+[docs/github-release-process.md](docs/github-release-process.md).
 
 ## Repo layout (quick map)
 
