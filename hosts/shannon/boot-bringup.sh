@@ -104,7 +104,13 @@ if [[ -f "$MARKER" ]]; then
     # PORTAINER_EDGE_KEY in ~/gateway-stack/gitops/shannon.env, restart
     # portainer, and re-check the wiring.
     if [[ -f "$REPO_DIR/hosts/shannon/controller-compose.yml" ]]; then
-        $COMPOSE_CMD -f "$REPO_DIR/hosts/shannon/controller-compose.yml" -p shannon-controller up -d >>"$LOG_FILE" 2>&1 \
+        # --env-file shannon.env: the portainer_edge_agent service maps
+        # EDGE_ID/EDGE_KEY from compose interpolation vars
+        # ${PORTAINER_EDGE_AGENT_ID}/${PORTAINER_EDGE_KEY} (env_file feeds the
+        # CONTAINER, not interpolation). Without it the agent starts identityless
+        # and never checks in (2026-12-29 fix, PR #124).
+        $COMPOSE_CMD --env-file /Users/labadmin/gateway-stack/gitops/shannon.env \
+            -f "$REPO_DIR/hosts/shannon/controller-compose.yml" -p shannon-controller up -d >>"$LOG_FILE" 2>&1 \
             && log "shannon-controller (portainer) is up." \
             || log "WARN: shannon-controller bring-up failed — see $LOG_FILE. (Portainer UI/API at :9000 will be down until fixed.)"
     else
