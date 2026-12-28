@@ -1,0 +1,140 @@
+name: "Release deploy"
+
+# =============================================================================
+# release-deploy.yml — roll a tagged GitHub release out to hosts, safely
+# -----------------------------------------------------------------------------
+# Peg-model v2 (docs/ci-dag-deployment.md): merging to main deploys nothing;
+# promote.yml deploys ONE node at a node's mode (main tip or pin). This
+# workflow is the RELEASE path: it takes a tag that release.yml has already
+# recorded as a GitHub Release and rolls that exact commit out to hosts.
+#
+#   scope=all   -> fleet order spark -> fermi -> oppy -> shannon (shannon LAST:
+#                  a shannon redeploy bounces the gateway ~30-60s)
+#   scope=<one> -> that node only (still your call to do shannon last)
+#
+# Safety contract (enforced by scripts/ci-release-deploy.sh):
+#   * the tag must exist and point at a commit on origin/main
+#   * each node's deploy branch is force-pushed to the release sha ONLY; on a
+#     failed redeploy/probe the branch AND the peg record are restored to the
+#     node's previous state — the node keeps serving the old code
+#   * a failing node STOPS the sequence: the remaining nodes are never touched
+#     until the failing node is fixed or rolled back
+#   * rollback of a released fleet = redeploy the PREVIOUS release tag to the
+#     affected node(s) the same way (or ci-rollback.sh per node, operator-only)
+#
+# Dispatch: GitHub UI / `gh workflow run release-deploy.yml` / MCP
+# `deploy_release` (developer tier). Never triggered by push or tag.
+# =============================================================================
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to deploy (e.g. v0.2.0 — must exist on main's history)"
+        required: true
+        type: string
+      scope:
+        description: "Deploy order: all = fleet spark->fermi->oppy->shannon; or one node"
+        required: true
+        type: choice
+        options: [all, spark, fermi, oppy, shannon]
+
+# Never cancel an in-flight release roll; serialize against another release
+# deploy of any tag/scope (two fleet rolls interleaving would be chaos).
+concurrency:
+  group: release-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+  actions: read
+
+env:
+  TAG: ${{ inputs.tag }}
+  SCOPE: ${{ inputs.scope }}
+
+jobs:
+  # -------------------------------------------------------------------------
+  validate:
+    name: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Bash syntax (ci scripts)
+        run: |
+          for f in scripts/ci-*.sh; do
+            bash -n "$f" || { echo "::error::syntax error in $f"; exit 1; }
+          done
+
+      - name: Release tag exists and is on main
+        run: |
+          git fetch -q origin --tags
+          git fetch -q origin main
+          echo "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
+            || { echo "::error::'$TAG' is not valid semver (expected vX.Y.Z, e.g. v0.2.0)"; exit 1; }
+          git rev-parse --verify --quiet "refs/tags/${TAG}^{commit}" >/dev/null \
+            || { echo "::error::tag '$TAG' does not exist — cut it first (release.yml)"; exit 1; }
+          SHA="$(git rev-parse "refs/tags/${TAG}^{commit}")"
+          git merge-base --is-ancestor "$SHA" origin/main \
+            || { echo "::error::tag '$TAG' is not on origin/main — releases are cut off main only"; exit 1; }
+          echo "release $TAG -> $SHA (scope=$SCOPE)"
+
+      # Same guard as promote.yml: a shannon deploy must not interleave with
+      # another node's promote. Best-effort on query failure (warn + continue).
+      - name: Shannon fleet guard (no concurrent node deploys)
+        if: inputs.scope == 'shannon' || inputs.scope == 'all'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          INFLIGHT="$(gh run list --workflow promote.yml \
+            --json databaseId,headBranch,status,name \
+            --jq '.[] | select(.status=="in_progress") | "\(.databaseId) \(.name)"' || true)"
+          OTHER="$(echo "$INFLIGHT" | grep -v "^${GITHUB_RUN_ID} " || true)"
+          if [ -n "$OTHER" ]; then
+            echo "::error::a fleet/shannon release deploy cannot run while another promote is in flight:"
+            echo "$OTHER" | while read -r id name; do echo "::error::  run $id — $name"; done
+            echo "::error::wait for it to finish, then re-dispatch (run: ${RUN_URL})"
+            exit 1
+          fi
+          echo "no other promote runs in flight — ok"
+
+  # -------------------------------------------------------------------------
+  deploy:
+    name: deploy ${{ inputs.tag }} (${{ inputs.scope }})
+    needs: validate
+    runs-on: [self-hosted, ci]
+    # Fleet roll = 4 nodes x (redeploy settle + probes) + shannon Vault wait.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      # ci-release-deploy.sh owns everything per node: record peg -> repin
+      # deploy/<node> -> redeploy -> probe, with branch+peg restore and
+      # sequence-stop on failure. Announcements go through ci-announce.sh
+      # inside the script (best-effort).
+      - name: Release deploy (per node, fail-stops)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          git config user.name  "lab-ci"
+          git config user.email "ci@robotics-lab.local"
+          bash scripts/ci-release-deploy.sh "$TAG" "$SCOPE"
+
+      - name: Failure summary
+        if: failure()
+        run: |
+          echo "::error::release deploy of $TAG stopped — the failing node was restored to its previous state."
+          echo "::error::roll that node back for real if needed: scripts/ci-rollback.sh <node> (operator-only),"
+          echo "::error::or redeploy the previous release tag: workflow release-deploy.yml with the older tag + that node's scope."
