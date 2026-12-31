@@ -18,11 +18,13 @@ is at the bottom (design-only, not built).
   nginx vhost (`/data/nginx/custom/http_top.conf` on shannon at
   `~/gateway-data/nginx/data/nginx/custom/`) with a lab-issued Let's
   Encrypt cert (`--cert-name mail-lab`, certbot inside `gateway_proxy`,
-  dns-cloudflare challenge — covers `mail.` + `webmail.`). The vhost
-  proxies to the MXroute origin (`https://109.236.88.143`, SNI
-  `mail.robotics-lab.org`). Renewal is currently **manual** (no certbot
-  cron/service found in the NPM container); the cert expires
-  2027-03-31.
+  dns-cloudflare challenge — covers `mail.` + `webmail.`). The webmail
+  vhost now fronts the **authentik outpost SSO gate** (see
+  [Webmail SSO gate](#webmail-sso-gate-live)); `mail.robotics-lab.org`
+  still proxies to the MXroute origin (`https://109.236.88.143`, SNI
+  `mail.robotics-lab.org`) for IMAP/SMTP clients. Renewal is currently
+  **manual** (no certbot cron/service found in the NPM container); the
+  cert expires 2027-03-31.
 - **Entitlement model:** membership in the authentik group **`mail-users`**
   (or a *child* group of it) means "this user's mailbox is provisioned."
   The expression policy `mail-users-required`
@@ -43,6 +45,65 @@ is at the bottom (design-only, not built).
   `root_top`, `events`, `http_top`, `http`, `stream`, and `root` custom
   filenames are included by NPM's nginx.conf — anything else is silently
   ignored).
+
+## Webmail SSO gate (live)
+
+**MXroute has no SSO/OAuth capability** — mailbox auth is plain
+email/password (IMAP/SMTP/Roundcube basic auth). Full SSO into Roundcube is
+therefore **impossible**; what we built is an *outpost-protected gate* in
+front of the Roundcube login: authentik decides who may reach webmail, then
+the user still enters mailbox credentials (unavoidable).
+
+### Request path
+
+```
+https://webmail.robotics-lab.org
+  → gateway nginx vhost (custom http_top.conf on shannon)
+  → authentik proxy outpost `core_sso_outpost` (172.19.0.4:9000)
+      (host port 9302 maps to container port 9000; the vhost targets the
+       container-network address 172.19.0.4:9000 directly)
+  → 302 to authentik SSO, gated by the `mail-users` group policy
+  → outpost proxies to Roundcube upstream https://sunfire.mxrouting.net
+    with the original Host header preserved
+```
+
+Why `sunfire.mxrouting.net` works as the upstream even though the browser
+asked for `webmail.robotics-lab.org`: MXroute's vhost accepts
+`Host: webmail.robotics-lab.org` (it is the account's configured custom
+hostname), and authentik source analysis of the 2026.8.2 Go proxy outpost
+confirmed the **inbound Host header is forwarded unchanged to upstream** —
+so the outpost can rewrite only the destination, not the Host.
+
+### Live config (2026-12-31)
+
+- **Provider 58** (authentik Proxy provider for `Lab Email`):
+  `internal_host=https://sunfire.mxrouting.net`,
+  `internal_host_ssl_validation=false`,
+  `external_host=webmail.robotics-lab.org`, assigned to the
+  **Admin Plane Outpost** (uuid `f1176d1f-8cb4-4a13-833e-08a755279885`).
+- **`mail.robotics-lab.org`** continues to **bypass** the outpost and
+  proxies directly to MXroute, so IMAP/SMTP clients are unaffected. The
+  webmail TLS config also proxies straight to MXroute when the outpost is
+  down (host-based fallthrough).
+
+### ⚠ Hand-maintained — NOT GitOps-managed
+
+The vhost was edited **directly on shannon**; these live changes are
+hand-maintained and are **not** covered by GitOps promote (a promote/rollback
+of the gateway stack will not restore or overwrite them). Backup of the
+pre-gate config: `~/gateway-data/nginx/data/nginx/custom/http_top.conf.bak-mail-direct`.
+
+### Rollback
+
+Restore the backup and reload nginx inside `gateway_proxy`:
+
+```sh
+cp ~/gateway-data/nginx/data/nginx/custom/http_top.conf.bak-mail-direct \
+   ~/gateway-data/nginx/data/nginx/custom/http_top.conf
+docker exec gateway_proxy nginx -s reload
+```
+
+This returns webmail to direct proxying to MXroute (no SSO gate).
 
 ## Phase 1: manual mailbox provisioning checklist
 
