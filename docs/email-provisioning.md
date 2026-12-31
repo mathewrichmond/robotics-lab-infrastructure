@@ -12,7 +12,17 @@ is at the bottom (design-only, not built).
   is impossible. This is the same "gate ≠ auto-land" class as Dockge/NPM.
 - **Webmail:** Roundcube at `https://webmail.robotics-lab.org`
   (Cloudflare CNAME `webmail` → `sunfire.mxrouting.net`, DNS-only).
-  MXroute manages TLS for the custom hostname.
+  MXroute manages TLS for the custom hostname publicly. On the **LAN**,
+  the router pins `webmail.robotics-lab.org` to the gateway
+  (192.168.0.15), so the gateway NPM container serves it from a custom
+  nginx vhost (`/data/nginx/custom/http_top.conf` on shannon at
+  `~/gateway-data/nginx/data/nginx/custom/`) with a lab-issued Let's
+  Encrypt cert (`--cert-name mail-lab`, certbot inside `gateway_proxy`,
+  dns-cloudflare challenge — covers `mail.` + `webmail.`). The vhost
+  proxies to the MXroute origin (`https://109.236.88.143`, SNI
+  `mail.robotics-lab.org`). Renewal is currently **manual** (no certbot
+  cron/service found in the NPM container); the cert expires
+  2027-03-31.
 - **Entitlement model:** membership in the authentik group **`mail-users`**
   (or a *child* group of it) means "this user's mailbox is provisioned."
   The expression policy `mail-users-required`
@@ -27,7 +37,12 @@ is at the bottom (design-only, not built).
 - **App entry point:** the authentik app catalog (`Lab Email`, slug
   `email`) — the outpost proxy gate checks the policy, then the launch page
   shows the webmail URL + IMAP/SMTP connection info. There is deliberately
-  **no NPM proxy host** for webmail: TLS terminates at MXroute.
+  **no NPM proxy host** for webmail — TLS at the gateway is served by the
+  hand-written vhost above (the NPM REST API in 2.15.1 exposes almost no
+  endpoints, so custom nginx conf is the sanctioned extension point; only
+  `root_top`, `events`, `http_top`, `http`, `stream`, and `root` custom
+  filenames are included by NPM's nginx.conf — anything else is silently
+  ignored).
 
 ## Phase 1: manual mailbox provisioning checklist
 
@@ -52,7 +67,7 @@ For each new user who needs email:
 
 | Setting | Value |
 |---|---|
-| Webmail | `https://webmail.robotics-lab.org` |
+| Webmail | `https://webmail.robotics-lab.org` (LAN: gateway vhost; public: MXroute directly) |
 | IMAP | `robotics-lab.org`, port 993 (SSL) |
 | SMTP | `robotics-lab.org`, port 465 (SSL/TLS) |
 | Username | full email address |
