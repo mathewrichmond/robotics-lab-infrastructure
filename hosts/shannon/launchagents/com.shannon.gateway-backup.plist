@@ -30,6 +30,11 @@
         <string>/bin/bash</string>
         <string>/Users/labadmin/robotics-lab-infrastructure/scripts/backup-gateway.sh</string>
     </array>
+    <!-- The backup drive mounts with noowners (uid==gid mapping only), so root
+         can write but labadmin cannot — the script's [[ -w ]] check fails as a
+         non-root user. RunAsUser must stay 0 for this drive. -->
+    <key>UserName</key>
+    <string>root</string>
     <!-- Daily at 03:30. No RunAtLoad: right after boot the drive may not be
          mounted and the stack still stabilizing; the script skips cleanly
          either way, but keep the schedule deterministic. -->
