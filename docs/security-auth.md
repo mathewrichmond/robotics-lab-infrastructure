@@ -42,12 +42,12 @@ Web apps and services are onboarded into authentik with one of **three integrati
 | Application | Slug | Mechanism | How the user logs in | Session model |
 |---|---|---|---|---|
 | OpenHands | `openhands` | **Outpost proxy (forward-auth)** | Browser hits the app → outpost calls authentik `/if/...` → redirect to the authentik login flow. | **Shared cookie SSO** — once you authenticate to authentik, every proxy-mode app reuses the `authentik_session` cookie; no re-prompt. |
-| Portainer | `portainer` | **Outpost proxy (forward-auth)** — wave 1 (2026-12-22), `core_sso_outpost` `:9302`, gated to `lab-admins` | Browser hits `portainer.robotics-lab.org` → outpost 302 → authentik → binding policy → Portainer. Raw `:9443` stays as break-glass. | Shared cookie SSO (same outpost cookie as OpenHands). |
-| Dockge | `dockge` | **Outpost proxy (forward-auth)** — wave 1, same outpost `:9302`, gated to `lab-admins` | `docker.robotics-lab.org` → outpost → authentik → binding policy → Dockge. Raw `:5001` stays as break-glass. | Shared cookie SSO. |
-| Prometheus | `prometheus` | **Outpost proxy (forward-auth)** — wave 1, same outpost `:9302`, gated to `lab-admins` | `prometheus.robotics-lab.org` → outpost → authentik → binding policy → Prometheus. Raw `:9090` stays as break-glass (scraping targets hit IPs directly, never the domain). | Shared cookie SSO. |
+| Portainer | `portainer` | **Outpost proxy (forward-auth)** — wave 1 (2026-12-22), `core_sso_outpost` `:9302`; NPM rule 3 rerouted to the outpost 2026-12-31 | Browser hits `portainer.robotics-lab.org` → outpost 302 → authentik login → Portainer. Raw `:9443` stays as break-glass. **Gate is authentik-login-only** — no per-provider group binding exists (see the enforcement note below). | Shared cookie SSO (same outpost cookie as OpenHands). |
+| Dockge | `dockge` | **Outpost proxy (forward-auth)** — wave 1, same outpost `:9302` | `dockge.robotics-lab.org` (NPM rule 5) → outpost → authentik → Dockge. Raw `:5001` stays as break-glass. `docker.robotics-lab.org` (NPM rule 14) is an **ungated raw alias** to `:5001` — it bypasses the outpost entirely (2026-12-31: the outpost's proxy-provider API accepts only ONE `external_host` URL per provider, and rule 14 was reverted to raw after routing it through the outpost returned 400 "no app for hostname"). | Shared cookie SSO. |
+| Prometheus | `prometheus` | **Outpost proxy (forward-auth)** — wave 1, same outpost `:9302` | `prometheus.robotics-lab.org` → outpost → authentik login → Prometheus. Raw `:9090` stays as break-glass (scraping targets hit IPs directly, never the domain). **Gate is authentik-login-only** — no per-provider group binding exists (see the enforcement note below). | Shared cookie SSO. |
 | Upsnap | `upsnap` | **Native OIDC** (PocketBase `oauth2` provider `oidc`) — wave 3 (2026-12-27), authentik app `upsnap-oidc`, provider pk 57 (strict redirect `https://upsnap.robotics-lab.org/api/oauth2-redirect`) | `upsnap.robotics-lab.org` (NPM rule 9) → outpost forward-auth gate (still in place) → Upsnap SPA → "Log in with authentik (SSO)" → authentik → PocketBase token exchange → PB session. Raw `:8090` stays as break-glass (MCP + `upsnap_devices`/`upsnap_ports`/`upsnap_power_action` hit `:8090` directly). | Own PocketBase session minted from the authentik OIDC token (same class as Open WebUI). **Gotcha:** the upsnap container needs the `authentik.robotics-lab.org:192.168.0.15` `extra_hosts` split-horizon pin — without it PB's token exchange hangs (public DNS, no hairpin) and login fails with "Missing or invalid authentication." |
 | Open WebUI | `open-webui` | **Native OIDC** (`oauth2` provider) | Built-in "Sign in with OIDC" button on the login screen → redirect to authentik. | Own app session, minted from the authentik OIDC token. |
-| Vault | `vault-oidc` | **Native OIDC** (Vault `jwt` auth method → authentik `oauth2` provider) | Vault UI "Login with OIDC" → authentik → Vault mints a Vault token from the OIDC id_token. **See the Vault OIDC section below.** | Vault token per login (default role `lab-readonly` → policies `default`+`lab-admins`). |
+| Vault | `vault-oidc` | **Native OIDC** (Vault `jwt` auth method → authentik `oauth2` provider) — **NOT** behind the outpost: `vault.robotics-lab.org` (NPM rule 1) routes **raw** to `:8200`; a native-OIDC domain has no proxy app for the outpost to match and 400s ("no app for hostname"), which is correct behavior. | Vault's own login form at `vault.robotics-lab.org` → OIDC via Vault's `jwt`/`oidc` auth method → authentik → Vault mints a Vault token from the OIDC id_token (CLI: `vault auth login -m oidc`; also `?method=oidc` on the UI login page). **See the Vault OIDC section below.** | Vault token per login (default role `lab-readonly` → policies `default`+`lab-admins`, group-gated — see the Vault OIDC section). |
 | MinIO Console | `minio-console` | **Native OIDC** (STS/`mc` API) | `mc` CLI / S3 API clients authenticate via authentik tokens. | API/STS token per client. **See the console caveat below.** |
 | lab-mcp | `lab-mcp` | **Native OAuth2** (MCP/CLI client) | `mcp-user`/`mcp-developer`/`mcp-operator`/`mcp-admin` roles backed by OAuth2 tokens. | Bearer token per client. |
 | lab-mcp-openhands | `lab-mcp-openhands` | **Native OAuth2** (OpenHands agent) | The OpenHands sandbox reaches lab-mcp with its own OAuth2 client. **Downgraded to `mcp-developer` tier (2026-12-19 pilot)** — read + `deploy_promote` only; no Vault reads, container actions, or power control. | Bearer token per agent run. |
@@ -63,7 +63,9 @@ Web apps and services are onboarded into authentik with one of **three integrati
 >
 > For both, the outpost gate is the access control and the app's own login is functional; this is intentional, not a regression. Do not "fix" it by forcing SSO — upgrade the app (if a version adds header trust) or leave as-is.
 >
-> **Wave-1 live state (verified 2026-12-27):** the repo side is landed (`sso_outpost` service, `sso_status` MCP tool, CI probes) and the authentik objects exist. Dockge (`dockge.robotics-lab.org`, NPM rule 5), Prometheus (rule 4), Vault (rule 1) and proxy (rule 6) route through the outpost and are gated end-to-end; Portainer OAuth login is verified working, but NPM rule 3 still forwards `portainer.robotics-lab.org` **raw** to `:9000` instead of `:9302`, so the domain-level gate is not yet in place (the outpost itself is correctly configured for the domain — the reroute is a pending NPM rule edit). The NPM API is down ([remote-ops-runbook.md](remote-ops-runbook.md) §"NPM API outage"), so reroutes are operator-only (NPM UI or after API recovery); tracked in issue #102.
+> **Wave-1 live state (verified 2026-12-31):** the repo side is landed (`sso_outpost` service, `sso_status` MCP tool, CI probes) and the authentik objects exist. All wave-1 reroutes are **done**: NPM rules 3 (portainer), 4 (prometheus), 5 (dockge), 6 (proxy/npm-ui) → `:9302`; each verified 302 → outpost → authentik login. Vault (rule 1) does **not** route through the outpost — it is a native-OIDC app served raw (see the Vault row above and the Vault OIDC section). `docker.robotics-lab.org` (rule 14) is intentionally raw `:5001` (ungated break-glass alias; the gated path is `dockge.robotics-lab.org`). Issue #102 is resolved.
+>
+> **Proxy-gate enforcement level (verified 2026-12-31):** the outpost gate requires a **successful authentik login** — unauthenticated visitors are bounced to the login flow, so prometheus/upsnap/portainer/dockge cannot be accessed anonymously. However, **no policy bindings restrict the proxy providers to a group**: the bindings API targets applications (and flows), never providers, and the live bindings list contains none targeting the wave-1 providers — any authentik-authenticated user passes the gate. The "gated to `lab-admins`" wording that appeared in earlier revisions of this doc and in [remote-ops-runbook.md](remote-ops-runbook.md) step 6 was aspirational, not the live state. If a hard group gate is required, enforce it *inside* the app (Portainer/`lab-admins`-equivalent local group, Docker socket ACLs) or add an in-app authorization layer; do not assume the outpost gate is admin-only.
 
 ### Browser-facing authority: the domain, never the IP (2026-12-18)
 
@@ -127,12 +129,30 @@ user who logs in through authentik lands in Vault with a Vault token.
     (the authentik OAuth2 discovery base — LAN IP, because Vault runs on the
     gateway and must reach authentik without hairpin DNS).
   - `client_id` as above; `oidc_response_mode=form_post`.
-- **Vault role `lab-readonly`** final state:
+- **Vault role `lab-readonly`** (default role) final state:
   - `groups_claim=""` (**explicitly empty** — authentik's group claim was the
     source of an earlier "entitlements claim not found" failure; leave blank).
   - `user_claim=sub`.
   - `token_policies=[default, lab-admins]`.
+  - `bound_claims={"groups": "lab-admins"}` (2026-12-31) — group-gates the
+    **default** role: authentik only emits a `groups` claim for the
+    `lab-admins` scope, so a token from a non-`lab-admins` user fails the
+    bound-claim check and the authorize call errors instead of minting a
+    token. Without this binding the default role would mint tokens for ANY
+    authenticated user (the `default` policy alone is near-useless but the
+    token still lands).
   - `token_explicit_max_ttl` / bound redirect URIs as configured.
+- **Vault role `lab-admins`** (secondary role, same mount):
+  - `user_claim=preferred_username`, `groups_claim="groups"`,
+    `policies=[lab-admins]`, single redirect URI
+    `https://vault.robotics-lab.org/ui/callback`.
+- **NPM rule 1** (`vault.robotics-lab.org`) routes **raw** to
+  `192.168.0.15:8200` — NOT through the outpost. A native-OIDC app has no
+  proxy provider, so the outpost correctly returns 400 "no app for hostname"
+  for the domain; routing it through the outpost breaks the UI entirely
+  (2026-12-31 regression + fix). OIDC happens *inside* Vault's login flow.
+  Note the NPM container's `127.0.0.1` is the NPM container itself — Vault
+  upstreams must use `192.168.0.15`.
 
 **Gotchas (learned the hard way):**
 
@@ -158,40 +178,44 @@ After any provider change, redeploy the owning stack (see the `lab-gitops` skill
 
 ## Integration coverage snapshot (2026-12-21 checkup)
 
-Live-verified against authentik (`authentik_apps` / `authentik_users` MCP tools) and NPM (`npm_hosts`) on 2026-12-21.
+Live-verified against authentik (`authentik_apps` / `authentik_users` MCP tools) and NPM (`npm_hosts`) on 2026-12-31.
 
-### Integrated with unified auth (6 authentik applications)
+### Integrated with unified auth (14 authentik applications)
 
 | App | Mechanism | Status |
 |---|---|---|
 | Open WebUI | native OIDC | ✅ integrated |
 | OpenHands | outpost proxy (forward-auth) | ✅ integrated — ⚠️ gateway path (`shannon.local:9301`) was timing on upstream at checkup while the container itself was healthy; see monitoring doc |
+| Portainer | outpost proxy (forward-auth) | ✅ integrated (NPM rule 3 rerouted 2026-12-31) — gate is authentik-login-only (no group binding) |
+| Dockge | outpost proxy (forward-auth) | ✅ integrated via `dockge.robotics-lab.org` (NPM rule 5) — gate is authentik-login-only (no group binding) |
+| Prometheus | outpost proxy (forward-auth) | ✅ integrated (NPM rule 4) — gate is authentik-login-only (no group binding) |
+| NPM admin UI | outpost proxy gate | ✅ integrated (NPM rule 6) — gate only; NPM has no OAuth, its own login remains functional after the gate |
+| Vault | native OIDC via Vault `jwt`/`oidc` auth method (raw route, NOT outpost) | ✅ integrated (2026-12-31) — OIDC inside Vault; default role group-gated via `bound_claims` |
+| UPSNap | outpost gate + native OIDC | ✅ integrated since 2026-12-27 (authentik apps `upsnap` + `upsnap-oidc`); superuser account remains break-glass; power actions also MCP-gated |
 | lab-mcp | native OAuth2 (device-grant for humans, per-client for machines) | ✅ integrated |
 | lab-mcp-openhands | native OAuth2 (dedicated machine client) | ✅ integrated |
 | MinIO Console | native OIDC — **STS/`mc`/S3-API clients only**, not the console login (release limitation, see caveat above) | ✅ partial by design |
 | LDAP Service | LDAP provider (bind auth for SSSD/PAM/ADM) | ✅ integrated |
 | Lab Email (MXroute) | outpost proxy gate + `mail-users` entitlement policy | ✅ integrated (2026-12-28) — gate only; mailbox login is MXroute-native (no SSO possible) |
 
+> Duplicate-app cleanup (2026-12-31): the old duplicate `vault-ui` app and its orphan proxy provider (pk 52, "Vault UI Proxy v2") were deleted — the catalog now shows exactly one entry per service. Upsnap legitimately has TWO apps (`upsnap` = outpost-gated domain, `upsnap-oidc` = the PocketBase OAuth2 provider's app); that is not a duplicate.
+
 ### NOT integrated — retains its own auth (intentional for now)
 
-These 14 NPM-fronted or node-local services still use their own credentials. Most are infrastructure planes where the app's own admin auth (or a master key) is the access boundary today; onboarding them is per-app work following the pattern in "Onboarding a new app" above:
+These services still use their own credentials. Most are infrastructure planes where the app's own admin auth (or a master key) is the access boundary today; onboarding them is per-app work following the pattern in "Onboarding a new app" above:
 
 | Service | Current auth | Integration note |
 |---|---|---|
-| LiteLLM router | master key | has OIDC support in upstream; good proxy-mode candidate |
-| Portainer CE | local user/API key | no SSO in CE; outpost-proxy candidate (break-glass local admin must be kept) |
-| Prometheus | none (LAN-trust) | low value — read-only metrics; proxy-mode if exposure grows |
-| NPM admin UI | local account | keep local (bootstrapping dependency for the proxy plane itself) |
-| Vault UI | token-based | keep token-based; Vault's own auth method is the boundary |
-| UPSNap | PocketBase account + native OIDC | on unified auth since 2026-12-27 (authentik app `upsnap-oidc`); superuser account remains break-glass; power actions also MCP-gated |
-| Dockge | local account | compose editor — proxy-mode candidate |
+| LiteLLM router (`llm`, NPM rule 15) | master key | has OIDC support in upstream; good proxy-mode candidate |
 | Homebridge | PIN | non-Lab service; leave |
 | pgAdmin | local account | DBA tool; proxy-mode candidate |
 | MLflow (fermi) | none | currently *broken* (probe/PGPASSWORD regression) — fix before considering SSO |
 | FiftyOne | none | proxy-mode candidate |
-| netdata | local/dashboard token | per-node daemon; low value |
+| netdata (`netdata`, NPM rule 12 → spark) | local/dashboard token | per-node daemon; low value |
+| Open WebUI raw `ui` (NPM rule 13 → spark `:3000`) | none at raw route | the SSO path is the outpost/native-OIDC domain route; the raw LAN route bypasses it — consider firewalling |
 | Triton (http/grpc) | none | inference server; no user-facing login concept |
 | code-server (where present) | per-user VS Code auth | maps to LDAP users already via SSSD on Linux nodes |
+| Dockge raw `docker` alias (NPM rule 14 → `:5001`) | local account | ungated break-glass alias by decision 2026-12-31 (gated path is `dockge.robotics-lab.org`); remove the rule if the alias is unwanted |
 
 ### Directory state at checkup
 
