@@ -179,7 +179,7 @@ Nginx Proxy Manager was upgraded to **v2.15.1** on 2026-12-17. Deltas that matte
 - **Rows inserted directly into MariaDB do NOT render vhosts (2026-12-24 wipe-restore):** NPM regenerates `/data/nginx/proxy_host/<id>.conf` only on its own object lifecycle events. After inserting cert/host rows via the knex models (or raw SQL), trigger generation with a no-op `PUT /api/nginx/proxy-hosts/<id>` (e.g. `{"meta":{"dns_challenge":false}}`) for each host, then `nginx -s reload`. Verify with `grep -l 'set $port *9302' /data/nginx/proxy_host/*.conf`. Orphan `.conf` files with no DB row are silently loaded and shadow regenerated hosts with duplicate-`server_name` warnings — delete them.
 - **HTTPS upstreams need explicit SNI in `advanced_config`:** when `forward_scheme` is `https` and the upstream serves TLS with SNI-based vhosts (e.g. `nas` → 192.168.0.148:8001), NPM's proxy.conf does not set `proxy_ssl_server_name`; the upstream hangs (502/timeout) without it. Add `proxy_ssl_server_name on; proxy_ssl_name <domain>;` to the host's `advanced_config`.
 
-## NPM API outage — every DB-backed endpoint failing (diagnosed 2026-12-22, recovery pending operator)
+## NPM API outage — every DB-backed endpoint failing (diagnosed 2026-12-22; recovered by 2026-12-31)
 
 **Symptom:** all four `npm_*` MCP tools and direct `curl` calls to
 `/api/nginx/proxy-hosts/`, `/api/nginx/certificates/`, etc. fail — `500` with a
@@ -237,18 +237,30 @@ This is the same failure class as the 2026-10-05 incident (see
 else in the wave-1 SSO work depends on them (the `sso_outpost` cutover uses
 NPM UI edits, not the API).
 
-## Admin-plane SSO — wave 1 (cutover runbook; mostly done 2026-12-27 — step 7 reroutes remain)
+**Recovered (verified 2026-12-31):** DB-backed endpoints work again — rule
+reroutes for the SSO wave-1 completion were executed through
+`PUT /api/nginx/proxy-hosts/<id>` with the existing `NPM_API_TOKEN`
+(partial-object PUT with `forward_host`/`forward_port`/`forward_scheme` is
+accepted on this NPM version). If the endpoints fail again, the diagnosis
+above still applies.
 
-**Progress (verified 2026-12-27):** steps 1–6 are complete (outpost instance,
-providers, bindings all live; `sso_status` confirms dockge/prometheus OK).
-Step 7 is PARTIALLY done: NPM rules 5 (dockge), 4 (prometheus), 1 (vault), 6
-(proxy) → :9302 ✔. Remaining: NPM rule 3 still forwards
-`portainer.robotics-lab.org` raw to :9000 (outpost config for the domain is
-correct — probing :9302 with the portainer Host header 302s to authentik).
-`docker.robotics-lab.org` (rule 14, raw :5001) is a separate decision — see
-the note above and issue #102. The NPM API is down (§"NPM API outage"), so
-step 7 must be done via the NPM UI at `http://shannon.local:81` (UI + live
-proxy are unaffected) or after API recovery.
+## Admin-plane SSO — wave 1 (cutover runbook; COMPLETE — verified 2026-12-31)
+
+**Progress (verified 2026-12-31):** steps 1–9 are done. Final NPM state:
+rules 3 (portainer), 4 (prometheus), 5 (dockge), 6 (proxy), 9 (upsnap) →
+`192.168.0.15:9302` (302 → authentik verified on each). `vault.robotics-lab.org`
+(rule 1) deliberately stays **raw** to :8200 — Vault uses its native OIDC
+client against authentik, and routing it through the proxy outpost would break
+the `/ui/callback` flow (the outpost's "no app for hostname" 400 for vault is
+structurally correct). `docker.robotics-lab.org` (rule 14) stays raw :5001 as
+an ungated break-glass alias — authentik's proxy-provider API accepts only ONE
+`external_host` per provider, so the gated path is the `dockge` domain (rule
+5). Issue #102 resolved. Enforcement level: the outpost gate requires a
+successful authentik login, but no group-binding is possible via the
+bindings API (bindings target apps/flows, never providers) — so ANY
+authenticated lab user currently passes the proxy gate; group-gating is
+enforced in-app instead (e.g. Vault OIDC roles use `bound_claims`). Details
+and the full matrix: [security-auth.md](security-auth.md) §SSO matrix.
 
 **Goal:** authentik proxy SSO in front of Portainer, Dockge, and Prometheus
 (`portainer.robotics-lab.org`, `dockge.robotics-lab.org`,
@@ -317,10 +329,14 @@ the LAN throughout — never firewall them as part of this work.
    `http://192.168.0.15:9090`; **signing key = `authentik Internal JWT
    Certificate`**; launch URL = the domain. Bind all three providers to the
    Admin Plane Outpost service connection.
-6. **Add the access gate** — a Bindings policy (`lab-admins` group → allow,
-   everything else → deny) bound to each of the three providers. Do NOT rely
-   on the outpost alone being "admin-only": every future provider must carry
-   the same binding.
+6. **Add the access gate** — DONE 2026-12-31, with a correction: authentik
+   policy **bindings cannot target proxy providers** (the bindings API
+   targets applications and flows only), so a per-provider "lab-admins only"
+   binding is not achievable in this authentik version. The outpost gate
+   enforces a successful authentik login; **any** authenticated lab user
+   passes. Group-gating, where required, must be enforced in-app (Vault does
+   this via OIDC-role `bound_claims`) or via an application-level policy
+   binding, which does not gate proxy redirects.
 7. **Reroute NPM** (GET/PUT-only API, Bearer token; full object required —
    see the NPM 2.15 notes above; do NOT duplicate `server_proxy.conf` into
    `advanced_config`): for each domain's proxy host, change the forward target
