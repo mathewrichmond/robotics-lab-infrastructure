@@ -155,6 +155,46 @@ direct disk access (loop device + mount -o offset).
 attempt was removed. The stashed datadisk on the backup drive remains intact
 and unmodified.
 
+## Addendum: 2026-12-31 hardening pass (backups, monitoring, boot sync)
+
+Post-recovery audit of the shannon deploy path found three residual gaps, all
+closed 2026-12-31:
+
+1. **Deploy-path convergence.** The last promote (run 52385440098) had shipped
+   `34e7eef` while `main` carried 6 newer commits — including the entire
+   recovery series #122–#125, which had been applied to the host by hand but
+   never promoted. A promote dispatched 2026-12-31 repointed
+   `refs/heads/deploy/shannon` to the main tip and converged GitOps state with
+   what was running.
+2. **Backup daemon restored.** The nightly backup LaunchDaemon
+   `com.shannon.gateway-backup` (daily 03:30, `scripts/backup-gateway.sh` →
+   `/Volumes/shannon-backup/shannon/`) had not been loaded since the wipe —
+   no backups existed after the 2026-12-22 manual run. The daemon was
+   re-bootstrapped (`launchctl bootstrap system
+   /Library/LaunchDaemons/com.shannon.gateway-backup.plist`) and kickstarted
+   to verify a run lands. Install/verify steps: docs/backup-restore.md.
+3. **Boot-script drift fixed.** The live `~/gateway-stack/boot-bringup.sh`
+   on shannon predated PR #125 and was missing the entire
+   `shannon-controller` bring-up block (portainer + edge-agent). A reboot
+   would have come up without the control plane — reproducing this incident's
+   failure mode. The host copy was synced from the repo
+   (`hosts/shannon/boot-bringup.sh`), with the stale copy kept as
+   `boot-bringup.sh.bak-20261228`.
+
+**Monitoring note (no new infra).** Control-plane liveness is already covered
+by three existing signals: UPSNap monitors the `Portainer-CE` port (9000) for
+online/offline state; the `gitops-selftest` canary workflow exercises the full
+git → portainer → deploy path continuously; and every promote runs the
+`gateway-portainer` + `gateway-container-portainer` probes (`ci/probes.yml`).
+A dedicated Prometheus blackbox probe against portainer remains a possible
+future addition but was deemed redundant for now.
+
+**Operator follow-up — secret rotation.** During the 2026-12-28 recovery,
+`docker inspect` output echoed several production secret values (litellm DB
+password, Vault root token, MCP GitHub token, NPM/DB passwords) into session
+logs. These should be rotated by the operator at the next maintenance window;
+not automated here.
+
 ## Addendum: 2026-12-28 shannon deploy-path recovery (complete)
 
 The 2026-12-21 wipe destroyed the Portainer *configuration* (endpoints,
