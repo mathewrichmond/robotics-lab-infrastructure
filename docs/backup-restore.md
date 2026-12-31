@@ -84,11 +84,18 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/com.shannon.gateway-backu
 Verify: `launchctl print system/com.shannon.gateway-backup | grep -E 'state|last exit'`
 Test now: `sudo launchctl kickstart system/com.shannon.gateway-backup`
 
-The plist pins `UserName=labadmin`: the backup drive mounts APFS with
-`noowners`, and the script's `[[ -w ]]` precondition failed for the daemon
-under launchd's default root context (`FATAL: backup drive ... is not
-writable`) while `labadmin` writes it fine. If a plist change is ever made,
-`sudo cp` it to `/Library/LaunchDaemons/` again and
+**Known issue (2026-12-31, unresolved):** the daemon currently fails with
+`FATAL: backup drive /Volumes/shannon-backup is not writable`. Root cause is
+NOT the user context: the backup volume (APFS, `noowners`, on the internal
+boot-disk container) is write-blocked for ALL launchd-spawned processes by
+macOS, as both root and `labadmin` (probe-verified), while interactive SSH
+sessions write it fine. The plist's `UserName=labadmin` pin (PR #130) did not
+fix it and a `UserName` change cannot. See the 2026-12-31 addendum in
+docs/incidents/2026-12-21-portainer-control-plane-wipe.md for the probe
+evidence and candidate fixes. A working alternative until then: run the
+backup manually (`scripts/backup-gateway.sh`) from an interactive session, or
+point it at a non-`/Volumes` target via `BACKUP_DEST=`. If a plist change is
+ever made, `sudo cp` it to `/Library/LaunchDaemons/` again and
 `sudo launchctl bootout system/com.shannon.gateway-backup` before re-`bootstrap`
 — a running daemon keeps the old definition until then.
 
