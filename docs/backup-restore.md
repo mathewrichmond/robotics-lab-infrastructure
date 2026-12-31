@@ -84,9 +84,10 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/com.shannon.gateway-backu
 Verify: `launchctl print system/com.shannon.gateway-backup | grep -E 'state|last exit'`
 Test now: `sudo launchctl kickstart system/com.shannon.gateway-backup`
 
-The plist pins `UserName=root`: the backup drive mounts APFS with `noowners`,
-so only root can write and the script's `[[ -w ]]` check fails as `labadmin`
-(`FATAL: backup drive ... is not writable`). If a plist change is ever made,
+The plist pins `UserName=labadmin`: the backup drive mounts APFS with
+`noowners`, and the script's `[[ -w ]]` precondition failed for the daemon
+under launchd's default root context (`FATAL: backup drive ... is not
+writable`) while `labadmin` writes it fine. If a plist change is ever made,
 `sudo cp` it to `/Library/LaunchDaemons/` again and
 `sudo launchctl bootout system/com.shannon.gateway-backup` before re-`bootstrap`
 — a running daemon keeps the old definition until then.
