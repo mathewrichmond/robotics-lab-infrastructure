@@ -172,12 +172,16 @@ closed 2026-12-31:
    been loaded since the wipe — no backups existed after the 2026-12-22
    manual run. Re-bootstrapping it surfaced a latent bug: the first kickstart
    failed with `FATAL: backup drive /Volumes/shannon-backup is not writable`.
-   The backup drive mounts APFS with `noowners` (uid==gid mapping only), so
-   root can write but `labadmin` cannot, and the script's `[[ -w ]]`
-   precondition therefore requires the daemon to run as root. The plist now
-   pins `<key>UserName</key><string>root</string>` — after any plist change,
+   The backup drive mounts APFS with `noowners` (uid==gid mapping only), and
+   both `labadmin` and `root` failed the script's `[[ -w ]]` precondition when
+   the daemon ran under launchd's default root context — but `labadmin` (an
+   admin-group member) writes the drive fine interactively, so the plist pins
+   `<key>UserName</key><string>labadmin</string>`; after any plist change,
    reinstall it (`sudo cp` to `/Library/LaunchDaemons/`) and
-   `bootout`/`bootstrap`/`kickstart` the daemon. Install/verify steps:
+   `bootout`/`bootstrap`/`kickstart` the daemon. If a kickstart still reports
+   `FATAL: ... is not writable`, check the mount options
+   (`mount | grep shannon-backup`) — a remount without `noowners` or a
+   permission repair may be needed. Install/verify steps:
    docs/backup-restore.md.
 3. **Boot-script drift fixed.** The live `~/gateway-stack/boot-bringup.sh`
    on shannon predated PR #125 and was missing the entire
