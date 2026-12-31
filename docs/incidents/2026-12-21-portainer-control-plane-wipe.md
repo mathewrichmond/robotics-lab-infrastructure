@@ -166,23 +166,34 @@ closed 2026-12-31:
    never promoted. A promote dispatched 2026-12-31 repointed
    `refs/heads/deploy/shannon` to the main tip and converged GitOps state with
    what was running.
-2. **Backup daemon restored (latent bug fixed).** The nightly backup
-   LaunchDaemon `com.shannon.gateway-backup` (daily 03:30,
+2. **Backup daemon restored — root-caused 2026-12-31, NOT yet fixed.** The
+   nightly backup LaunchDaemon `com.shannon.gateway-backup` (daily 03:30,
    `scripts/backup-gateway.sh` → `/Volumes/shannon-backup/shannon/`) had not
    been loaded since the wipe — no backups existed after the 2026-12-22
-   manual run. Re-bootstrapping it surfaced a latent bug: the first kickstart
-   failed with `FATAL: backup drive /Volumes/shannon-backup is not writable`.
-   The backup drive mounts APFS with `noowners` (uid==gid mapping only), and
-   both `labadmin` and `root` failed the script's `[[ -w ]]` precondition when
-   the daemon ran under launchd's default root context — but `labadmin` (an
-   admin-group member) writes the drive fine interactively, so the plist pins
-   `<key>UserName</key><string>labadmin</string>`; after any plist change,
-   reinstall it (`sudo cp` to `/Library/LaunchDaemons/`) and
-   `bootout`/`bootstrap`/`kickstart` the daemon. If a kickstart still reports
-   `FATAL: ... is not writable`, check the mount options
-   (`mount | grep shannon-backup`) — a remount without `noowners` or a
-   permission repair may be needed. Install/verify steps:
-   docs/backup-restore.md.
+   manual run. Re-bootstrapping it surfaced a latent bug: kickstarts fail with
+   `FATAL: backup drive /Volumes/shannon-backup is not writable`.
+
+   **Root cause (proven by launchd probes):** the backup volume is an APFS
+   volume *on the internal boot disk's container* (`diskutil info` reports
+   `Device Location: External` but `Owners: Disabled`) mounted with
+   `noowners`. macOS applies TCC/SIP protection to such volumes and denies
+   **launchd-spawned processes** (both root and labadmin, verified by probe
+   daemons) from writing them — `touch` → `Operation not permitted` — while
+   interactive SSH sessions as `labadmin` write fine. A probe on a plain
+   HFS+ RAM disk (`/Volumes/voltest`) succeeded from the same launchd context,
+   isolating the failure to the `noowners`/internal-container volume, not to
+   launchd generally or to uid. A `UserName` plist change (PR #128 root,
+   PR #130 labadmin) cannot fix this — the block is per-process-context, not
+   per-user. **Open items for a follow-up session:** (a) find a write context
+   that launchd honors for this volume (candidates: a GUI LaunchAgent in a
+   logged-in user session — but shannon is headless over SSH with no console
+   login, so the `gui` domain does not exist at 03:30; remounting without
+   `noowners` is not possible on this volume; or moving the backup target off
+   `/Volumes` — e.g. a directory on the boot volume or a NAS share, which the
+   script already supports via `BACKUP_DEST=`); or (b) run the backup from a
+   context that inherits an approved TCC grant. Until fixed, the last good
+   backup run is **2026-12-22** and each missed night is a real data-protection
+   gap. Install/verify steps: docs/backup-restore.md.
 3. **Boot-script drift fixed.** The live `~/gateway-stack/boot-bringup.sh`
    on shannon predated PR #125 and was missing the entire
    `shannon-controller` bring-up block (portainer + edge-agent). A reboot
