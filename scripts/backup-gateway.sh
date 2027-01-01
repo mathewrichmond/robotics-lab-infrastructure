@@ -286,7 +286,33 @@ say "step 5/5: checksums, publish to sink, manifest, retention"
 # only receives finished, immutable, labadmin-owned artifacts.
 DEST_RUN="$DRIVE_SUB/$TS"
 if [ -e "$DEST_RUN" ]; then die "run dir $DEST_RUN already exists on the sink — refusing to overwrite"; fi
-mv "$RUN_DIR" "$DEST_RUN" || die "publish: failed to move run dir onto sink"
+# macOS mv is copy+delete across filesystems; over NFS all_squash the copy of
+# ACLs/utimes fails ("Operation not permitted") and mv falls back to per-file
+# cp, which exits nonzero even though every byte lands. Tolerate the exit,
+# verify the run dir exists, and verify content by size: the sink copy must be
+# >=95% of the staged tree, else something was really lost.
+SRC_KB=$(du -sk "$RUN_DIR" | cut -f1)
+mv "$RUN_DIR" "$DEST_RUN" 2>/dev/null || true
+[ -d "$DEST_RUN" ] || die "publish: failed to move run dir onto sink"
+# du rounds up to allocated blocks, so an exact KB match can overshoot; the
+# size gate is a coarse "nothing big went missing" check, and the file-count
+# check below is the precise one.
+DST_KB=$(du -sk "$DEST_RUN" | cut -f1)
+if (( DST_KB * 20 < SRC_KB * 19 )); then
+    die "publish: sink copy too small (${DST_KB}KB vs ${SRC_KB}KB staged) — refusing to mark run ok"
+fi
+# precise completeness check: every path in the staged tree must exist on the
+# sink (checksums already verified the file contents pre-publish). RUN_DIR now
+# points at the sink copy, so record the staged path before reassigning.
+STAGE_PATH="$RUN_DIR"
+SRC_LIST=$(mktemp)
+DST_LIST=$(mktemp)
+( cd "$STAGE_PATH" && find . | sort ) > "$SRC_LIST"
+( cd "$DEST_RUN" && find . | sort ) > "$DST_LIST"
+if ! cmp -s "$SRC_LIST" "$DST_LIST"; then
+    die "publish: staged vs sink path lists differ — refusing to mark run ok"
+fi
+rm -f "$SRC_LIST" "$DST_LIST"
 chmod -R go-rwx "$DEST_RUN" 2>/dev/null || true
 RUN_DIR="$DEST_RUN"
 RUN_BYTES=$(du -sk "$RUN_DIR" | cut -f1)

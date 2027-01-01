@@ -305,10 +305,14 @@ The Colima VM's virtual disk sits on that volume.
   the mount fails with `Permission denied`. Shannon's volume-tar staging
   lives at `~/gateway-stack/backups/.staging-<pid>` for this reason.
 - **`mv` onto the sink exits nonzero even when the bytes land (2026-12-31).**
-  all_squash refuses owner/group/mode/times restoration after the copy, so
-  `mv` prints `set owner/group ... Operation not permitted` and exits 1.
-  The publish step tolerates this (`mv ... || true` + a run-dir existence
-  check); the same applies to `chmod` follow-ups.
+  all_squash refuses owner/group/mode/times/ACL restoration after the copy, so
+  `mv` prints `set owner/group ... Operation not permitted` and exits 1; on
+  macOS mv even falls back to per-file `cp` across filesystems and exits 1
+  after landing everything. The publish step tolerates this (`mv ... || true`
+  + a run-dir existence check + a size/path-list completeness gate); the same
+  applies to `chmod` follow-ups. A publish FATAL with the run dir fully
+  present on the sink is this known behavior, not data loss — re-verify with
+  `du -sh` + `find | sort` diff before trusting or re-running.
 - **`tar` rc=1 on a live snapshot is expected (2026-12-31).** Runtime
   containers append session logs while we tar the rsync snapshot; rc=1
   ("file changed as we read it") is a warning — a missing/empty archive is
