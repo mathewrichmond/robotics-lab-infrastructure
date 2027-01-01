@@ -402,7 +402,9 @@ design — gate at the edge, then the PB "Log in with authentik (SSO)" button).
   `https://upsnap.robotics-lab.org/api/oauth2-redirect` (+ http variant).
   The wave-2 proxy provider pk 56 "Upsnap Proxy" stays active for the gate.
 - **PocketBase side:** the `users` collection oauth2 config (providers[0]:
-  name `oidc`, `mappedFields.username=username`, PKCE off,
+  name `oidc`, `mappedFields.username=username`, PKCE **on** (`pkce: true`,
+  S256 — re-verified live 2027-01-01 against
+  `GET /api/collections/users` with a superuser token),
   `https://authentik.robotics-lab.org/application/o/{authorize,token,userinfo}/`)
   was set via the superuser API
   (`PATCH /api/collections/users` with an `oauth2` field). `GET` never

@@ -160,7 +160,14 @@ resolved, and the second one is a permanent gotcha of the PocketBase fork:
    Verified server-side 2027-01-01: `GET /api/oauth2-redirect?state=<clientId>&code=X`
    returns 200 and publishes on `@oauth2`; the same call with the
    auth-methods `state` always 400s. Password login is unaffected and remains
-   the reliable fallback.
+   the reliable fallback. **Not a redirect-URI problem:** the plain registered
+   URI `https://upsnap.robotics-lab.org/api/oauth2-redirect` passes
+   authentik's strict-mode check whenever the URL is built the way the SDK
+   builds it (the authURL's trailing `redirect_uri=` empty param *filled* with
+   the absolute callback URL, state echoed as the SSE clientId —
+   re-verified 2027-01-01, authorize returns 200). An apparent "plain URI 400"
+   from a scripted test is almost always a URL-construction bug in the test,
+   not a provider misconfiguration.
 3. **SSO login succeeds but the dashboard says "Please ask the admin to grant
    you permissions to existing devices or to create new ones."** — UpSnap
    scopes device visibility per-user through the `permissions` collection
@@ -187,4 +194,10 @@ resolved, and the second one is a permanent gotcha of the PocketBase fork:
    authentik's `/application/o/authorize/` with the correct `client_id`, PKCE
    challenge, and `redirect_uri=https://upsnap.robotics-lab.org/api/oauth2-redirect`
    (verified end-to-end 2027-01-01 — popup completes, redirects back, and the
-   dashboard renders all devices once the permissions row exists).
+   dashboard renders all devices once the permissions row exists). Full
+   re-verification 2027-01-01, after all upstream fixes: server-side chain
+   (authentik login → authorize → code → token with `sub=akadmin` +
+   `groups=['authentik Admins','lab-admins']` → PB users + permissions rows →
+   8 devices) **and** a real-browser dashboard load both pass; the SSO user's
+   `permissions` row (`read`+`power` on all 8 device ids) is what makes the
+   dashboard render.
