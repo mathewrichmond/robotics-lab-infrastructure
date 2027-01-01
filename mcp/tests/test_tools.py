@@ -214,6 +214,8 @@ def _sso_backend(backend: MockBackend, *, external_host=None, outpost_set=None,
         {"pk": 3, "slug": "prometheus", "name": "Prometheus", "provider": 47},
         {"pk": 4, "slug": "upsnap-oidc", "name": "Upsnap OIDC", "provider": 57},
         {"pk": 5, "slug": "vault-oidc", "name": "Vault OIDC", "provider": 55},
+        # netdata's provider pk is 60 (live authentik value; not sequential)
+        {"pk": 6, "slug": "netdata", "name": "Netdata", "provider": 60},
     ]
     domains = {
         "portainer": "portainer.robotics-lab.org",
@@ -221,6 +223,7 @@ def _sso_backend(backend: MockBackend, *, external_host=None, outpost_set=None,
         "prometheus": "prometheus.robotics-lab.org",
         "upsnap": "upsnap.robotics-lab.org",
         "vault": "vault.robotics-lab.org",
+        "netdata": "netdata.robotics-lab.org",
     }
     oidc_uris = oidc_redirect_uris if oidc_redirect_uris is not None else {
         "portainer": ["https://portainer.robotics-lab.org"],
@@ -235,10 +238,12 @@ def _sso_backend(backend: MockBackend, *, external_host=None, outpost_set=None,
         {"pk": 55, "name": "Vault OIDC", "assigned_application_slug": "vault-oidc",
          "client_id": "client-55", "redirect_uris": oidc_uris.get("vault", [])},
     ]
-    proxy_slugs = ("dockge", "prometheus")
+    proxy_slugs = ("dockge", "prometheus", "netdata")
+    proxy_pks = {"dockge": 46, "prometheus": 47, "netdata": 60}
     proxy_providers = []
     proxy_details = []
-    for i, slug in enumerate(proxy_slugs, 46):
+    for slug in proxy_slugs:
+        i = proxy_pks[slug]
         host = external_host if external_host else f"https://{domains[slug]}"
         outposts = outpost_set if outpost_set is not None else [m._SSO_OUTPOST_NAME]
         proxy_providers.append({"pk": i, "name": f"{slug.title()} Proxy", "external_host": host,
@@ -251,9 +256,9 @@ def _sso_backend(backend: MockBackend, *, external_host=None, outpost_set=None,
     backend.on("GET", "api/v3/core/users/?limit=1", 200, {"results": []})
     # 404 on the roots probe drives fallback to core/applications
     backend.on("GET", "api/v3/roots/partner/application/?limit=1", 404, "no such endpoint")
-    # Detail routes FIRST: "providers/proxy/46/" is a substring of the list
+    # Detail routes FIRST: "providers/proxy/60/" is a substring of the list
     # URL "providers/proxy/?limit=100" too, so specific-before-general matters.
-    for d in proxy_details:
+    for d in sorted(proxy_details, key=lambda d: str(d["pk"])):
         backend.on("GET", f"providers/proxy/{d['pk']}/", 200, d)
     backend.on("GET", "providers/proxy/", 200, {"results": proxy_providers})
     backend.on("GET", "api/v3/core/applications/?limit=100", 200, {"results": apps})
@@ -269,6 +274,8 @@ def _sso_backend(backend: MockBackend, *, external_host=None, outpost_set=None,
          "forward_port": 8090, "forward_scheme": "http"},
         {"id": 10, "domain_names": ["vault.robotics-lab.org"], "forward_host": "192.168.0.15",
          "forward_port": 8200, "forward_scheme": "http"},
+        {"id": 12, "domain_names": ["netdata.robotics-lab.org"], "forward_host": "192.168.0.15",
+         "forward_port": 9302, "forward_scheme": "http"},
     ])
 
 
@@ -277,9 +284,10 @@ async def test_sso_status_all_ok(backend):
     # FastMCP hands FieldInfo objects through for defaults; tests pass values explicitly
     out = await m.sso_status(app="")
     assert out["all_ok"] is True
-    assert set(out["apps"]) == {"portainer", "dockge", "prometheus", "upsnap", "vault"}
+    assert set(out["apps"]) == {"portainer", "dockge", "prometheus", "upsnap", "vault", "netdata"}
     assert out["apps"]["portainer"]["mode"] == "oidc"
     assert out["apps"]["dockge"]["mode"] == "proxy"
+    assert out["apps"]["netdata"]["mode"] == "proxy"
 
 
 async def test_sso_status_flags_bad_proxy_config(backend):
@@ -300,6 +308,8 @@ async def test_sso_status_flags_bad_proxy_config(backend):
              "forward_port": 8090, "forward_scheme": "http"},
             {"id": 10, "domain_names": ["vault.robotics-lab.org"], "forward_host": "192.168.0.15",
              "forward_port": 8200, "forward_scheme": "http"},
+            {"id": 12, "domain_names": ["netdata.robotics-lab.org"], "forward_host": "192.168.0.15",
+             "forward_port": 9302, "forward_scheme": "http"},
         ],
     )
     out = await m.sso_status(app="dockge")
@@ -333,7 +343,7 @@ async def test_sso_status_missing_app_and_npm_rule(backend):
     backend.on("GET", "providers/oauth2/?limit=100", 200, {"results": []})
     backend.on("GET", "api/nginx/proxy-hosts", 200, [])
     out = await m.sso_status(app="")
-    for slug in ("portainer", "dockge", "prometheus", "upsnap", "vault"):
+    for slug in ("portainer", "dockge", "prometheus", "upsnap", "vault", "netdata"):
         issues = out["apps"][slug]["issues"]
         assert any("no authentik application" in i for i in issues), slug
         assert any("no NPM proxy host" in i for i in issues), slug
