@@ -53,7 +53,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # -------------------------------------------------------------------------
+  deploy-group-preflight:
+    name: deploy-group-preflight
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      # Only deploy-group members may dispatch host-management converges. The
+      # allowlist is read from origin/main, never the dispatching ref, so a
+      # dispatch cannot self-authorize. Policy: docs/deploy-group.md.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Check dispatching actor against deploy group
+        env:
+          ACTOR: ${{ github.actor }}
+        run: bash scripts/ci-check-deploy-group.sh "${ACTOR}"
+
+  # -------------------------------------------------------------------------
   converge:
+    name: converge
+    needs: deploy-group-preflight
     runs-on: [self-hosted, ci]
     # Ceiling for the whole job. The playbook now fails fast (timeout = 15 in
     # ansible.cfg + max_fail_percentage = 0), so a sick node yields a red run

@@ -42,6 +42,7 @@ them without a code change.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -159,6 +160,12 @@ GITHUB_RELEASE_DEPLOY_WORKFLOW = _env("LAB_MCP_GITHUB_RELEASE_WORKFLOW", "releas
 # runner (web-only host management; no terminal access needed by the caller).
 GITHUB_MGMT_CONVERGE_WORKFLOW = _env("LAB_MCP_GITHUB_MGMT_WORKFLOW", "mgmt-converge.yml")
 GITHUB_API_BASE = _env("LAB_MCP_GITHUB_API", "https://api.github.com").rstrip("/")
+# In-repo deploy-group allowlist (policy: docs/deploy-group.md). The dispatch
+# workflows refuse any github.actor not listed here, so the account that owns
+# MCP_GITHUB_DEPLOY_TOKEN must appear in this file on main. Used only for the
+# read-only deploy_group_status() tool; the enforcement itself is the
+# workflow preflight (scripts/ci-check-deploy-group.sh).
+DEPLOY_GROUP_ALLOWLIST_PATH = _env("LAB_MCP_DEPLOY_GROUP_PATH", "deployments/deploy-group.txt")
 # Nodes promotable via deploy_promote — must match promote.yml's `node` choice input.
 # release-deploy.yml's `scope` enum (spark, fermi, oppy, shannon) must match this tuple.
 DEPLOY_NODES = ("spark", "fermi", "oppy", "shannon")
@@ -821,6 +828,86 @@ async def whoami() -> dict[str, Any]:
     }
 
 
+@mcp.tool(auth=_gate(ROLE_USER))
+async def deploy_group_status() -> dict[str, Any]:
+    """Show the caller's deploy authorization status (read-only, no side effects).
+
+    Reports the caller's subject + MCP roles and the two independent gates that
+    control deployments: (1) the MCP role tier (deploy_promote needs
+    mcp-developer; mgmt_converge needs mcp-operator) and (2) the in-repo
+    deploy group — the dispatch workflows (promote/release-deploy/mgmt-converge)
+    refuse any github.actor not listed in deployments/deploy-group.txt on main.
+    A true `can_dispatch` requires BOTH. The GitHub-side check also reports the
+    live allowlist membership when the deploy token is configured; it is the
+    authoritative check (the workflow preflight re-verifies at dispatch time).
+    """
+    from fastmcp.server.dependencies import get_access_token
+
+    token = get_access_token()
+    if token is None:
+        return {"subject": None, "roles": [], "note": "no access token in context."}
+    claims = getattr(token, "claims", {}) or {}
+    roles = list(claims.get("roles") or [])
+    subject = token.subject or str(claims.get("preferred_username") or "")
+    out: dict[str, Any] = {
+        "subject": subject,
+        "roles": roles,
+        "gates": {
+            "mcp_promote": {"required_tier": ROLE_DEVELOPER, "granted": ROLE_DEVELOPER in roles},
+            "mcp_mgmt_converge": {"required_tier": ROLE_OPERATOR, "granted": ROLE_OPERATOR in roles},
+        },
+    }
+    # Live authentik group membership (fail-closed: None => unverifiable, not "granted").
+    live_groups = await _authentik_groups_for(subject) if subject else None
+    if live_groups is not None:
+        out["authentik_groups"] = live_groups
+        out["gates"]["mcp_promote"]["granted"] = any(g in LDAP_GROUP_DEVELOPER for g in live_groups)
+        out["gates"]["mcp_mgmt_converge"]["granted"] = any(g in LDAP_GROUP_OPERATOR for g in live_groups)
+    else:
+        out["authentik_groups"] = None
+        out["authentik_groups_note"] = (
+            "live authentik group lookup unavailable — role grants above come from the token claims only."
+        )
+    # GitHub-side deploy-group gate (deployments/deploy-group.txt on main).
+    if not MCP_GITHUB_DEPLOY_TOKEN:
+        out["github_deploy_group"] = {"verifiable": False, "note": "server has no deploy token configured."}
+        out["can_dispatch"] = False
+        return out
+    try:
+        code, payload = await request(
+            "GET", GITHUB_API_BASE,
+            f"repos/{GITHUB_DISPATCH_REPO}/contents/{DEPLOY_GROUP_ALLOWLIST_PATH}",
+            headers={
+                "Authorization": f"Bearer {MCP_GITHUB_DEPLOY_TOKEN}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+            params={"ref": "main"},
+        )
+        if code != 200 or not isinstance(payload, dict):
+            out["github_deploy_group"] = {"verifiable": False, "detail": err(code, payload)}
+            out["can_dispatch"] = False
+            return out
+        raw = base64.b64decode(payload.get("content") or "").decode("utf-8", "replace")
+        members = sorted(
+            line.strip() for line in raw.splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        )
+        in_group = bool(subject) and subject.lower() in {m.lower() for m in members}
+        out["github_deploy_group"] = {
+            "verifiable": True,
+            "allowlist_path": DEPLOY_GROUP_ALLOWLIST_PATH,
+            "members": members,
+            "actor_in_group": in_group,
+        }
+    except Exception as exc:  # noqa: BLE001 - unreachable GitHub => unverifiable
+        out["github_deploy_group"] = {"verifiable": False, "detail": str(exc)[:200]}
+    mcp_ok = any(gate["granted"] for gate in out["gates"].values())
+    gh_ok = bool(out.get("github_deploy_group", {}).get("actor_in_group"))
+    out["can_dispatch"] = mcp_ok and gh_ok
+    return out
+
+
 @mcp.tool
 async def vault_health() -> dict[str, Any]:
     """Vault cluster health + seal status (`/v1/sys/health`). No auth required."""
@@ -1246,7 +1333,7 @@ async def deploy_release(
     return out
 
 
-@mcp.tool(auth=_gate(ROLE_DEVELOPER))
+@mcp.tool(auth=_gate(ROLE_OPERATOR))
 async def mgmt_converge(
     node: str = Field(description="'all' or one node name (spark, fermi, oppy, shannon) — the Ansible hosts to converge."),
     tags: str = Field(default="", description="Space-separated Ansible tags to run (access, gateway, stack, monitoring, backup, shares); empty = full converge."),
@@ -1258,7 +1345,10 @@ async def mgmt_converge(
     Dispatches the `mgmt-converge.yml` workflow on the shannon-ci runner, which holds the SSH
     keys to every mesh node. Converges host setup (sudoers/ssh access, the mgmt stack,
     monitoring) — it does NOT deploy app code (that is deploy_promote) and does not rotate
-    secrets. Requires mcp-developer role, confirm=true, AND MCP_ALLOW_WRITES=1 (server-side).
+    secrets. Requires mcp-operator role, confirm=true, AND MCP_ALLOW_WRITES=1 (server-side):
+    a converge rewrites host-level config fleet-wide, so it carries the operator tier.
+    The workflow itself also enforces the in-repo deploy group
+    (deployments/deploy-group.txt — see deploy_group_status()).
     The runner's vault passphrase is a sentinel placeholder today, so secret-bearing tasks
     (e.g. the gateway .env) are skipped on runner converges by design — fail-safe.
     All four mesh nodes (spark, fermi, oppy, shannon) pass check-mode converges from
