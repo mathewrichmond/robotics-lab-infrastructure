@@ -1,7 +1,8 @@
 # Gateway Backup & Restore (shannon)
 
-Targeted daily backup of the shannon gateway stack to the external drive
-(`/Volumes/shannon-backup`), plus the full restore runbook for every failure
+Targeted daily backup of the shannon gateway stack to the fermi NFS share
+(`/Users/labadmin/nas-backups`, mounted from `192.168.0.148:/volume1/lab-backups`
+via `/etc/fstab`), plus the full restore runbook for every failure
 mode observed or possible on this machine.
 
 **Origin**: on 2026-10-04 the Mac system volume filled up (100%), the I/O
@@ -15,7 +16,7 @@ rescue VM + a 1.5-day rebuild. This document exists so the next incident is a
 
 ## 1. Why not Time Machine
 
-The external drive (`shannon-backup`, 500GB APFS) is **dedicated to this
+The backup target (`nas-backups`, the fermi NFS share) is **dedicated to this
 scheme, not Time Machine**, deliberately:
 
 1. **TM snapshots the whole system volume**, including the ~100GB sparse
@@ -35,7 +36,7 @@ scheme, not Time Machine**, deliberately:
 
 ## 2. What is backed up
 
-One run = one timestamped directory under `/Volumes/shannon-backup/shannon/`:
+One run = one timestamped directory under `/Users/labadmin/nas-backups/shannon/`:
 
 | Artifact | What | Source | Why this form |
 |---|---|---|---|
@@ -50,7 +51,7 @@ One run = one timestamped directory under `/Volumes/shannon-backup/shannon/`:
 | `macstate/colima/` | `~/.colima/_store/colima.json` + `_templates/default.yaml` | cp | **The VM spec** (4CPU/20GiB/100GiB) — a bare `colima start` after `colima delete` silently uses the 2CPU/2GiB template |
 | `SHA256SUMS` | checksums of all artifacts | shasum | verified at backup time and restorable-time |
 
-Plus `manifest.json` (run history, `last_ok`) at `/Volumes/shannon-backup/shannon/`.
+Plus `manifest.json` (run history, `last_ok`) at `/Users/labadmin/nas-backups/shannon/`.
 
 **Retention**: last **5** runs (≈5GB). Older runs are deleted automatically.
 A run takes ~73s and ~1.1GB; local staging is only the ~280MB volume tar,
@@ -84,20 +85,20 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/com.shannon.gateway-backu
 Verify: `launchctl print system/com.shannon.gateway-backup | grep -E 'state|last exit'`
 Test now: `sudo launchctl kickstart system/com.shannon.gateway-backup`
 
-**Known issue (2026-12-31, unresolved):** the daemon currently fails with
-`FATAL: backup drive /Volumes/shannon-backup is not writable`. Root cause is
-NOT the user context: the backup volume (APFS, `noowners`, on the internal
+**Resolved (2027-01-01):** the known `FATAL: backup drive ... is not writable`
+issue (2026-12-31) was fixed by moving `BACKUP_DEST` off the local
+`/Volumes` drive to the fermi NFS share `/Users/labadmin/nas-backups`
+(mounted via `/etc/fstab`; the plist now pins `BACKUP_DEST` as an env var).
+The old local drive `/Volumes/shannon-backup` is no longer used for backups —
+it is kept only as the home of the rescue kit (`rescue-kit/vol-rescue/`, see
+5.5). Root cause context: the backup volume (APFS, `noowners`, on the internal
 boot-disk container) is write-blocked for ALL launchd-spawned processes by
 macOS, as both root and `labadmin` (probe-verified), while interactive SSH
-sessions write it fine. The plist's `UserName=labadmin` pin (PR #130) did not
-fix it and a `UserName` change cannot. See the 2026-12-31 addendum in
+sessions write it fine. See the 2026-12-31 addendum in
 docs/incidents/2026-12-21-portainer-control-plane-wipe.md for the probe
-evidence and candidate fixes. A working alternative until then: run the
-backup manually (`scripts/backup-gateway.sh`) from an interactive session, or
-point it at a non-`/Volumes` target via `BACKUP_DEST=`. If a plist change is
-ever made, `sudo cp` it to `/Library/LaunchDaemons/` again and
-`sudo launchctl bootout system/com.shannon.gateway-backup` before re-`bootstrap`
-— a running daemon keeps the old definition until then.
+evidence. If a plist change is ever made, `sudo cp` it to `/Library/LaunchDaemons/`
+again and `sudo launchctl bootout system/com.shannon.gateway-backup` before
+re-`bootstrap` — a running daemon keeps the old definition until then.
 
 ## 4. Disk hygiene (the actual root cause)
 
@@ -117,7 +118,7 @@ The corruption was caused by the **Mac** system volume hitting 100% full
 
 ## 5. Restore runbook
 
-All restores are from the newest run: `LATEST=$(ls -1d /Volumes/shannon-backup/shannon/[0-9]* | tail -1)`
+All restores are from the newest run: `LATEST=$(ls -1d /Users/labadmin/nas-backups/shannon/[0-9]* | tail -1)`
 Always `cd "$LATEST" && shasum -a 256 -c SHA256SUMS` first.
 
 ### 5.1 A file/dir was lost or corrupted on the Mac (e.g. `.env`, code-server workspace)
@@ -160,7 +161,7 @@ surgical single-store fixes.
 
 ```bash
 # 0. If the VM still has live data you haven't backed up, RESCUE FIRST:
-#    (Alpine ISO + qemu boot of the datadisk; the ISO now lives on the
+#    (Alpine ISO + qemu boot of the datadisk; the ISO lives on the old local
 #    backup drive: /Volumes/shannon-backup/rescue-kit/vol-rescue/alpine.iso)
 #    see 5.5 for the rescue procedure.
 
@@ -205,7 +206,7 @@ keypair at `data/keys.json`). The docker data disk survived: named volumes
 (NPM MariaDB `npm_db_data`, UPSNap SQLite `upsnap_data`), images, and stopped
 containers.
 
-Recovery performed (sources: `$LATEST=/Volumes/shannon-backup/shannon/20261005-133343`
+Recovery performed (sources: `$LATEST=/Users/labadmin/nas-backups/shannon/20261005-133343`
 plus the 2026-09-16 raw Vault capture in `~/gateway-stack/backups/`):
 
 - **Vault:** restored the Sep-16 raw raft store (`vault.db` + `raft/raft.db`,
@@ -259,7 +260,7 @@ cp $LATEST/macstate/colima/colima.json ~/.colima/_store/         # before `colim
 
 ### 5.5 Rescuing a still-live but corrupted VM disk (data not yet backed up)
 
-The procedure that worked on 2026-10-04 (kit: `/Volumes/shannon-backup/rescue-kit/vol-rescue/`):
+The procedure that worked on 2026-10-04 (kit: `/Volumes/shannon-backup/rescue-kit/vol-rescue/` — the old local drive, kept ONLY for this kit; backups do not go there):
 
 ```bash
 colima stop
@@ -289,7 +290,7 @@ tar czf /mnt/dd/volumes-rescue.tar.gz -C /mnt/dd/var/lib/docker/volumes .
 
 ## 7. Maintenance
 
-- Watch: `cat /Volumes/shannon-backup/shannon/manifest.json` (`last_ok` should be <24h old).
+- Watch: `cat /Users/labadmin/nas-backups/shannon/manifest.json` (`last_ok` should be <24h old).
 - Periodically test restore confidence: restore one dump into a scratch
   container, or at minimum `gunzip -c $LATEST/dumps/*.sql.gz | head`.
 - The `alpine:3.21` image used for volume tars is pulled on demand if absent.

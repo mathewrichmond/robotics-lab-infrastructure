@@ -4,7 +4,8 @@
      com.shannon.gateway-backup — System LaunchDaemon
      Runs scripts/backup-gateway.sh (from robotics-lab-infrastructure) daily
      at 03:30: targeted backup of the gateway stack (docker volumes, live DB
-     dumps, Vault snapshot, mac-state) to /Volumes/shannon-backup.
+     dumps, Vault snapshot, mac-state) to the fermi NFS share
+     (/Users/labadmin/nas-backups -> 192.168.0.148:/volume1/lab-backups, mounted via /etc/fstab).
      See docs/backup-restore.md for rationale (why not Time Machine) and
      restore procedures.
      The script skips gracefully (exit 0) if the drive is not mounted.
@@ -22,6 +23,8 @@
         <string>/usr/local/bin:/opt/homebrew/bin:/usr/sbin:/sbin:/usr/bin:/bin</string>
         <key>HOME</key>
         <string>/Users/labadmin</string>
+        <key>BACKUP_DEST</key>
+        <string>/Users/labadmin/nas-backups</string>
     </dict>
     <key>ProgramArguments</key>
     <array>

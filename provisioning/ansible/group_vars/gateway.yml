@@ -26,6 +26,12 @@ gateway_gitops_host_envs:
   - shannon-outpost.env
   - shannon-sso-outpost.env
 
+# Converge-managed repo clone (see roles/gateway/tasks/main.yml "Converge-
+# managed repo clone"). boot-bringup.sh defaults REPO_DIR to this path; keep
+# the two in sync. Same var name the composes/spark use for bind sources.
+gateway_repo_clone_dir: "/Users/labadmin/robotics-lab-infrastructure"
+LAB_REPO_DIR: "{{ gateway_repo_clone_dir }}"
+
 # --- Colima Resource Limits --------------------------------------------------
 # Shannon is hardware-complete at 32 GiB host RAM (upgraded from 8 GiB). The
 # gateway stack (~13 containers incl. authentik server+worker, postgres, redis,

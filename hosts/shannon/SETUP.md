@@ -267,4 +267,4 @@ The native macOS AirPlay→Sonos/Chromecast bridge (`airupnp` + `aircast`, forme
 | `.env.template` | Template showing all environment variables needed by docker-compose.yml (reference only — the playbook generates the real `.env`) |
 | `setup.sh` | Automated helper script that walks through secret setup, vault encryption, and dry-run validation |
 | `SETUP.md` | This document |
-| `launchagents/com.shannon.gateway-backup.plist` | Daily 03:30 LaunchDaemon running `scripts/backup-gateway.sh` (targeted stack backup to `/Volumes/shannon-backup`) |
+| `launchagents/com.shannon.gateway-backup.plist` | Daily 03:30 LaunchDaemon running `scripts/backup-gateway.sh` (targeted stack backup to `/Users/labadmin/nas-backups`, fermi NFS share) |

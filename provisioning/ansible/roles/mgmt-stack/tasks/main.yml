@@ -71,6 +71,22 @@
       ansible.builtin.debug:
         msg: "{{ inventory_hostname }}: node={{ mgmt_deploy_node }} ref={{ mgmt_repo_branch }}{{ ' (PINNED — override; clear with scripts/ci-node-mode.sh ' ~ mgmt_deploy_node ~ ' --mode main)' if mgmt_repo_branch != 'main' else '' }}"
 
+    # --- 0a. Clone ownership guard ---------------------------------------------
+    # Converge plays run `become: true`, so every git write (fetch/reset/clone)
+    # below lands as root. Without this guard the first root-run fetch leaves
+    # root-owned files inside .git (packed refs, loose packs) and the node's
+    # own labadmin `git fetch` then fails with "Permission denied" — the 2027-01
+    # oppy incident. The repo dir must stay owned by the node's lab user;
+    # re-assert ownership before any git operation and after (idempotent).
+    - name: Re-assert lab-user ownership of the repo clone before git ops
+      ansible.builtin.file:
+        path: "{{ mgmt_repo_clone_dir }}"
+        state: directory
+        owner: "{{ labadmin_uid | default(1000) }}"
+        group: "{{ labadmin_gid | default(1000) }}"
+        recurse: true
+      become: true
+
     # --- 0b. Keep the bookkeeping deploy branch in step ----------------------
     # deploy/<node> is bookkeeping under v2 (its tip = last deployed state;
     # Portainer artifacts reference it). A mode=main converge means the node
@@ -273,6 +289,22 @@
     - name: Show container report
       ansible.builtin.debug:
         msg: "{{ container_report.stdout_lines | default(['(no containers)']) | join('\n') }}"
+
+    # --- 7. Ownership guard (post-git-ops) --------------------------------------
+    # The root-run fetch/reset/clone above may have re-created root-owned git
+    # objects (new refs, packs). Re-assert lab-user ownership of the whole clone
+    # so the node's own git/docker operations never hit "Permission denied"
+    # (the 2027-01 oppy incident). Cheap and idempotent; runs last so it also
+    # covers a first-run clone.
+    - name: Re-assert lab-user ownership of the converged clone
+      ansible.builtin.file:
+        path: "{{ mgmt_repo_clone_dir }}"
+        state: directory
+        owner: "{{ labadmin_uid | default(1000) }}"
+        group: "{{ labadmin_gid | default(1000) }}"
+        recurse: true
+      become: true
+
   when: mgmt_stack_enabled | bool
 
 - name: Stack convergence skipped for this host

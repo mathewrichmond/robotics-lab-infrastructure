@@ -59,7 +59,7 @@ The workload stack is deployed from `main` by the **`oppy-stack` GitOps workflow
 
 Hard rules for this file (violating any of them takes vLLM down on the next promote redeploy):
 
-- **No relative binds.** The workflow stages ONLY `hosts/oppy/docker-compose.yml`; a `./…` bind resolves against a nonexistent file, the deploy tears down the running project, then fails to create the new containers. Use `${LAB_REPO_DIR:-/home/labadmin/src/robotics-lab-infrastructure}/hosts/oppy/…` absolute paths (same as spark-902f). This exact mistake caused the 2026-10-06 incident (vLLM down from 09:50 until the binds were fixed).
+- **No relative binds.** The workflow stages ONLY `hosts/oppy/docker-compose.yml`; a `./…` bind resolves against a nonexistent file, the deploy tears down the running project, then fails to create the new containers. Use `${LAB_REPO_DIR:-/home/labadmin/robotics-lab-infrastructure}/hosts/oppy/…` absolute paths (same as spark-902f). This exact mistake caused the 2026-10-06 incident (vLLM down from 09:50 until the binds were fixed).
 - **No variables without a git-safe default** — no `.env` travels with a GitOps deploy (D3). Every `${VAR}` must carry a `:-default` where the default IS the production value.
 - **The Portainer edge agent is NOT in this stack** (D4). It lives in [agent-compose.yml](agent-compose.yml) as the separate `oppy-agent` project (container `oppy-portainer-edge-agent`). The live copy on the host is at `/home/labadmin/oppy-agent/`; deploy it with `docker compose -f agent-compose.yml up -d` from that directory.
 - **Pinned `container_name`s are the collision point** — only one project may manage `oppy_vllm`/`oppy_netdata`.
@@ -128,7 +128,7 @@ sudo mount -a
 ### Rebuild/verify the stack
 
 ```bash
-cd /home/labadmin/src/robotics-lab-infrastructure/hosts/oppy
+cd /home/labadmin/robotics-lab-infrastructure/hosts/oppy
 docker compose up -d --force-recreate     # project: oppy-stack (name pinned in the compose file)
 curl -fsS http://localhost:8000/v1/models
 ```

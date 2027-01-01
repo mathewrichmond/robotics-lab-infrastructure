@@ -341,6 +341,75 @@
     group: staff
     mode: '0644'
 
+# --- Converge-managed repo clone (peg-model v2, Gap A fix) ---------------------
+# boot-bringup.sh builds lab-registry + shannon-controller from a repo clone at
+# ~/robotics-lab-infrastructure (REPO_DIR default), and the GitOps env model
+# assumes every node has one — but this clone was historically UNMANAGED:
+# hand-edited on the host, drifting for months (the 2027-01 gateway debugging
+# found shannon's clone at a stale sha with uncommitted local edits invisible
+# to CI/GitOps). Mirror the mgmt-stack contract for the gateway host:
+#   - clone if missing
+#   - capture tracked drift as a timestamped patch next to the clone (repo is
+#     canonical; untracked files are NEVER touched)
+#   - fetch + hard reset to the node's pegs.env mode (main or a pin sha)
+# Sequencing: a reset DISCARDS live drift — safe only once drift has landed in
+# git (the 2026-12-31 nas-backups/Portainer-OIDC drift was landed via PR first).
+- name: Check for existing repo clone (shannon)
+  ansible.builtin.stat:
+    path: "{{ gateway_repo_clone_dir }}/.git"
+  register: gateway_repo_stat
+  become: true
+  become_user: "{{ gateway_user }}"
+
+- name: Clone lab repo (first time only)
+  ansible.builtin.git:
+    repo: "https://github.com/mathewrichmond/robotics-lab-infrastructure.git"
+    dest: "{{ gateway_repo_clone_dir }}"
+    version: main
+  become: true
+  become_user: "{{ gateway_user }}"
+  when: not gateway_repo_stat.stat.exists
+
+- name: Fetch origin/main (peg lookup + drift capture input)
+  ansible.builtin.command:
+    cmd: git -C "{{ gateway_repo_clone_dir }}" fetch origin main
+  become: true
+  become_user: "{{ gateway_user }}"
+  changed_when: false
+
+- name: Resolve shannon deploy mode from deployments/pegs.env
+  ansible.builtin.set_fact:
+    gateway_target_ref: >-
+      {{ (lookup('pipe',
+           'git -C ' ~ gateway_repo_clone_dir ~ ' show origin/main:deployments/pegs.env'
+           ~ ' 2>/dev/null | grep -E "^shannon=" | cut -d= -f2'
+           ~ ' | tr -d "[:space:]"') | default('', true) | trim) or 'main' }}
+
+- name: Capture local tracked drift before reset (repo is canonical)
+  ansible.builtin.shell: |
+    set -e
+    if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+      out="repo-drift-shannon-$(date +%Y%m%d-%H%M%S).patch"
+      git diff > "$out"
+      echo "drift captured to $(cd .. && pwd)/$out"
+    fi
+  args:
+    chdir: "{{ gateway_repo_clone_dir }}"
+  become: true
+  become_user: "{{ gateway_user }}"
+  changed_when: false
+
+- name: Hard reset repo clone to the shannon deploy mode
+  ansible.builtin.command:
+    cmd: git -C "{{ gateway_repo_clone_dir }}" reset --hard "{{ gateway_target_ref }}"
+  become: true
+  become_user: "{{ gateway_user }}"
+  register: gateway_clone_reset
+
+- name: Report the shannon clone convergence
+  ansible.builtin.debug:
+    msg: "shannon clone: node=shannon ref={{ gateway_target_ref }}{{ ' (PINNED — override; clear with scripts/ci-node-mode.sh shannon --mode main)' if gateway_target_ref != 'main' else '' }} at {{ gateway_repo_clone_dir }} -> {{ gateway_clone_reset.stdout | default('') | truncate(80) }}"
+
 # As labadmin, never root — see the "Install Colima via Homebrew" note above.
 - name: Ensure Colima daemon is running before deploying stack (restart if needed)
   ansible.builtin.shell: |
