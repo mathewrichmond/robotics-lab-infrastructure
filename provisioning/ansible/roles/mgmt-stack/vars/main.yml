@@ -39,9 +39,16 @@ mgmt_repo_url: "https://github.com/mathewrichmond/robotics-lab-infrastructure.gi
 #     --force-if-includes (which also refuses if the remote holds commits our
 #     HEAD never saw), and the push is best-effort with ignore_errors — the
 #     record of truth is pegs.env, not this branch.
+# GIT_SSH_COMMAND pins BatchMode but also DISCARDS ~/.ssh/config — so on a
+# node whose clone remote is ssh@github.com (the pre-existing fermi clone)
+# and whose root has no GitHub deploy key, the converge fetch died with
+# "Permission denied (publickey)" (real-converge run 53190207112; the
+# https-URL clones on spark/oppy never reached ssh at all). UserKnownHostsFile
+# keeps the mgmt-access host-key seed effective; IdentityFile lists the
+# candidate deploy keys so ssh actually offers them despite the config bypass.
 mgmt_git_env:
   GIT_TERMINAL_PROMPT: "0"
-  GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=10"
+  GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=10 -o UserKnownHostsFile=~/.ssh/known_hosts -i ~/.ssh/labadmin-maintenance -i ~/.ssh/ssh-key-LabAdmin-2026092001/id_ssh-key-LabAdmin-2026092001"
   GIT_ASKPASS: "/usr/bin/false"
 # Canonical per-host env file for GitOps-managed stacks (docs/gitops-central-ops-plan.md D3):
 # workload compose files declare a top-level `env_file:` pointing here, because
