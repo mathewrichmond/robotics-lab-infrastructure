@@ -43,12 +43,30 @@
       when: ne_install_needed | bool
 
     - name: Extract this release's published checksum
+      # check_mode: false so the extraction ALSO runs under --check: shell is
+      # a pure read here, and without it the checksum below renders empty in
+      # check mode and get_url rejects it ("The checksum format is invalid" —
+      # the laptop verify-converge failure that masked the real state).
       ansible.builtin.shell: >-
         set -o pipefail;
         awk '$2 == "{{ node_exporter_release }}.tar.gz" {print $1}'
         /tmp/node_exporter-{{ node_exporter_version }}.sha256sums.txt
       register: ne_sha_extract
       changed_when: false
+      check_mode: false
+      when: ne_install_needed | bool
+
+    - name: Assert the extracted checksum is a sha256 digest
+      # Names the failure instead of a cryptic get_url checksum-format error
+      # when the manifest lacks a line for this release artifact (e.g. the
+      # manifest download was skipped, or the release layout changed).
+      ansible.builtin.assert:
+        that:
+          - ne_sha_extract.stdout | default('') | trim is match('^[a-f0-9]{64}$')
+        fail_msg: >-
+          No sha256 line for {{ node_exporter_release }}.tar.gz in
+          /tmp/node_exporter-{{ node_exporter_version }}.sha256sums.txt —
+          check the manifest download and the release naming.
       when: ne_install_needed | bool
 
     - name: Download node_exporter release tarball (checksum-verified)
