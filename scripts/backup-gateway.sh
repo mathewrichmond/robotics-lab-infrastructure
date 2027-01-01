@@ -35,7 +35,10 @@
 #     colima/               colima.json VM spec (4CPU/20G/100G!) + template
 #   SHA256SUMS            checksums of all artifacts
 #
-# LAYOUT on the drive (BACKUP_DEST default /Volumes/shannon-backup):
+# LAYOUT on the drive (BACKUP_DEST default /Users/labadmin/nas-backups —
+# the fermi NFS share, mounted via /etc/fstab; the old local drive
+# /Volumes/shannon-backup is no longer used because launchd-spawned
+# processes cannot write the noowners APFS volume):
 #   shannon/
 #     manifest.json         run history + last ok/error
 #     20261005-103000/      ... one dir per run (see above)
@@ -53,7 +56,7 @@ set -euo pipefail
 
 # ---------------------------------------------------------------- config ----
 HOSTNAME_LBL="shannon"
-BACKUP_DEST="${BACKUP_DEST:-/Volumes/shannon-backup}"
+BACKUP_DEST="${BACKUP_DEST:-/Users/labadmin/nas-backups}"
 KEEP_RUNS="${KEEP_RUNS:-5}"
 LABADMIN_HOME="${HOME:-/Users/labadmin}"
 STACK_DIR="$LABADMIN_HOME/gateway-stack"
@@ -109,7 +112,10 @@ trap cleanup EXIT
 TS="$(date '+%Y%m%d-%H%M%S')"
 RUN_DIR="$DRIVE_SUB/$TS"
 mkdir -p "$RUN_DIR/dumps"
-chmod 700 "$RUN_DIR"
+# best-effort: NFS destinations may refuse mode changes (no ACL support),
+# so never let a chmod failure kill the run — the dest share is 0770 and
+# single-writer per host, which is protection enough.
+chmod 700 "$RUN_DIR" 2>/dev/null || true
 
 say "=== backup-gateway: run $TS starting (dest=$BACKUP_DEST, keep=$KEEP_RUNS) ==="
 STARTED=$(date +%s)
