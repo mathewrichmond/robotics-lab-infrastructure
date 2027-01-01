@@ -1,306 +1,294 @@
-# Gateway Backup & Restore (shannon)
+# Lab Backup & Restore
 
-Targeted daily backup of the shannon gateway stack to the external drive
-(`/Volumes/shannon-backup`), plus the full restore runbook for every failure
-mode observed or possible on this machine.
+Targeted nightly backup of **only the critical, non-recreatable user data** on
+every lab host, into a single sink: fermi's `/volume1/lab-backups` NFS export.
+Plus the restore runbook for every failure mode observed or possible.
 
-**Origin**: on 2026-10-04 the Mac system volume filled up (100%), the I/O
-pressure corrupted the Colima VM's virtual disk, and every VM-local file was
-destroyed (all NPM TLS material, certbot state, `/etc` customizations,
+**Origin**: on 2026-10-04 the shannon Mac system volume filled up (100%), the
+I/O pressure corrupted the Colima VM's virtual disk, and every VM-local file
+was destroyed (all NPM TLS material, certbot state, `/etc` customizations,
 Portainer/UPSnap/etc. *VM-local* bind paths). Recovery required an Alpine-ISO
 rescue VM + a 1.5-day rebuild. This document exists so the next incident is a
 30-minute restore, not a project.
 
+**2026-12-31 rearchitecture**: the old scheme backed shannon to a local
+`/Volumes/shannon-backup` drive and nothing else was backed up automatically.
+The new scheme (a) fixes shannon's broken destination — launchd processes
+cannot write the `noowners` APFS volume, so the target moved to the fermi NFS
+share at `/Users/labadmin/nas-backups` — and (b) extends the same contract to
+fermi, spark, and oppy. Design principle: **back up actual user data only** —
+container images, model weights, and datasets are either re-pullable or
+already NAS-resident, so they are deliberately excluded to keep runs small
+(~900 MB–11 GB per host) and fast.
+
 ---
 
-## 1. Why not Time Machine
+## 1. Topology
 
-The external drive (`shannon-backup`, 500GB APFS) is **dedicated to this
-scheme, not Time Machine**, deliberately:
-
-1. **TM snapshots the whole system volume**, including the ~100GB sparse
-   Colima VM disk(s). On a disk-constrained Mac that fills the drive with
-   data that is *worse than useless* (a snapshot of a corrupted VM disk is
-   what happened to us).
-2. **TM snapshots of running databases are inconsistent.** authentik's
-   Postgres and NPM's MariaDB run *inside the VM*; a file-level snapshot of
-   their data dirs can be unrestoreable. This scheme takes **live logical
-   dumps** instead.
-3. The durable state is small and well-known (~1GB). Targeted backups are
-   fast (73s), checksummed, and each artifact has a known restore command.
-
-> If Time Machine is ever configured on this machine (e.g. for the Mac's own
-> system volume), **exclude the Colima state**:
-> `sudo tmutil addexclusion /Users/labadmin/.colima`
-
-## 2. What is backed up
-
-One run = one timestamped directory under `/Volumes/shannon-backup/shannon/`:
-
-| Artifact | What | Source | Why this form |
-|---|---|---|---|
-| `volumes.tar.gz` (~280MB) | **all 7 named docker volumes** (NPM MariaDB, Portainer, Portainer edge, Prometheus, UPSnap ×2) | `docker run` alpine tar over read-only volume mounts, same format as the 2026-10-04 rescue tar | Volumes are the real durable state; a raw tar restores them exactly |
-| `dumps/authentik.sql.gz` | goauthentik **live `pg_dump`** | `docker exec authentik_postgres` | Consistent, restorable, smaller than the data volume |
-| `dumps/npm-mariadb.sql.gz` | NPM **live `mariadb-dump --all-databases`** (proxy hosts, certs, users, tokens, setting) | `docker exec gateway_npm_db` | Same as above |
-| `dumps/vault.snapshot` | **`vault operator raft snapshot`** (consistent) | `docker exec core_vault` | Raw vault.db copies while running are *not* safe; raft snapshots are |
-| `macstate/gateway-data/` | **`~/gateway-data/`** (durable Mac virtiofs) — Vault raft, NPM config/data/letsencrypt, authentik pg/redis, homebridge, and `vault-unseal-keys.json` (root token + unseal shares) | rsync | The 2026-10-05 durable-storage move put ALL critical bind state here on the Mac system volume (survives VM recreate); this is the single most important artifact in the backup |
-| `macstate/gateway-stack/` | **`~/gateway-stack`** — `.env` (all service secrets), `docker-compose.yml`, `boot-bringup.sh`, `auto_unseal.py`, code-server config/workspaces (584MB of user data), prometheus config, local backups | rsync | The stack dir is the bringup root |
-| `macstate/mcp/` | `~/mcp` — lab-mcp-server source (build context) | rsync | Rebuildable but painful; cheap to keep |
-| `macstate/repo/` | `~/robotics-lab-infrastructure` (also on GitHub) | rsync | Local insurance if disk dies before a push |
-| `macstate/colima/` | `~/.colima/_store/colima.json` + `_templates/default.yaml` | cp | **The VM spec** (4CPU/20GiB/100GiB) — a bare `colima start` after `colima delete` silently uses the 2CPU/2GiB template |
-| `SHA256SUMS` | checksums of all artifacts | shasum | verified at backup time and restorable-time |
-
-Plus `manifest.json` (run history, `last_ok`) at `/Volumes/shannon-backup/shannon/`.
-
-**Retention**: last **5** runs (≈5GB). Older runs are deleted automatically.
-A run takes ~73s and ~1.1GB; local staging is only the ~280MB volume tar,
-deleted before exit.
-
-**NOT backed up** (and why that's OK):
-- Docker *images* (13 registry pulls + 2 local builds) — re-pull/rebuild in ~10 min per `docs/gateway-manual.md`; the local build contexts *are* backed up (`mcp/`, `gateway-stack/code-server.Dockerfile`).
-- VM-local bind dirs under `/var/gateway-data/*` *inside the VM* (UPSnap's old bind path, NPM's `/data` non-volume bits) — they are decoys; real state is in the named volumes (backed up) and Mac-side dirs (backed up).
-
-## 3. Running backups
-
-```bash
-# any of these, from the shannon Mac:
-/Users/labadmin/robotics-lab-infrastructure/scripts/backup-gateway.sh
-~/robotics-lab-infrastructure/scripts/labctl.sh backup
+```
+                 ┌────────────────────────────────────────────┐
+                 │  fermi NAS (192.168.0.148)                 │
+                 │  /volume1/lab-backups   <- NFS export      │
+                 │    shannon/   spark/   oppy/   fermi/      │
+                 │    <each: manifest.json + 5 run dirs>      │
+                 └───────▲────────▲────────▲────────▲─────────┘
+        NFS (fstab)      │        │        │        │ local writes
+   ┌─────────────────────┴────────┴────────┴────────┴─────────┐
+   │ shannon (.15)       /Users/labadmin/nas-backups  03:30   │
+   │ fermi    (.148)     /volume1/lab-backups         02:30   │
+   │ spark    (.163/.166) /mnt/lab-backups            03:15   │
+   │ oppy     (.17/.52)  /mnt/lab-backups             03:45   │
+   └──────────────────────────────────────────────────────────┘
 ```
 
-- **Schedule**: daily 03:30 via LaunchDaemon `com.shannon.gateway-backup`
-  (one-time install, needs sudo — see below).
-- If the drive isn't mounted the script logs `SKIP` and exits 0.
-- Log: `~/gateway-stack/logs/backup.log`. Manifest: `manifest.json`.
-- Custom dest/retention: `BACKUP_DEST=/other/mount KEEP_RUNS=7 scripts/backup-gateway.sh`.
+- The export is defined in
+  [`provisioning/ansible/group_vars/storage.yml`](../provisioning/ansible/group_vars/storage.yml)
+  (`fermi_directories: /volume1/lab-backups` mode 0770) and rendered into the
+  ADM-managed exports file by the guarded block in
+  [`templates/nfs-exports.j2`](../provisioning/ansible/templates/nfs-exports.j2)
+  — ADM owns that file, so the block is guarded against being clobbered.
+- Export options: `all_squash→labadmin(1000:1000)`. **Consequence:** root on
+  a client cannot `chown` staged files — every client rsync uses
+  `--no-owner --no-group` (openrsync on shannon: the `-g`/`-o` flag handling
+  in `backup-gateway.sh`). This bit us twice; keep it.
+- Clients mount per the host convention: shannon via `/etc/fstab` NFS entry;
+  spark/oppy via systemd automount (`x-systemd.automount`,
+  `idle-timeout=300`) — the automount unit name escapes dashes as `\x2d`,
+  e.g. `systemctl start 'mnt-lab\x2dbackups.automount'`.
 
-### One-time LaunchDaemon install (sudo required)
+## 2. What is backed up per host
 
-```bash
-sudo cp ~/robotics-lab-infrastructure/hosts/shannon/launchagents/com.shannon.gateway-backup.plist /Library/LaunchDaemons/
-sudo launchctl bootstrap system /Library/LaunchDaemons/com.shannon.gateway-backup.plist
-```
+One run per host = one timestamped directory under
+`<sink>/<host>/<YYYYmmdd-HHMMSS>/` with a `SHA256SUMS` sidecar; a rolling
+`<sink>/<host>/manifest.json` lists runs and `last_ok`; retention keeps the
+last **5** runs. All scripts support `--check` (preconditions), `--run`, and
+`--install` (schedule). Logs: `<sink>/<host>-backup.log`.
 
-Verify: `launchctl print system/com.shannon.gateway-backup | grep -E 'state|last exit'`
-Test now: `sudo launchctl kickstart system/com.shannon.gateway-backup`
+### shannon — `scripts/backup-gateway.sh` (LaunchDaemon, daily 03:30)
 
-**Known issue (2026-12-31, unresolved):** the daemon currently fails with
-`FATAL: backup drive /Volumes/shannon-backup is not writable`. Root cause is
-NOT the user context: the backup volume (APFS, `noowners`, on the internal
-boot-disk container) is write-blocked for ALL launchd-spawned processes by
-macOS, as both root and `labadmin` (probe-verified), while interactive SSH
-sessions write it fine. The plist's `UserName=labadmin` pin (PR #130) did not
-fix it and a `UserName` change cannot. See the 2026-12-31 addendum in
-docs/incidents/2026-12-21-portainer-control-plane-wipe.md for the probe
-evidence and candidate fixes. A working alternative until then: run the
-backup manually (`scripts/backup-gateway.sh`) from an interactive session, or
-point it at a non-`/Volumes` target via `BACKUP_DEST=`. If a plist change is
-ever made, `sudo cp` it to `/Library/LaunchDaemons/` again and
-`sudo launchctl bootout system/com.shannon.gateway-backup` before re-`bootstrap`
-— a running daemon keeps the old definition until then.
+| Artifact | What |
+|---|---|
+| `macstate/gateway-data/` | **the most important artifact**: Vault raft + unseal keys, NPM config/data/letsencrypt, authentik pg/redis, homebridge |
+| `macstate/gateway-stack/` | `.env` (all service secrets), compose, `boot-bringup.sh`, code-server workspaces, prometheus config |
+| `macstate/mcp/`, `macstate/repo/` | lab-mcp-server source, this repo (insurance before push) |
+| `macstate/colima/` | `colima.json` VM spec (4CPU/20G/100G) + template |
+| `dumps/authentik.sql.gz`, `dumps/npm-mariadb.sql.gz` | live logical dumps (file copies of running DBs are unrestoreable) |
+| `dumps/vault.snapshot` | `vault operator raft snapshot` (the only consistent vault copy) |
 
-## 4. Disk hygiene (the actual root cause)
+Dest: `BACKUP_DEST=/Users/labadmin/nas-backups` (fermi NFS via fstab).
+`volumes.tar.gz` is skipped since the 2026-12-21 durable-volume migration
+(state lives in `gateway-data` host binds now).
 
-The corruption was caused by the **Mac** system volume hitting 100% full
-(free space was 356MiB). The Colima VM's virtual disk sits on that volume.
+### fermi — `scripts/backup-fermi.sh` (root cron, daily 02:30)
 
-- `boot-bringup.sh` now logs a WARN at every boot when free space is <10GB
-  (critical <5GB) — check `~/gateway-stack/logs/boot.log` after reboots.
-- Usual local hogs: `~/gateway-stack/services/code-server/config`
-  (584MB, growing workspaces), `~/.colima/_lima/**` (the VM disks — do NOT
-  "clean" these; they *are* the stack's data disk), `~/Library/Caches`.
-- The external drive is there so you can be aggressive: a backup run +
-  `docker system prune -af` + image re-pull is a safe way to shed VM disk
-  growth.
-- If free space ever drops below ~5GB: stop non-essential containers, run a
-  backup, then prune. **Never let the system volume fill up.**
+| Artifact | What |
+|---|---|
+| `dumps/grafana.sql.gz` | live `pg_dump` (grafana db: mlflow tracking + pgadmin state) |
+| `dumps/litellm.sql.gz` | live `pg_dump` (gateway keys, telemetry, spend) |
+| `dumps/postgres-globals.sql.gz` | `pg_dumpall --globals-only` (roles — note the live superuser is `labadmin`, NOT `postgres`) |
+| `dumps/npm-mariadb.sql.gz` | live `mariadb-dump --all-databases` (NPM) |
+| `minio/` | `mc mirror` of MinIO buckets via the S3 API (raw file copies of a running MinIO data dir are unsafe) |
 
-## 5. Restore runbook
+ADM has **no bash anywhere** — the script is strict POSIX sh and re-execs
+itself into the `postgres:16-alpine` image for the `--run` steps (see the
+script header for the mount/path details: `/usr/local` is a symlink into
+`/volume1/.@plugins`, so the docker CLI is only reachable by mounting that
+path into the container). `--install` self-copies to
+`/var/backups/backup-fermi.sh` and writes the root cron.
 
-All restores are from the newest run: `LATEST=$(ls -1d /Volumes/shannon-backup/shannon/[0-9]* | tail -1)`
-Always `cd "$LATEST" && shasum -a 256 -c SHA256SUMS` first.
+### spark — `scripts/backup-spark.sh` (root cron, daily 03:15)
 
-### 5.1 A file/dir was lost or corrupted on the Mac (e.g. `.env`, code-server workspace)
+| Artifact | What |
+|---|---|
+| `open-webui.tar.gz` | `/var/infra-data/open-webui`: `webui.db` (SQLite: users, chats, keys — quiesced via `sqlite3 .backup`, container fallback), uploads, vector_db |
+| `vector-checkpoints.tar.gz` | `/home/labadmin/.local/state/vector-checkpoints` |
 
-```bash
-cp -p $LATEST/macstate/gateway-stack/.env ~/gateway-stack/.env
-# or a whole tree:
-rsync -a $LATEST/macstate/gateway-stack/services/code-server/ ~/gateway-stack/services/code-server/
-```
+`--install` self-copies to `/usr/local/sbin/backup-spark.sh`.
 
-### 5.2 A database is corrupt or a rule was lost (NPM / authentik / Vault)
+### oppy — `scripts/backup-oppy.sh` (root cron, daily 03:45)
 
-Start the stack normally (missing data dirs just get recreated), then load the dump into the *empty* store:
+| Artifact | What |
+|---|---|
+| `openhands.tar.gz` | the whole `/home/labadmin/gateway-stack/services/openhands` dir: `state/` (sessions, settings, `.jwt_secret`, `secrets.json`), `home/`, `mcpconfig/`, `git-credentials/`, `agent-tools/` |
 
-```bash
-# NPM: stop the proxy, clear the db volume, load, restart
-docker stop gateway_proxy
-docker rm -f gateway_npm_db
-docker volume rm gateway-stack_npm_db_data
-gunzip -c $LATEST/dumps/npm-mariadb.sql.gz | docker exec -i gateway_npm_db mariadb -uroot -p'$(grep NPM_DB_ROOT_PASSWORD ~/gateway-stack/.env | cut -d= -f2)'
-docker start gateway_proxy   # NPM recreates the db container? No — recreate via compose:
-# (simpler) restore the volume instead (see 5.3); SQL restore is the fallback
+Session logs are actively appended by openhands-runtime containers, so the
+script rsyncs to **local** staging first and tars the stable copy (tarring a
+changing tree can capture torn files). `--install` self-copies to
+`/usr/local/sbin/backup-oppy.sh`.
 
-# authentik: wipe the pg data volume, create db, psql the dump
-# (only if the pg data volume itself is bad — prefer volume restore 5.3)
+### Deliberately NOT backed up
 
-# Vault: only if vault.db is bad — restore from snapshot on a FRESH data dir:
-#   docker stop core_vault; remove the vault data volume/dir;
-#   start core_vault unsealed-init'd? NO — instead: start sealed, then
-docker exec -e VAULT_ADDR=http://127.0.0.1:8200 core_vault vault operator raft snapshot restore /tmp/s.snap
-# (copy the snapshot into the container first with docker cp; requires the
-#  cluster to be in its initialized state — for total Vault loss, prefer the
-#  raw data dir from the volume tar in 5.3, which contains vault.db + raft/)
-```
+| Data | Why it's OK |
+|---|---|
+| fermi `/volume1/model-mgr/weights` (128G) | HF-cache re-downloadable (`hf download`) |
+| All container images | Re-pull from the lab registry / rebuild (~10 min per host) |
+| `/mnt/datasets`, `/mnt/nas` (spark), dataset-library | Already NAS-resident (fermi is the copy) |
+| kalman (MacBook) | Not in the nightly system; covered by manual tarballs (see §6) |
 
-In practice: **prefer the volume tar (5.3)**; SQL/snapshot restores are for
-surgical single-store fixes.
-
-### 5.3 The Colima VM is dead/corrupted, Mac is fine (the 2026-10-04 scenario)
+## 3. Running and verifying
 
 ```bash
-# 0. If the VM still has live data you haven't backed up, RESCUE FIRST:
-#    (Alpine ISO + qemu boot of the datadisk; the ISO now lives on the
-#    backup drive: /Volumes/shannon-backup/rescue-kit/vol-rescue/alpine.iso)
-#    see 5.5 for the rescue procedure.
+# per-host manual runs
+ssh shannon        'scripts/backup-gateway.sh'                     # interactive OK
+ssh fermi-labadmin 'sudo sh /var/backups/backup-fermi.sh --run'
+ssh spark-labadmin 'sudo sh /usr/local/sbin/backup-spark.sh --run'
+ssh oppy-labadmin  'sudo sh /usr/local/sbin/backup-oppy.sh --run'
 
-# 1. Nuke the broken VM
-colima delete -f
-
-# 2. Rebuild with the EXACT spec (bare `colima start` uses the 2CPU/2GiB
-#    template — this is the #1 gotcha). Spec also backed up in
-#    $LATEST/macstate/colima/colima.json
-#    NOTE: `colima delete` (without --data) wipes the VM ROOT disk, which holds
-#    /var/gateway-data/* (Vault raft store, NPM config/data/letsencrypt,
-#    authentik pg data — all bind-mounted from the VM root). The 100GB DOCKER
-#    DATA disk (named volumes, images, stopped containers) is PRESERVED.
-#    Bridged networking requires the flags below at creation time; a post-hoc
-#    edit of ~/.colima/default/colima.yaml does NOT stick (it is regenerated).
-colima start --cpu 4 --memory 20 --disk 100 --root-disk 20 --arch x86_64 \
-             --network-mode bridged --network-address --network-interface en0
-
-# 3. Restore the volumes (all 7) into the fresh VM's docker
-LIMA_HOME=$HOME/.colima/_lima limactl shell colima -- sudo sh -c '
-  mkdir -p /var/lib/docker/volumes
-  tar xzf /Users/labadmin/gateway-stack/backups/volumes-latest.tar.gz -C /var/lib/docker/volumes
-  chown -R 0:0 /var/lib/docker/volumes'
-# (copy $LATEST/volumes.tar.gz to ~/gateway-stack/backups/volumes-latest.tar.gz first;
-#  the Mac home is virtiofs-mounted at the same path inside the VM)
-
-# 4. Re-pull/rebuild images (see gateway-manual "Docker Infrastructure")
-
-# 5. Bring the stack up
-bash ~/gateway-stack/boot-bringup.sh
-
-# 6. If any single store came up bad, do the surgical restore from 5.2.
+# health check (from fermi, which owns the sink)
+ssh fermi-labadmin 'for h in shannon spark oppy fermi; do
+  echo "== $h"; grep last_ok /volume1/lab-backups/$h/manifest.json
+done'
 ```
 
-### 5.3a Incident log: 2026-10-05 bridged-mode recreate wiped /var/gateway-data
+- Each script is idempotent and lock-guarded (`<sink>/<host>/.lock`, stale
+  after 2 h). Schedules are staggered (02:30 fermi → 03:15 spark → 03:30
+  shannon → 03:45 oppy) so the sink is never hammered by four hosts at once.
+- Logs: `<sink>/<host>-backup.log`. A failed run exits non-zero and the log
+  catches the `FATAL:` line.
+- **Restore confidence test** (do this periodically):
 
-The 2026-10-05 switch to bridged mode required recreating the Colima VM
-instance, which **wiped the VM root disk** — every bind-mounted store under
-`/var/gateway-data/*` was lost (Vault raft files, NPM `config`/`data`/
-`letsencrypt`, authentik Postgres data (bind, NOT a named volume), NPM's JWT
-keypair at `data/keys.json`). The docker data disk survived: named volumes
-(NPM MariaDB `npm_db_data`, UPSNap SQLite `upsnap_data`), images, and stopped
-containers.
+```bash
+# verify checksums of the newest run
+ssh spark-labadmin 'cd $(ls -1d /mnt/lab-backups/spark/[0-9]* | sort | tail -1) && sha256sum -c SHA256SUMS'
+# spot-check a dump (note: fermi BusyBox sha256sum has no --quiet; use -c -s)
+ssh fermi-labadmin 'cd /volume1/lab-backups/fermi && d=$(ls -1 [0-9]* | sort | tail -1) &&
+  gzip -dc $d/dumps/litellm.sql.gz | head -5'
+```
 
-Recovery performed (sources: `$LATEST=/Volumes/shannon-backup/shannon/20261005-133343`
-plus the 2026-09-16 raw Vault capture in `~/gateway-stack/backups/`):
+## 4. Restore runbooks (per host)
 
-- **Vault:** restored the Sep-16 raw raft store (`vault.db` + `raft/raft.db`,
-  byte-exact MD5-verified) into the fresh bind mount, then layered the Oct-5
-  13:34 snapshot on top — **Vault 2.x CLI: `vault operator raft snapshot restore`**
-  (the 1.x `vault operator snapshot restore` path no longer exists). Unseal via
-  `auto_unseal.py` (3-of-5 shares from `vault-unseal-keys.json`).
-- **Authentik:** recreated the Postgres container, loaded `dumps/authentik.sql.gz`
-  into the empty DB (`6 users, 2 outposts` verified).
-- **NPM:** MariaDB named volume survived (rules/certs/tokens rows intact), but:
-  - `/data/keys.json` (the JWT keypair NPM signs API tokens with) was wiped →
-    NPM regenerated it → **every previously issued NPM API token is dead** —
-    re-issue `NPM_API_TOKEN` in `~/gateway-stack/.env` (admin login →
-    `/tokens?expiry=365d` on the backend `:3000`).
-  - Admin password hash was in the surviving DB, but the *plaintext* is
-    single-use-recoverable; this time it was reset directly via SQL
-    (argon2 hash of the new password into `user.password`, new password saved
-    to a 0600 file on the Mac).
-  - Wiped `/etc/letsencrypt` (ACME state + issued PEMs) → manually re-ran the
-    letsencrypt DNS challenge for `npm-1` (Cloudflare provider, certbot inside
-    the NPM container), `chown -R 1000:1000 /etc/letsencrypt`, then no-op PUTs
-    on all proxy hosts to regenerate the 14 vhost confs.
-- **Bridged WoL:** with the VM on the lab VLAN, in-VM UDP:9 magic packets were
-  captured on the Mac's en0 — see `docs/upssnap-power-monitoring.md` update note.
+All restores start from the newest run: `LATEST=$(ls -1d <sink>/<host>/[0-9]* | sort | tail -1)`
+and always verify `sha256sum -c SHA256SUMS` (or `shasum -a 256 -c` on macOS)
+first.
 
-> **RESOLVED (same night, 2026-10-05).** The root cause — critical bind state
-> living on the **ephemeral 20GB VM root disk** (`/var/gateway-data/*`) — is
-> fixed by moving ALL durable gateway data to **`/Users/labadmin/gateway-data/`
-> on the Mac system volume** (shared into the VM via virtiofs). The VM is now
-> fully disposable: `colima delete`/corruption/recreate no longer loses Vault,
-> NPM, authentik, or homebridge state. Unseal keys consolidated to
-> `~/gateway-data/vault-unseal-keys.json`; the colima LaunchDaemon + every
-> `colima start` now passes the full spec (`--disk 100 --root-disk 20 --arch
-> x86_64 --network-address`); `bringup-gateway` re-unseals after any bring-down.
-> `/var/gateway-data` (Mac + VM) is deprecated and kept only as rollback.
-> See `docs/gateway-manual.md` (Durable storage + Key Configurations).
+### 4.1 shannon: Mac rebuilt, VM dead/corrupted
 
-### 5.4 Total Mac disk failure (new Mac, same account)
-
-New Mac → same macOS user → install Colima (vz) → steps 2–6 of 5.3, then:
+The full Colima-rebuild + restore procedure remains authoritative for VM
+mechanics: recreate the VM with the EXACT spec from
+`$LATEST/macstate/colima/colima.json` (`--cpu 4 --memory 20 --disk 100
+--root-disk 20 --network-mode bridged --network-address` — a bare
+`colima start` silently uses the 2CPU/2GiB template), then:
 
 ```bash
 rsync -a $LATEST/macstate/gateway-stack/ ~/gateway-stack/
-rsync -a $LATEST/macstate/gateway-data/ ~/gateway-data/   # durable Mac virtiofs data (Vault/NPM/authentik/homebridge + unseal keys)
-rsync -a $LATEST/macstate/mcp/ ~/mcp/
-rsync -a $LATEST/macstate/repo/ ~/robotics-lab-infrastructure/
-cp $LATEST/macstate/colima/colima.json ~/.colima/_store/         # before `colima start` if you want colima to remember the spec
-# rebuild the two local images (lab-mcp-server, lab-code-server), then boot-bringup
-# re-install the LaunchDaemons from repo hosts/shannon/launchagents + the homebridge plist
+rsync -a $LATEST/macstate/gateway-data/  ~/gateway-data/    # vault/NPM/authentik/homebridge + unseal keys
+rsync -a $LATEST/macstate/mcp/           ~/mcp/
+cp    $LATEST/macstate/colima/colima.json ~/.colima/_store/
+bash ~/gateway-stack/boot-bringup.sh                        # unseals vault, brings up stack
+# then re-install the LaunchDaemons from hosts/shannon/launchagents + homebridge plist
 ```
 
-### 5.5 Rescuing a still-live but corrupted VM disk (data not yet backed up)
+Surgical single-store restores: Vault ← `dumps/vault.snapshot` (copy into the
+container with `docker cp`, then `vault operator raft snapshot restore` —
+the Vault 2.x path); NPM/authentik ← the SQL dumps loaded into freshly
+recreated containers. NPM's JWT keypair (`data/keys.json`) lives in
+`macstate/gateway-data/` — after any restore, previously issued NPM API
+tokens survive only if that tree was restored.
 
-The procedure that worked on 2026-10-04 (kit: `/Volumes/shannon-backup/rescue-kit/vol-rescue/`):
+### 4.2 fermi: a database is corrupt
 
 ```bash
-colima stop
-# find the data disk: ~/.colima/_lima/colima/disk (root disk: disk-1)
-qemu-system-x86_64 -m 4G -smp 2 -boot order=d \
-  -cdrom /Volumes/shannon-backup/rescue-kit/vol-rescue/alpine.iso \
-  -drive file=$HOME/.colima/_lima/colima/disk,if=virtio,format=raw \
-  -netdev user,id=n0 -device virtio-net-pci,netdev=n0 -nographic -no-reboot
-# in the rescue VM:
-ip addr add 10.0.2.15/24 dev eth0 && ip route add default via 10.0.2.2
-echo "nameserver 10.0.2.3" > /etc/resolv.conf
-mkdir /mnt/dd && mount /dev/vda1 /mnt/dd     # ext4, LABEL=lima-colima (NOT LVM)
-# copy what you need: docker volumes at /mnt/dd/var/lib/docker/volumes/
-tar czf /mnt/dd/volumes-rescue.tar.gz -C /mnt/dd/var/lib/docker/volumes .
-# then exit, colima delete, and continue at 5.3 step 2 with this tar
+# restore = load the dump INSIDE the running container:
+gzip -dc /volume1/lab-backups/fermi/<TS>/dumps/grafana.sql.gz \
+  | sudo docker exec -i nas_postgres psql -U labadmin -d grafana
+# (same pattern for litellm — substitute the db name)
 ```
 
-## 6. Credential map after a restore
+Roles/ownership come from `dumps/postgres-globals.sql.gz`
+(`psql -U labadmin -f -`). NPM: same pattern with
+`mariadb -uroot -p...` (password from `/var/lab/gitops/fermi.env`). MinIO:
+`mc mirror` the `minio/` dir back into a fresh server (buckets must be
+pre-created).
 
-| Secret | After restore it lives in |
-|---|---|
-| Vault root token + unseal shares | `~/gateway-stack` → no: `~/gateway-data/vault-unseal-keys.json` (durable Mac virtiofs; macstate `macstate/gateway-data/`) → restored to `~/gateway-data/` |
-| All service tokens/passwords (NPM, Portainer, authentik, UPSnap, code-server, MCP) | `~/gateway-stack/.env` (macstate) — **note**: Vault tokens are 720h — if a restore is >30 days old, mint a fresh one via root token (see repo memory note) |
-| NPM admin password | `~/tmp-ops/npm_newpw.txt` pattern — if lost, reset via bcrypt UPDATE in the restored MariaDB (`/tmp/npm_pw_reset` pattern in repo memory) |
-| Cloudflare DNS-01 token (NPM cert renewal) | Inside the NPM DB itself (`certificate.meta`) — covered by both the volume tar and the mariadb dump |
-| Colima VM spec | `macstate/colima/colima.json` (or just the flags in 5.3) |
+### 4.3 spark: open-webui data loss
 
-## 7. Maintenance
+```bash
+ssh spark-labadmin 'docker stop spark_webui &&
+  sudo tar -xzf /mnt/lab-backups/spark/<TS>/open-webui.tar.gz \
+    -C /var/infra-data/open-webui &&
+  sudo chown -R 1000:1000 /var/infra-data/open-webui &&
+  docker start spark_webui'
+```
 
-- Watch: `cat /Volumes/shannon-backup/shannon/manifest.json` (`last_ok` should be <24h old).
-- Periodically test restore confidence: restore one dump into a scratch
-  container, or at minimum `gunzip -c $LATEST/dumps/*.sql.gz | head`.
-- The `alpine:3.21` image used for volume tars is pulled on demand if absent.
-- If you add a new named volume to the gateway stack, it is picked up
-  automatically (the script matches `gateway-stack_*` / `gateway_stack_*`).
-- **Cloudflare DNS API token rotation** (cert renewal DNS-01): the live
-  credential is the certbot creds file — host path
-  `~/gateway-data/nginx/letsencrypt/credentials/credentials-1` on shannon,
-  mounted `/etc/letsencrypt/credentials/credentials-1` in the gateway_proxy
-  container (the NPM DB's `certificate.meta` copies are regenerated on each
-  challenge). To rotate: mint a new zone-scoped DNS:Edit token in Cloudflare
-  → overwrite the creds file with `dns_cloudflare_api_token=<new>` (chmod
-  600) → renew a test cert (or no-op PUT a proxy host) to confirm → revoke
-  the old token. No repo file ever contains the token value.
+### 4.4 oppy: openhands state loss
+
+```bash
+ssh oppy-labadmin 'docker stop oppy_openhands &&
+  sudo tar -xzf /mnt/lab-backups/oppy/<TS>/openhands.tar.gz \
+    -C /home/labadmin/gateway-stack/services/openhands &&
+  docker start oppy_openhands'
+```
+
+`secrets.json` / `.jwt_secret` are inside the archive — sessions re-encrypt
+with the same keys after restore.
+
+### 4.5 fermi total loss (NAS dead)
+
+fermi is the sink for everything, so a total fermi loss also loses the
+others' backups. Recovery order: (1) rebuild/replace the NAS, (2) restore
+shannon from an offsite copy **if one exists** (see §5 — currently a
+documented gap), (3) re-run every host's backup script immediately so fresh
+state lands on the new sink, (4) hosts keep running from their live data —
+only the *backups* are lost, not the primaries, except for fermi's own data
+which must come from whatever the last external copy was (kalman tarballs,
+or the offsite copy once it exists).
+
+## 5. Offsite copy — GAP (blocked on destination choice)
+
+fermi is RAID1 + btrfs snapshots, but it is still a single site. The plan
+(unchanged from the 2026-12-31 design): an **encrypted** copy of the critical
+set (<11 GB — the four hosts' run dirs) pushed to a cheap offsite target
+(Backblaze B2 / S3-compatible / second NAS). Nothing is deployed yet: the
+destination is an open user decision, and no cloud tooling (restic/rclone)
+exists on any host yet. When chosen: install restic on fermi, init an
+encrypted repo against the target, add a root cron that backs up
+`/volume1/lab-backups` into it, store creds in Vault
+(`secret/lab/backup-offsite`), and close this section.
+
+## 6. kalman (user MacBook)
+
+Not part of the nightly system by design (it is a laptop, not a server).
+The 2026-12-31 pre-thermal-paste archive (`kalman-pre-thermal-20261231.tar.gz`,
+12G: src, data, dotfiles, .ssh, keychain) is verified on shannon, fermi, and
+the private `robo-world` GitHub repo. **Going forward: set up Time Machine**
+(kalman has no server-side counterpart in this scheme).
+
+## 7. Why not Time Machine (shannon) — retained rationale
+
+1. **TM snapshots the whole system volume**, including the ~100GB sparse
+   Colima VM disk(s) — a snapshot of a corrupted VM disk is worse than
+   useless (that is exactly what happened on 2026-10-04).
+2. **TM snapshots of running databases are inconsistent.** This scheme takes
+   live logical dumps + a raft snapshot instead.
+3. The durable state is small and well-known; targeted backups are fast,
+   checksummed, and every artifact has a known restore command (§4).
+
+> If Time Machine is ever configured on shannon, **exclude the Colima state**:
+> `sudo tmutil addexclusion /Users/labadmin/.colima`
+
+## 8. Disk hygiene (the actual root cause of 2026-10-04)
+
+The corruption was caused by the **Mac** system volume hitting 100% full.
+The Colima VM's virtual disk sits on that volume.
+
+- `boot-bringup.sh` logs a WARN at every boot when free space is <10GB
+  (critical <5GB) — check `~/gateway-stack/logs/boot.log` after reboots.
+- Usual local hogs: code-server workspaces, `~/.colima/_lima/**` (the VM
+  disks — do NOT "clean" these; they *are* the stack's data disk),
+  `~/Library/Caches`.
+- **Never let the shannon system volume fill up.**
+
+## 9. Known-issues history (do not re-litigate)
+
+- **`noowners` APFS volumes block launchd writes (2026-12-31, root-caused).**
+  macOS TCC/SIP denies launchd-spawned processes writes to `noowners` volumes
+  on the internal boot-disk container, while interactive sessions write fine.
+  A `UserName` plist change cannot fix it. This is why shannon's backup dest
+  moved off `/Volumes/shannon-backup` to the fermi NFS share. The old drive
+  is still fine for *interactive* copies (rescue kit, kalman tarballs).
+- **NFS all_squash breaks rsync `-a` from root.** Every client-side rsync to
+  the sink must drop ownership preservation (`--no-owner --no-group` on
+  spark/oppy/fermi; the openrsync flag set on shannon). Symptom: hundreds of
+  `chown: Operation not permitted` + rsync exit 23.
+- **fermi has no bash.** All fermi scripts are POSIX sh; validate with both
+  `sh -n` and `bash -n` before shipping.

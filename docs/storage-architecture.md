@@ -17,6 +17,7 @@ The default system folders (Admin, Public, Web) remain untouched to ensure firmw
 | model-mgr/weights | /volume1/model-mgr/weights | HD (/volume1/) | Enabled |  | 0755 |
 | dataset-mgr/s3_data | /volume1/dataset-mgr/s3_data | HD (/volume1/) | Enabled |  | 0755 |
 | dataset-mgr/master | /volume1/dataset-mgr/master | HD (/volume1/) | Enabled | LabAdmin | 0775 |
+| lab-backups | /volume1/lab-backups | HD (/volume1/) | Enabled | LabAdmin | 0770 |
 
 > **Canonical source:** The authoritative directory ledger with Btrfs CoW settings (`cow_enabled: true/false`), modes, and paths matching docker-compose volume mounts is defined in [`provisioning/ansible/group_vars/storage.yml`](../provisioning/ansible/group_vars/storage.yml). This table provides a human-readable summary.
 
@@ -49,3 +50,11 @@ Both exports use all_squash→labadmin(1000:1000), so dataset-library mode "0775
 | admin | 999 | Yes | Disabled |
 | LabAdmin | 1000 | Yes | Active |
 | matr | 1001 | Yes | Active |
+
+## Backup Sink
+
+The `lab-backups` export (`/volume1/lab-backups`, 0770, all_squash to
+labadmin) is the **lab-wide backup sink**: each host (shannon, fermi, spark,
+oppy) tar/rsyncs its critical user data there nightly with checksums,
+manifests, and 5-run retention. Contract, scripts, and restore runbooks:
+[backup-restore.md](backup-restore.md).
