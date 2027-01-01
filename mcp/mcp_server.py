@@ -1354,11 +1354,13 @@ async def _authentik_apps_path() -> tuple[str, str]:
 #   forward the domain to the outpost's published port.
 # mode "oidc"   = the app serves raw and logs in via its OWN native OIDC/OAuth
 #   against an authentik OAuth2 provider (portainer/upsnap/vault); the provider
-#   must carry a non-empty redirect_uri for the app's domain.
+#   must carry a non-empty redirect_uri for the app's domain. The catalog
+#   value here must be the LIVE authentik application slug (verified via the
+#   core/applications listing: e.g. portainer's slug is "portainer-oidc").
 # internal_target: what the app speaks on its raw port — reporting only; the
 # proxy check never compares it.
 _SSO_APPS = {
-    "portainer": ("portainer.robotics-lab.org", "portainer", "oidc", "https://192.168.0.15:9443"),
+"portainer": ("portainer.robotics-lab.org", "portainer-oidc", "oidc", "https://192.168.0.15:9443"),
     "dockge": ("dockge.robotics-lab.org", "dockge", "proxy", "http://192.168.0.15:5001"),
     "prometheus": ("prometheus.robotics-lab.org", "prometheus", "proxy", "http://192.168.0.15:9090"),
     "upsnap": ("upsnap.robotics-lab.org", "upsnap-oidc", "oidc", "http://192.168.0.15:8090"),
@@ -1476,10 +1478,15 @@ async def sso_status(app: str = Field(default="", description="Filter by app slu
                 else:
                     if not prov.get("client_id"):
                         issues.append("OAuth2 provider has no client_id")
-                    # redirect_uris items may be plain strings or dicts with a
-                    # `redirect_uri` field depending on serializer version.
-                    uris = [u if isinstance(u, str) else str(u.get("redirect_uri", ""))
-                            for u in (prov.get("redirect_uris") or [])]
+                    # redirect_uris items vary by serializer: plain strings, or
+                    # dicts with a `url` field (detail serializer) or a
+                    # `redirect_uri` field — check all keys.
+                    uris = []
+                    for u in (prov.get("redirect_uris") or []):
+                        if isinstance(u, str):
+                            uris.append(u)
+                        elif isinstance(u, dict):
+                            uris.append(str(u.get("url") or u.get("redirect_uri") or ""))
                     if not any(domain in u for u in uris):
                         issues.append(f"OAuth2 provider redirect URIs {uris} contain no entry for {domain}")
         h = npm_by_domain.get(domain)

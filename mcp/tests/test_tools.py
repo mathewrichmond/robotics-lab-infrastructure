@@ -209,7 +209,7 @@ def _sso_backend(backend: MockBackend, *, external_host=None, outpost_set=None,
     proxy providers (for the misconfig test).
     """
     apps = [
-        {"pk": 1, "slug": "portainer", "name": "Portainer OIDC", "provider": 59},
+        {"pk": 1, "slug": "portainer-oidc", "name": "Portainer OIDC", "provider": 59},
         {"pk": 2, "slug": "dockge", "name": "Dockge", "provider": 46},
         {"pk": 3, "slug": "prometheus", "name": "Prometheus", "provider": 47},
         {"pk": 4, "slug": "upsnap-oidc", "name": "Upsnap OIDC", "provider": 57},
@@ -228,7 +228,7 @@ def _sso_backend(backend: MockBackend, *, external_host=None, outpost_set=None,
         "vault": ["https://vault.robotics-lab.org/v1/auth/oidc/oidc/callback"],
     }
     oauth_providers = [
-        {"pk": 59, "name": "Portainer OIDC", "assigned_application_slug": "portainer",
+        {"pk": 59, "name": "Portainer OIDC", "assigned_application_slug": "portainer-oidc",
          "client_id": "client-59", "redirect_uris": oidc_uris.get("portainer", [])},
         {"pk": 57, "name": "Upsnap OIDC", "assigned_application_slug": "upsnap-oidc",
          "client_id": "client-57", "redirect_uris": oidc_uris.get("upsnap", [])},
