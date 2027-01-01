@@ -64,7 +64,6 @@ REPO_DIR="$LABADMIN_HOME/robotics-lab-infrastructure"
 MCP_DIR="$LABADMIN_HOME/mcp"
 # Canonical unseal-key store on the durable Mac volume (virtiofs into the VM).
 KEYS_FILE="$LABADMIN_HOME/gateway-data/vault-unseal-keys.json"
-STAGE_DIR="$STACK_DIR/backups/.staging"
 LOG_FILE="$STACK_DIR/logs/backup.log"
 DRIVE_SUB="$BACKUP_DEST/$HOSTNAME_LBL"
 
@@ -115,16 +114,21 @@ cleanup() {
     if [[ -d "$LOCK_DIR" && -f "$LOCK_DIR/pid" && "$(cat "$LOCK_DIR/pid" 2>/dev/null)" == "$$" ]]; then
         rm -rf "$LOCK_DIR"
     fi
-    rm -rf "$STAGE_DIR"
+    rm -rf "$STAGE_RUN"
 }
 trap cleanup EXIT
 
 TS="$(date '+%Y%m%d-%H%M%S')"
-RUN_DIR="$DRIVE_SUB/$TS"
+# Everything is staged LOCALLY first, then moved to the sink in one go at the
+# end. The sink is all_squash NFS (fermi): any file CREATED directly on it is
+# owned by the squashed nobody and is then NOT writable by labadmin — verified
+# live 2026-12-31 ("gzip: can't open .../dumps/authentik.sql.gz: Operation not
+# permitted" when a later run tried to rewrite a dump in-place). Writing to a
+# local dir and mv-ing the finished tree avoids every in-place write on NFS.
+# The whole run tree stages under /tmp on the Mac.
+STAGE_RUN="$(mktemp -d /tmp/backup-gateway-run.XXXXXX)"
+RUN_DIR="$STAGE_RUN/run"
 mkdir -p "$RUN_DIR/dumps"
-# best-effort: NFS destinations may refuse mode changes (no ACL support),
-# so never let a chmod failure kill the run — the dest share is 0770 and
-# single-writer per host, which is protection enough.
 chmod 700 "$RUN_DIR" 2>/dev/null || true
 
 say "=== backup-gateway: run $TS starting (dest=$BACKUP_DEST, keep=$KEEP_RUNS) ==="
@@ -158,25 +162,21 @@ done
 [[ -n "$TAR_IMG" ]] || { say "  pulling alpine:3.21 for tar container..."; docker pull alpine:3.21; TAR_IMG="alpine:3.21"; }
 say "  tar image: $TAR_IMG"
 
+STAGE_DIR="$STAGE_RUN/vol"
 mkdir -p "$STAGE_DIR"
 MOUNTS=()
 for v in $VOLUMES; do MOUNTS+=(-v "$v:/v/$v:ro"); done
 # the Mac home is virtiofs-mounted at the SAME path inside the Colima VM, so
 # staging on the Mac is visible from the tar container (and local staging is
-# only ~250MB, deleted before exit)
-# user = the invoking uid so the output is NOT root-owned: moving a root-owned
-# file across filesystems onto an NFS dest (all_squash) fails with
-# "set owner/group: Operation not permitted" (root can't chown through squash)
+# only ~250MB, deleted before exit).
+# user = the invoking uid so the output is NOT root-owned.
 docker run --rm --init --user "$(id -u):$(id -g)" "${MOUNTS[@]}" -v "$STAGE_DIR:/host" \
     "$TAR_IMG" sh -c "tar czf /host/volumes.tar.gz -C /v ." \
     || { rm -f "$STAGE_DIR/volumes.tar.gz"; die "volume tar failed"; }
 
 gzip -t "$STAGE_DIR/volumes.tar.gz" || die "volumes.tar.gz failed gzip integrity check"
+# local -> local within /tmp: plain mv, no NFS involved
 mv "$STAGE_DIR/volumes.tar.gz" "$RUN_DIR/volumes.tar.gz"
-# all_squash NFS (fermi) makes cross-filesystem mv preserve owner/mode/flags,
-# which the squashed root cannot set -> "set owner/group ... not permitted"
-# and a nonzero mv exit. The bytes are already safe; make ownership/mode
-# best-effort instead of fatal.
 chmod 600 "$RUN_DIR/volumes.tar.gz" 2>/dev/null || true
 VOL_SIZE=$(du -h "$RUN_DIR/volumes.tar.gz" | cut -f1)
 say "  volumes.tar.gz OK ($VOL_SIZE)"
@@ -262,8 +262,8 @@ cp "$LABADMIN_HOME/.colima/_store/colima.json" "$RUN_DIR/macstate/colima/colima.
 cp "$LABADMIN_HOME/.colima/_templates/default.yaml" "$RUN_DIR/macstate/colima/default.yaml" 2>/dev/null || true
 say "  macstate OK ($(du -sh "$RUN_DIR/macstate" | cut -f1))"
 
-# ------------------------------------------------------ 5. manifest/retain --
-say "step 5/5: checksums, manifest, retention"
+# ------------------------------------------------------ 5. publish/retain ----
+say "step 5/5: checksums, publish to sink, manifest, retention"
 ( cd "$RUN_DIR" && shasum -a 256 volumes.tar.gz dumps/* 2>/dev/null | grep -v ': *$' > SHA256SUMS )
 # post-migration guard: with zero named volumes, volumes.tar.gz is skipped —
 # refuse a run that produced NEITHER a volume tar NOR any macstate content
@@ -271,6 +271,16 @@ say "step 5/5: checksums, manifest, retention"
     || die "run produced neither volumes.tar.gz nor gateway-data state — refusing an empty backup"
 ( cd "$RUN_DIR" && shasum -a 256 -c SHA256SUMS >/dev/null ) || die "checksum verification failed"
 
+# publish: the entire run tree is moved from local staging onto the NFS sink
+# in ONE cross-filesystem move of the directory. Files created directly on
+# the all_squash sink are not writable by labadmin afterwards (uid squash),
+# so nothing below this line ever writes into $DEST_RUN in place — the sink
+# only receives finished, immutable, labadmin-owned artifacts.
+DEST_RUN="$DRIVE_SUB/$TS"
+if [ -e "$DEST_RUN" ]; then die "run dir $DEST_RUN already exists on the sink — refusing to overwrite"; fi
+mv "$RUN_DIR" "$DEST_RUN" || die "publish: failed to move run dir onto sink"
+chmod -R go-rwx "$DEST_RUN" 2>/dev/null || true
+RUN_DIR="$DEST_RUN"
 RUN_BYTES=$(du -sk "$RUN_DIR" | cut -f1)
 python3 - "$DRIVE_SUB" "$TS" "$RUN_BYTES" "$HOSTNAME_LBL" "$KEEP_RUNS" <<'PY'
 import json, os, shutil, sys

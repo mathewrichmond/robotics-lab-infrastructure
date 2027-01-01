@@ -116,10 +116,6 @@ cleanup() {
 trap cleanup EXIT
 
 TS="$(date '+%Y%m%d-%H%M%S')"
-RUN_DIR="$BACKUP_DEST/$TS"
-mkdir -p "$RUN_DIR"
-chmod 700 "$RUN_DIR" 2>/dev/null || true
-
 say "=== backup-spark: run $TS starting (dest=$BACKUP_DEST, keep=$KEEP_RUNS) ==="
 STARTED=$(date +%s)
 
@@ -127,10 +123,10 @@ STARTED=$(date +%s)
 say "step 1/2: open-webui data ($SRC_OPENWEBUI)"
 # Quiesce the sqlite db with .backup when sqlite3 is available (host or via
 # the open-webui container) so the archive is transaction-consistent; the
-# WAL/SHM files ride along either way. Everything lands in a LOCAL staging
-# dir that is tarred in one pass — NOT on the sink: a root-owned file on the
-# all_squash NFS sink cannot be mv'd onto the run dir (mv preserves
-# owner/mode across filesystems; the squashed root can't set them).
+# WAL/SHM files ride along either way. Everything is staged on LOCAL disk and
+# published to the sink as ONE finished tarball: files created directly on the
+# all_squash NFS sink are not writable by labadmin afterwards (uid squash), so
+# no in-place writes on the sink, ever.
 STAGE_LOCAL="$(mktemp -d /tmp/backup-spark-stage.XXXXXX)"
 cleanup_stage() { rm -rf "$STAGE_LOCAL"; }
 trap 'cleanup_stage; cleanup' EXIT
@@ -149,15 +145,15 @@ elif docker ps --format '{{.Names}}' 2>/dev/null | grep -qx spark_webui; then
 fi
 # stage the live tree (uploads, vector_db, cache, wal/shm), minus stale
 # manual .bak files; then overlay the consistent snapshot db on top if we
-# managed to quiesce one. --no-owner/--no-group: the sink is NFS with
-# all_squash→labadmin(1000), so root cannot chown staged files.
+# managed to quiesce one. --no-owner/--no-group: root-owned files cannot be
+# mv'd onto the NFS sink later (all_squash blocks chown).
 STAGE_OPTS="-a --no-owner --no-group --exclude=webui.db.bak-*"
 if command -v rsync >/dev/null 2>&1; then
     # shellcheck disable=SC2086
     rsync $STAGE_OPTS "$SRC_OPENWEBUI/" "$SNAP/" \
         || die "stage rsync failed"
 else
-    # cp -R preserves mode but not owner (root's chown would fail on NFS)
+    # cp -R preserves mode but not owner
     cp -RP "$SRC_OPENWEBUI/." "$SNAP/" || die "stage copy failed"
 fi
 if [ -f "$SNAPDB" ]; then
@@ -165,28 +161,34 @@ if [ -f "$SNAPDB" ]; then
 else
     say "  WARN: no consistent snapshot — archiving live db files as-is"
 fi
-tar -czf "$RUN_DIR/open-webui.tar.gz" -C "$SNAP" . || die "tar failed"
+tar -czf "$STAGE_LOCAL/open-webui.tar.gz" -C "$SNAP" . || die "tar failed"
 rm -rf "$SNAP"
-[ -s "$RUN_DIR/open-webui.tar.gz" ] || die "open-webui archive missing/empty"
-say "  open-webui.tar.gz OK ($(du -h "$RUN_DIR/open-webui.tar.gz" | cut -f1))"
+[ -s "$STAGE_LOCAL/open-webui.tar.gz" ] || die "open-webui archive missing/empty"
 
 # ------------------------------------------- 2. vector-checkpoints archive ---
 say "step 2/2: vector checkpoints ($SRC_VECTORS)"
 if [ -d "$SRC_VECTORS" ]; then
-    tar -czf "$RUN_DIR/vector-checkpoints.tar.gz" -C "$SRC_VECTORS" . \
+    tar -czf "$STAGE_LOCAL/vector-checkpoints.tar.gz" -C "$SRC_VECTORS" . \
         || die "vector-checkpoints tar failed"
-    [ -s "$RUN_DIR/vector-checkpoints.tar.gz" ] || die "vector-checkpoints archive missing/empty"
-    say "  vector-checkpoints.tar.gz OK ($(du -h "$RUN_DIR/vector-checkpoints.tar.gz" | cut -f1))"
+    [ -s "$STAGE_LOCAL/vector-checkpoints.tar.gz" ] || die "vector-checkpoints archive missing/empty"
 else
     say "  NOTE: $SRC_VECTORS not present — skipping"
 fi
 
-# ------------------------------------------- 3. checksums, manifest, retain --
-say "step 3/3: checksums, manifest, retention"
-( cd "$RUN_DIR" && find . -type f ! -name SHA256SUMS -print0 \
+# ------------------------------------------- 3. checksums, publish, retain --
+say "step 3/3: checksums, publish to sink, manifest, retention"
+( cd "$STAGE_LOCAL" && find . -type f ! -name SHA256SUMS -print0 \
     | xargs -0 sha256sum > SHA256SUMS )
-[ -s "$RUN_DIR/SHA256SUMS" ] || die "run produced no artifacts — refusing an empty backup"
-( cd "$RUN_DIR" && sha256sum -c SHA256SUMS >/dev/null ) || die "checksum verification failed"
+[ -s "$STAGE_LOCAL/SHA256SUMS" ] || die "run produced no artifacts — refusing an empty backup"
+( cd "$STAGE_LOCAL" && sha256sum -c SHA256SUMS >/dev/null ) || die "checksum verification failed"
+
+# publish: one atomic cross-filesystem mv of the finished run tree onto the
+# sink. After the move every path is referenced through $RUN_DIR (the sink
+# copy) so checksum/retention below operate on what is actually stored.
+RUN_DIR="$BACKUP_DEST/$TS"
+if [ -e "$RUN_DIR" ]; then die "run dir $RUN_DIR already exists on the sink — refusing to overwrite"; fi
+mv "$STAGE_LOCAL" "$RUN_DIR" || die "publish: failed to move run dir onto sink"
+say "  staged + published artifacts OK ($(du -sh "$RUN_DIR" | cut -f1))"
 
 # manifest + retention in pure POSIX sh: rebuild the runs list from the run
 # directories themselves, newest first; anything past KEEP_RUNS is removed.

@@ -114,10 +114,6 @@ cleanup() {
 trap cleanup EXIT
 
 TS="$(date '+%Y%m%d-%H%M%S')"
-RUN_DIR="$BACKUP_DEST/$TS"
-mkdir -p "$RUN_DIR"
-chmod 700 "$RUN_DIR" 2>/dev/null || true
-
 say "=== backup-oppy: run $TS starting (dest=$BACKUP_DEST, keep=$KEEP_RUNS) ==="
 STARTED=$(date +%s)
 
@@ -126,6 +122,9 @@ say "step 1/2: openhands state ($SRC_OPENHANDS)"
 # Stage on LOCAL disk: runtime containers actively append session logs, and
 # tar'ing a changing tree can fail or capture torn files. rsync -a gives a
 # stable snapshot copy to tar. Staging must fit in /tmp (source is ~8M).
+# The finished run tree is published to the sink as ONE mv — files created
+# directly on the all_squash NFS sink are not writable by labadmin afterwards
+# (uid squash), so nothing is ever written in place on the sink.
 STAGE="$(mktemp -d /tmp/backup-oppy.XXXXXX)"
 cleanup_stage() { rm -rf "$STAGE"; }
 trap 'cleanup_stage; cleanup' EXIT
@@ -134,17 +133,22 @@ rsync -a --delete "$SRC_OPENHANDS/" "$STAGE/" || die "stage rsync failed"
 if [ -d "$STAGE/state/sessions" ]; then
     say "  staged sessions: $(ls -1 "$STAGE/state/sessions" | wc -l | tr -d ' ')"
 fi
-tar -czf "$RUN_DIR/openhands.tar.gz" -C "$STAGE" . || die "tar failed"
-cleanup_stage
-[ -s "$RUN_DIR/openhands.tar.gz" ] || die "openhands archive missing/empty"
-say "  openhands.tar.gz OK ($(du -h "$RUN_DIR/openhands.tar.gz" | cut -f1))"
+tar -czf "$STAGE/openhands.tar.gz" -C "$STAGE" . || die "tar failed"
+[ -s "$STAGE/openhands.tar.gz" ] || die "openhands archive missing/empty"
 
-# ------------------------------------------- 2. checksums, manifest, retain --
-say "step 2/2: checksums, manifest, retention"
-( cd "$RUN_DIR" && find . -type f ! -name SHA256SUMS -print0 \
+# ------------------------------------------- 2. checksums, publish, retain --
+say "step 2/2: checksums, publish to sink, manifest, retention"
+( cd "$STAGE" && find . -type f ! -name SHA256SUMS -print0 \
     | xargs -0 sha256sum > SHA256SUMS )
-[ -s "$RUN_DIR/SHA256SUMS" ] || die "run produced no artifacts — refusing an empty backup"
-( cd "$RUN_DIR" && sha256sum -c SHA256SUMS >/dev/null ) || die "checksum verification failed"
+[ -s "$STAGE/SHA256SUMS" ] || die "run produced no artifacts — refusing an empty backup"
+( cd "$STAGE" && sha256sum -c SHA256SUMS >/dev/null ) || die "checksum verification failed"
+
+# publish: one cross-filesystem mv of the finished run tree onto the sink.
+# After the move every path is referenced through $RUN_DIR (the sink copy).
+RUN_DIR="$BACKUP_DEST/$TS"
+if [ -e "$RUN_DIR" ]; then die "run dir $RUN_DIR already exists on the sink — refusing to overwrite"; fi
+mv "$STAGE" "$RUN_DIR" || die "publish: failed to move run dir onto sink"
+say "  published artifacts OK ($(du -sh "$RUN_DIR" | cut -f1))"
 
 # manifest + retention: rebuild the runs list from the run directories,
 # newest first; anything past KEEP_RUNS is removed.
