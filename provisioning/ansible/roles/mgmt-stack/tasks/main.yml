@@ -53,10 +53,11 @@
     # pre-existing clone may carry an ssh@ remote (fermi) that its network
     # cannot serve over SSH — and a root-owned clone's .git/config is not
     # lab-user writable, hence root (become) for the rewrite. No-op when the
-    # URL already matches.
+    # URL already matches. safe.directory is required because root refuses a
+    # foreign-owned repo (git >=2.35.2) — same flag as the fetch tasks.
     - name: Point the clone's remote at the https repo URL
       ansible.builtin.command:
-        cmd: git -C "{{ mgmt_repo_clone_dir }}" remote set-url {{ mgmt_repo_remote }} {{ mgmt_repo_url }}
+        cmd: git -c safe.directory={{ mgmt_repo_clone_dir }} -C "{{ mgmt_repo_clone_dir }}" remote set-url {{ mgmt_repo_remote }} {{ mgmt_repo_url }}
       changed_when: true
 
     - name: Read the node's deployment mode from pegs.env
@@ -188,7 +189,7 @@
 
     - name: Re-pin the remote before fetching (idempotent; see pegs.env fetch)
       ansible.builtin.command:
-        cmd: git -C "{{ mgmt_repo_clone_dir }}" remote set-url {{ mgmt_repo_remote }} {{ mgmt_repo_url }}
+        cmd: git -c safe.directory={{ mgmt_repo_clone_dir }} -C "{{ mgmt_repo_clone_dir }}" remote set-url {{ mgmt_repo_remote }} {{ mgmt_repo_url }}
       changed_when: true
 
     - name: Fetch latest from origin
@@ -283,8 +284,10 @@
       # NOTE: no `executable: /bin/bash` — fermi (ADM) has no bash. The scripts
       # are POSIX; /bin/sh suffices everywhere in the mesh. (Run 53191681452:
       # "No such file or directory: b'/bin/bash'".)
+      # NOTE: no `set -o pipefail` — spark's /bin/sh is dash, which rejects it
+      # (run 53192153930). Plain sh semantics are fine here: docker compose up
+      # is the last (and only failure-signaling) command in the script.
       ansible.builtin.shell: |
-        set -o pipefail
         cd "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}"
         docker compose up -d --remove-orphans
       become: true
@@ -304,7 +307,6 @@
 
     - name: Deploy/refresh the Portainer edge agent (agent-compose.yml)
       ansible.builtin.shell: |
-        set -o pipefail
         cd "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}"
         docker compose -f agent-compose.yml up -d --remove-orphans
       become: true
