@@ -86,6 +86,27 @@ so the outpost can rewrite only the destination, not the Host.
   webmail TLS config also proxies straight to MXroute when the outpost is
   down (host-based fallthrough).
 
+### Browser troubleshooting
+
+The SSO gate was verified end-to-end from the server side (302 → outpost
+→ authentik authorize) and a real browser session completed SSO and
+reached Roundcube. If a browser still shows something unexpected:
+
+- **`webserver is functioning normally`** — that is NPM's default fallback
+  page, served only when TLS SNI/Host matches no configured server. It
+  means the request left the gateway path entirely (stale cache, or the
+  resolver sending `webmail.robotics-lab.org` straight to MXroute's
+  `109.236.88.143` instead of the gateway). Fix: hard-reload
+  (⌘⇧R / clear cache), or test with
+  `curl --resolve webmail.robotics-lab.org:443:192.168.0.15 https://webmail.robotics-lab.org/`.
+- **Port 80 (`http://webmail.…`)** — only 443 is in the custom vhost;
+  plain HTTP currently lands on NPM's default site. Use `https://`.
+- **Browser HTTP/3 (QUIC)** — the gateway vhost terminates HTTP/1.1;
+  if a browser pins a stale QUIC session the behavior can differ from
+  curl. Disable `Experimental QUIC Protocol` in
+  `chrome://flags` (or wait for the session to age out) when comparing
+  against curl results.
+
 ### ⚠ Hand-maintained — NOT GitOps-managed
 
 The vhost was edited **directly on shannon**; these live changes are
