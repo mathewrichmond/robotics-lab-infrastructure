@@ -61,8 +61,10 @@ case "${1:---run}" in
       # hammered by three hosts at once).
       SBIN="/usr/local/sbin/backup-spark.sh"
       mkdir -p "$(dirname "$SBIN")"
-      cp "$0" "$SBIN"
-      chmod 755 "$SBIN"
+      if [ "$(readlink -f "$0")" != "$SBIN" ]; then
+          cp "$0" "$SBIN"
+          chmod 755 "$SBIN"
+      fi
       LINE="15 3 * * * sh $SBIN --run >> $LOG_FILE 2>&1"
       ( crontab -l 2>/dev/null | grep -v backup-spark.sh; echo "$LINE" ) | crontab -
       echo "installed root cron: 03:15 daily -> $LINE"

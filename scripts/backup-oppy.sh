@@ -60,8 +60,10 @@ case "${1:---run}" in
       # hammered by three hosts at once).
       SBIN="/usr/local/sbin/backup-oppy.sh"
       mkdir -p "$(dirname "$SBIN")"
-      cp "$0" "$SBIN"
-      chmod 755 "$SBIN"
+      if [ "$(readlink -f "$0")" != "$SBIN" ]; then
+          cp "$0" "$SBIN"
+          chmod 755 "$SBIN"
+      fi
       LINE="45 3 * * * sh $SBIN --run >> $LOG_FILE 2>&1"
       ( crontab -l 2>/dev/null | grep -v backup-oppy.sh; echo "$LINE" ) | crontab -
       echo "installed root cron: 03:45 daily -> $LINE"
