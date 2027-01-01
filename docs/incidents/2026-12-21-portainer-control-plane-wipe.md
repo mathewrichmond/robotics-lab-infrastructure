@@ -166,7 +166,7 @@ closed 2026-12-31:
    never promoted. A promote dispatched 2026-12-31 repointed
    `refs/heads/deploy/shannon` to the main tip and converged GitOps state with
    what was running.
-2. **Backup daemon restored — root-caused 2026-12-31, NOT yet fixed.** The
+2. **Backup daemon restored — FIXED 2026-12-31 (dest moved to NFS share).** The
    nightly backup LaunchDaemon `com.shannon.gateway-backup` (daily 03:30,
    `scripts/backup-gateway.sh` → `/Volumes/shannon-backup/shannon/`) had not
    been loaded since the wipe — no backups existed after the 2026-12-22
@@ -184,16 +184,14 @@ closed 2026-12-31:
    isolating the failure to the `noowners`/internal-container volume, not to
    launchd generally or to uid. A `UserName` plist change (PR #128 root,
    PR #130 labadmin) cannot fix this — the block is per-process-context, not
-   per-user. **Open items for a follow-up session:** (a) find a write context
-   that launchd honors for this volume (candidates: a GUI LaunchAgent in a
-   logged-in user session — but shannon is headless over SSH with no console
-   login, so the `gui` domain does not exist at 03:30; remounting without
-   `noowners` is not possible on this volume; or moving the backup target off
-   `/Volumes` — e.g. a directory on the boot volume or a NAS share, which the
-   script already supports via `BACKUP_DEST=`); or (b) run the backup from a
-   context that inherits an approved TCC grant. Until fixed, the last good
-   backup run is **2026-12-22** and each missed night is a real data-protection
-   gap. Install/verify steps: docs/backup-restore.md.
+   per-user. **Fix (2026-12-31):** the backup target moved off `/Volumes`
+   to a fermi NFS share — `/volume1/lab-backups` mounted at
+   `/Users/labadmin/nas-backups` via `/etc/fstab`, with the plist
+   `BACKUP_DEST` repointed. A full verified run landed the same day
+   (`20261231-195058`, 11 GB, checksums clean) and the daemon is loaded on
+   its new schedule (daily 03:30). The `noowners` drive remains usable for
+   interactive copies only. Install/verify steps and the new lab-wide backup
+   contract: docs/backup-restore.md.
 3. **Boot-script drift fixed.** The live `~/gateway-stack/boot-bringup.sh`
    on shannon predated PR #125 and was missing the entire
    `shannon-controller` bring-up block (portainer + edge-agent). A reboot

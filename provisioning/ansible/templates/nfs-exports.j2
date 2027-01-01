@@ -1,3 +1,5 @@
+# ANSIBLE-MANAGED: nfs-exports.j2 — do not edit by hand; the storage role refuses
+# to overwrite a file without this banner (see roles/storage/tasks/main.yml).
 # NFS Export Configuration for Fermi NAS (Asustor ADM)
 # Rendered by Ansible from templates/nfs-exports.j2
 # All exports use all_squash with anonuid/anongid mapping to labadmin (1000:1000)
@@ -25,3 +27,23 @@
 
 # Dataset library — HDD pool for ML training data (master copy referenced by fiftyone)
 /volume1/dataset-mgr/master  192.168.0.0/24(rw,sync,no_subtree_check,all_squash,anonuid=1000,anongid=1000)
+
+# --- Central backup sink -------------------------------------------------------
+# Every host ships its critical-data backups here (shannon repoints its
+# backup-gateway.sh BACKUP_DEST at this export; spark/oppy systemd timers rsync
+# tars into it; fermi writes its own live DB dumps into it directly).
+# Restricted to the specific backup client IPs, NOT the whole /24. Each client
+# is listed under every NIC it might mount through — fermi's mountd sees the
+# source IP of the interface the client actually uses:
+#   shannon .15 | spark .163 + 10GbE .166 | oppy .17 + 10GbE .52
+# all_squash->1000 keeps ownership consistent on the btrfs pool like every
+# other export.
+#
+# NOTE: fermi's ADM rewrites /etc/exports from its own file-share database
+# (quoted per-IP entries), so this template is NOT applied blindly on fermi.
+# The lab-backups block is maintained on the host (and re-applied here for
+# documentation/parity). Do not run the storage role's exports task against
+# fermi without first diffing against the ADM-managed live file.
+{% if lab_backup_clients is defined %}
+/volume1/lab-backups  {% for ip in lab_backup_clients %}{{ ip }}(rw,sync,no_subtree_check,all_squash,anonuid=1000,anongid=1000) {% endfor %}
+{% endif %}
