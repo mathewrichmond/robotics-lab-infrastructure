@@ -298,12 +298,48 @@
     # --- 5b. Portainer edge agent (agent-compose.yml, D4) -------------------------
     # The edge agent is the deploy vehicle for GitOps workflows and must never be
     # part of the GitOps-managed workload stack (chicken-and-egg + its EDGE_KEY
-    # is a secret that never goes into git). Converge it separately; it reads
-    # EDGE_ID/EDGE_KEY from the same .env (auto-loaded by compose).
+    # is a secret that never goes into git). Converge it separately; compose
+    # interpolates its EDGE_ID/EDGE_KEY from the host .env (auto-loaded), so
+    # the .env MUST carry the PORTAINER_EDGE_* keys — an agent recreated from a
+    # .env missing them comes up with an empty identity and never checks in
+    # (endpoint disconnected; every GitOps deploy through it fails — 2027-01
+    # spark incident). Fail loudly instead: refuse to converge the agent when
+    # the .env lacks either key, rather than silently recreating a zombie.
     - name: Check for agent compose file (Portainer edge agent)
       ansible.builtin.stat:
         path: "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/agent-compose.yml"
       register: agent_compose_file
+
+    - name: Read the host .env for edge-agent keys (no values in output)
+      ansible.builtin.slurp:
+        src: "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/.env"
+      register: agent_env_slurp
+      when:
+        - agent_compose_file.stat.exists
+        - host_env.stat.exists
+
+    - name: Set edge-credential facts
+      ansible.builtin.set_fact:
+        edge_agent_id_present: >-
+          'PORTAINER_EDGE_AGENT_ID=' in (agent_env_slurp.content | b64decode)
+        edge_agent_key_present: >-
+          'PORTAINER_EDGE_KEY=' in (agent_env_slurp.content | b64decode)
+      when:
+        - agent_compose_file.stat.exists
+        - host_env.stat.exists
+
+    - name: Refuse agent convergence when .env lacks edge credentials
+      ansible.builtin.fail:
+        msg: >-
+          {{ mgmt_stack_dir }}/.env exists but is missing
+          PORTAINER_EDGE_AGENT_ID/PORTAINER_EDGE_KEY — the edge agent would be
+          recreated with an empty identity (endpoint tunnel dead, GitOps deploys
+          through it broken). Seed the keys from scripts/gitops-setup.sh output
+          into .env, then re-run the converge.
+      when:
+        - agent_compose_file.stat.exists
+        - host_env.stat.exists
+        - not (edge_agent_id_present | bool) or not (edge_agent_key_present | bool)
 
     - name: Deploy/refresh the Portainer edge agent (agent-compose.yml)
       ansible.builtin.shell: |

@@ -295,6 +295,19 @@ Full gate/credential/delegation details: [mcp-auth-model.md](mcp-auth-model.md).
   branch. All four nodes' records transitioned to `main` and verified live
   (promotes + pin/unpin drills on spark; fleet-guard refusal drilled; all
   deploys probe-green).
+- 2027-01: **spark edge-agent credential loss (incident + hardening).**
+  Spark's live `.env` was created from a template that lacked the
+  `PORTAINER_EDGE_*` keys, so a bare `docker compose up` (Ansible converge /
+  boot unit) in `hosts/spark-902f/` recreated the edge agent with an empty
+  EDGE_ID/EDGE_KEY — endpoint tunnel dead ("missing Edge identifier"), promote
+  health checks failing with HTTP 500s. Repaired live (agent recreated from
+  the real keys; `.env` re-seeded with them, 0600) and hardened: the spark
+  `.env.template` now carries the edge keys; Ansible `mgmt-stack` FAILS the
+  converge when the host `.env` lacks `PORTAINER_EDGE_AGENT_ID` /
+  `PORTAINER_EDGE_KEY` instead of recreating a zombie agent; the promote
+  REVERT leg no longer hard-errors ("no previous peg") when the node was in
+  main mode before the failed promote — that state is already at the
+  pre-promote tip, so it no-ops instead (alert issue still filed).
 
 ## See also
 
