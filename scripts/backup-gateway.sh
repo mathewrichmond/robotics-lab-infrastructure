@@ -291,12 +291,16 @@ say "step 5/5: checksums, publish to sink, manifest, retention"
 ( cd "$RUN_DIR" && shasum -a 256 -c SHA256SUMS >/dev/null ) || die "checksum verification failed"
 
 SRC_KB=$(du -sk "$RUN_DIR" | cut -f1)
-# publish: rsync the finished tree onto the sink. mv is NOT usable here: it
-# exits nonzero even when every byte lands (macOS cross-fs mv falls back to
-# per-file cp; over all_squash NFS the ACL/utimes copy fails and cp exits 1),
-# and under set -e a failed du/find after the doomed mv killed the run before
-# any verification could happen (both observed live 2026-12-31). rsync keeps
-# the staging tree in place, retries cleanly, and reports a precise rc.
+# Snapshot the staging path list BEFORE publishing (mv consumes the staging
+# tree); post-publish we compare it against what actually landed on the sink.
+SRC_LIST=$(mktemp)
+( cd "$RUN_DIR" && find . | sort ) > "$SRC_LIST"
+# publish: one atomic cross-filesystem mv of the finished run tree onto the
+# sink — the same approach spark/oppy use and the ONLY one that works
+# reliably from launchd (see below). "failed to preserve ownership" warnings
+# are expected on the all_squash share: the bytes land and squash maps the
+# owner to the mount uid anyway, so tolerate the nonzero mv exit, then verify
+# by path-list comparison + re-checking the checksums through the sink paths.
 DEST_RUN="$DRIVE_SUB/$TS"
 if [ -e "$DEST_RUN" ]; then
     # A leftover partial dir from a failed run is all_squash-owned and NOT
@@ -304,47 +308,30 @@ if [ -e "$DEST_RUN" ]; then
     # good run. Operator cleanup: sudo rm -rf on fermi.
     die "run dir $DEST_RUN already exists on the sink — refusing to overwrite"
 fi
-# openrsync (macOS) quirks against this all_squash NFS share, all verified
-# live 2026-12-31:
-#   * -T (unique temp names) is broken on this build against NFS — dies with
-#     "(l)stat: No such file or directory" on any dest not yet existing.
-#   * rsync cannot CREATE the top destination dir itself ("open: Operation
-#     not permitted" on the first file inside it — NFS client dir-metadata
-#     cache); a dir that already exists is fine. So: pre-create with mkdir.
-#   * openrsync renames temp files onto finals via a path that can fail
-#     mid-tree; the retry then dies differently ("receiver has empty file
-#     list"). A fresh destination per attempt sidesteps all of it: rsync
-#     attempt N into its own dir, and on success rename the winner into place
-#     (same-fs rename on NFS works). Failed attempts are left for the
-#     operator to sweep — they are partial and all_squash-owned.
-publish_rsync() {
-    local attempt=1
-    while (( attempt <= 3 )); do
-        local cand="$DEST_RUN"
-        (( attempt > 1 )) && cand="$DEST_RUN.part$attempt"
-        mkdir -p "$cand" || { say "FATAL: mkdir -p $cand on the sink failed"; return 1; }
-        if rsync -rltDpggo --no-owner --no-group "$RUN_DIR/" "$cand/" 2>>"$LOG_FILE"; then
-            if [ "$cand" != "$DEST_RUN" ]; then
-                mv "$cand" "$DEST_RUN" && return 0 || { say "FATAL: mv $cand -> $DEST_RUN failed"; return 1; }
-            fi
-            return 0
-        fi
-        say "  publish rsync failed (attempt $attempt) — retrying in 10s"
-        sleep 10; (( attempt++ ))
-    done
-    return 1
-}
-publish_rsync || die "publish: rsync to sink failed (rc=$?)"
-# verify completeness: path-for-path against the staging tree that rsync just
-# read (checksums already verified contents pre-publish).
+# WHY NOT rsync (2026-12-31/01-01, extensively tested): macOS openrsync
+# against this NFS share fails from launchd with "open: Operation not
+# permitted" on the FIRST file of every attempt — even into a pre-created,
+# fresh destination dir — while the identical command works from an SSH
+# shell (context-dependent; root cause never pinned down). Every rsync-based
+# publish variant failed live: plain, -T (broken on nonexistent dests),
+# mkdir-first, fresh-dest-per-attempt with same-fs rename. mv is the proven
+# path: spark/oppy publish with it daily, and same-fs mv on the share works
+# (the earlier "mv is unusable" note was about cross-fs mv fallbacks onto
+# 11G trees with ACL restore failing under set -e — here mv is rc-tolerated
+# and followed by hard verification, so both failure modes are covered).
+mv "$RUN_DIR" "$DEST_RUN" 2>>"$LOG_FILE" || true
+[ -d "$DEST_RUN" ] || die "publish: mv to sink failed — run dir absent at $DEST_RUN"
+# verify completeness: path-for-path against the staging snapshot, then
+# re-verify checksums THROUGH the sink paths (catches truncated/partial
+# cross-filesystem copies, not just missing paths).
 DST_LIST=$(mktemp)
 ( cd "$DEST_RUN" && find . | sort ) > "$DST_LIST"
-SRC_LIST=$(mktemp)
-( cd "$RUN_DIR" && find . | sort ) > "$SRC_LIST"
 if ! cmp -s "$SRC_LIST" "$DST_LIST"; then
     die "publish: staged vs sink path lists differ — refusing to mark run ok"
 fi
 rm -f "$SRC_LIST" "$DST_LIST"
+( cd "$DEST_RUN" && shasum -a 256 -c SHA256SUMS >/dev/null ) \
+    || die "publish: checksum verification through sink paths failed"
 chmod -R go-rwx "$DEST_RUN" 2>/dev/null || true
 RUN_DIR="$DEST_RUN"
 RUN_BYTES=$SRC_KB
