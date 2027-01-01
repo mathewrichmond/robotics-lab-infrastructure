@@ -37,6 +37,38 @@
 # --- NFS Server Export Configuration ---------------------------------------------
 # Exports dataset-library and model-registry from Fermi's HDD pool so compute nodes
 # can mount them via kernel-level NFS for training data access over 10GbE.
+#
+# WARNING: fermi's ADM rewrites /etc/exports from its own file-share database
+# (live file contains quoted per-IP entries, not this template's /24-wide lines).
+# Blindly templating over /etc/exports replaces the ADM-managed grants and can
+# break existing client mounts. Guard the deploy: it only runs when the live
+# file still matches the last ansible-deployed version (marked by the
+# ansible-managed banner) OR when explicitly forced with -e force_exports=true.
+- name: Check for existing NFS exports file
+  ansible.builtin.stat:
+    path: /etc/exports
+  register: exports_file
+
+- name: Read current NFS exports configuration
+  ansible.builtin.slurp:
+    src: /etc/exports
+  register: exports_current
+  when: exports_file.stat.exists
+
+- name: Fail unless live exports are ansible-managed or force was requested
+  ansible.builtin.assert:
+    that:
+      - force_exports | default(false)
+      - "'ANSIBLE-MANAGED' in (exports_current.content | default('') | b64decode)"
+    fail_msg: >-
+      /etc/exports on {{ inventory_hostname }} does not carry the
+      ANSIBLE-MANAGED banner — it is likely maintained by the NAS admin UI
+      (Asustor ADM). Re-templating it blindly would replace live grants and
+      break existing client mounts. Reconcile the live file by hand, then
+      re-run with -e force_exports=true to mark it ansible-managed.
+    quiet: true
+  when: exports_file.stat.exists
+
 - name: Deploy NFS exports configuration
   ansible.builtin.template:
     src: templates/nfs-exports.j2
