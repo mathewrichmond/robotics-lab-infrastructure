@@ -1,0 +1,122 @@
+# mgmt-converge.yml — run the Ansible management converge on demand
+# (workflow_dispatch: node + tags + check-mode; no deploy, no secrets).
+#
+# Trigger paths:
+#   * Humans via the Actions UI or `gh workflow run mgmt-converge.yml`.
+#   * Agents via the MCP `mgmt_converge` tool — it dispatches THIS workflow
+#     with the same least-privilege Actions-only GitHub token that
+#     deploy_promote uses (mcp-developer tier, MCP_ALLOW_WRITES=1, confirm).
+#     That is the web-only host-management path: the converge runs on the
+#     shannon-ci self-hosted runner, which holds the SSH keys to the mesh.
+#
+# The runner is the only fleet host that can reach every node over SSH, so
+# the leg runs on [self-hosted, ci]. The checkout is the converge's source
+# of truth (the playbook, roles, and inventory all come from this run's ref)
+# — it does NOT touch the node's own repo clone.
+#
+# Venv: the converge runs in a persistent venv at ~/.venvs/lab-ansible on the
+# runner (the runner host has only the system python 3.9 — no brew, no
+# homebrew-managed ansible). Recreated automatically when missing.
+#
+# Known limitation (2026-12-29): fermi's ADM sshd refuses the runner's source
+# IP at the identification banner ("Not allowed at this time") — a
+# converge that includes fermi fails on that host until an operator allows
+# the runner on fermi. This is deliberate fail-loud behavior, not a bug to
+# paper over.
+name: mgmt-converge
+
+on:
+  workflow_dispatch:
+    inputs:
+      node:
+        description: "Which node's converge to run"
+        required: true
+        type: choice
+        options: [all, shannon, fermi, spark, oppy]
+        default: all
+      tags:
+        description: "Ansible tags (space separated; empty = full converge)"
+        required: false
+        type: string
+        default: ""
+      check:
+        description: "Dry run (--check) instead of applying"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mgmt-converge-${{ inputs.node }}
+  cancel-in-progress: false
+
+jobs:
+  converge:
+    runs-on: [self-hosted, ci]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Resolve converge target
+        id: target
+        env:
+          NODE: ${{ inputs.node }}
+        run: |
+          set -euo pipefail
+          # Node name -> inventory group (the spark group is spark_902f).
+          # 'all' covers the whole lab group; an empty limit means the same.
+          case "$NODE" in
+            all)    LIMIT="lab" ;;
+            spark)  LIMIT="spark_902f" ;;
+            *)      LIMIT="$NODE" ;;   # shannon / fermi / oppy are groups verbatim
+          esac
+          echo "limit=$LIMIT" >> "$GITHUB_OUTPUT"
+          echo "Converging group: $LIMIT"
+
+      - name: Ensure ansible venv
+        run: |
+          set -euo pipefail
+          # PATH quirk: the runner service does not carry /usr/local/bin;
+          # git/python live there (same note as promote.yml).
+          export PATH="/usr/local/bin:$PATH"
+          VENV="$HOME/.venvs/lab-ansible"
+          if [ ! -x "$VENV/bin/ansible-playbook" ]; then
+            echo "Bootstrapping $VENV"
+            python3 -m venv "$VENV"
+          fi
+          "$VENV/bin/pip" install --quiet --upgrade 'ansible-core>=2.15,<2.18'
+
+      - name: Run mgmt converge
+        env:
+          NODE: ${{ inputs.node }}
+          LIMIT: ${{ steps.target.outputs.limit }}
+          TAGS: ${{ inputs.tags }}
+          CHECK: ${{ inputs.check }}
+        run: |
+          set -euo pipefail
+          export PATH="/usr/local/bin:$PATH"
+          cd provisioning/ansible
+          ARGS=(ansible-playbook -i mgmt-inventory.ini mgmt-converge.yml --limit "$LIMIT")
+          [ -n "$TAGS" ] && ARGS+=(--tags "$TAGS")
+          [ "$CHECK" = "true" ] && ARGS+=(--check)
+          echo "Running: ${ARGS[*]}"
+          "$HOME/.venvs/lab-ansible/bin/${ARGS[0]}" "${ARGS[@]:1}"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### mgmt-converge"
+            echo ""
+            echo "- Node: \`${{ inputs.node }}\` (limit \`${{ steps.target.outputs.limit }}\`)"
+            echo "- Tags: \`${{ inputs.tags }}\`"
+            echo "- Check mode: \`${{ inputs.check }}\`"
+            echo "- Result: ${CONCLUSION}"
+          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          CONCLUSION: ${{ job.status }}

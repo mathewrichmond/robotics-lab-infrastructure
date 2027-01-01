@@ -155,12 +155,22 @@ MCP_GITHUB_DEPLOY_TOKEN = _env("MCP_GITHUB_DEPLOY_TOKEN")
 GITHUB_DISPATCH_REPO = _env("LAB_MCP_GITHUB_REPO", "mathewrichmond/robotics-lab-infrastructure")
 GITHUB_DISPATCH_WORKFLOW = _env("LAB_MCP_GITHUB_WORKFLOW", "promote.yml")
 GITHUB_RELEASE_DEPLOY_WORKFLOW = _env("LAB_MCP_GITHUB_RELEASE_WORKFLOW", "release-deploy.yml")
+# mgmt-converge.yml dispatches the Ansible management converge on the shannon-ci
+# runner (web-only host management; no terminal access needed by the caller).
+GITHUB_MGMT_CONVERGE_WORKFLOW = _env("LAB_MCP_GITHUB_MGMT_WORKFLOW", "mgmt-converge.yml")
 GITHUB_API_BASE = _env("LAB_MCP_GITHUB_API", "https://api.github.com").rstrip("/")
 # Nodes promotable via deploy_promote — must match promote.yml's `node` choice input.
 # release-deploy.yml's `scope` enum (spark, fermi, oppy, shannon) must match this tuple.
 DEPLOY_NODES = ("spark", "fermi", "oppy", "shannon")
 # Tag shape for release deploys — must match release-deploy.yml's tag input pattern.
 RELEASE_TAG_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$")
+# Nodes + tags selectable via mgmt_converge — must match mgmt-converge.yml's
+# `node` choice input; tags must be a subset of mgmt-converge.yml's play tags
+# (access, gateway, stack, monitoring).
+MGMT_NODES = ("all",) + DEPLOY_NODES
+MGMT_TAGS = ("access", "gateway", "stack", "monitoring")
+# Tag string shape: space-separated known tags only (shell-safe by construction).
+MGMT_TAG_RE = re.compile(r"^[a-z]+( [a-z]+)*$")
 
 SESSION_TTL_SECONDS = int(_env("LAB_MCP_SESSION_TTL", str(8 * 3600)))
 
@@ -1233,6 +1243,67 @@ async def deploy_release(
         out += " NOTE: shannon is the fleet's last deploy target — the redeploy bounces the gateway ~30-60s."
     else:
         out += " Promote the remaining nodes one at a time after verifying this one."
+    return out
+
+
+@mcp.tool(auth=_gate(ROLE_DEVELOPER))
+async def mgmt_converge(
+    node: str = Field(description="'all' or one node name (spark, fermi, oppy, shannon) — the Ansible hosts to converge."),
+    tags: str = Field(default="", description="Space-separated Ansible tags to run (access, gateway, stack, monitoring); empty = full converge."),
+    check: bool = Field(default=False, description="True = dry run (--check): report what would change without touching the hosts."),
+    confirm: bool = False,
+) -> str:
+    """Run the Ansible management converge for a node (host setup via the web interface — no terminal access).
+
+    Dispatches the `mgmt-converge.yml` workflow on the shannon-ci runner, which holds the SSH
+    keys to every mesh node. Converges host setup (sudoers/ssh access, the mgmt stack,
+    monitoring) — it does NOT deploy app code (that is deploy_promote) and does not rotate
+    secrets. Requires mcp-developer role, confirm=true, AND MCP_ALLOW_WRITES=1 (server-side).
+    The runner's vault passphrase is a sentinel placeholder today, so secret-bearing tasks
+    (e.g. the gateway .env) are skipped on runner converges by design — fail-safe. NOTE:
+    fermi's ADM sshd currently refuses the runner's source IP, so a converge including
+    fermi fails on that host until an operator allows it. Use check=true to preview safely.
+    """
+    blocked = require_writes(f"mgmt converge {node} tags={tags or '(all)'}")
+    if blocked or not confirm:
+        raise PermissionError(blocked or f"confirm=true required to converge {node!r}.")
+    node_l = (node or "").strip().lower()
+    if node_l not in MGMT_NODES:
+        raise ValueError(f"unknown node {node!r}; valid nodes: {', '.join(MGMT_NODES)}")
+    tags_l = " ".join((tags or "").split())
+    if tags_l:
+        if not MGMT_TAG_RE.match(tags_l):
+            raise ValueError(f"tags {tags!r} must be space-separated lowercase tag names.")
+        unknown = sorted(set(tags_l.split()) - set(MGMT_TAGS))
+        if unknown:
+            raise ValueError(f"unknown tag(s) {', '.join(unknown)}; valid tags: {', '.join(MGMT_TAGS)}")
+    if not MCP_GITHUB_DEPLOY_TOKEN:
+        raise RuntimeError(
+            "server has no MCP_GITHUB_DEPLOY_TOKEN — an operator must configure a fine-grained PAT "
+            "(repo-scoped, Actions: read/write only) on the mcp container env before converges can dispatch."
+        )
+    inputs: dict[str, str] = {"node": node_l, "tags": tags_l}
+    inputs["check"] = "true" if check else "false"
+    code, payload = await request(
+        "POST", GITHUB_API_BASE,
+        f"repos/{GITHUB_DISPATCH_REPO}/actions/workflows/{GITHUB_MGMT_CONVERGE_WORKFLOW}/dispatches",
+        headers={
+            "Authorization": f"Bearer {MCP_GITHUB_DEPLOY_TOKEN}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+        json_body={"ref": "main", "inputs": inputs},
+    )
+    if code not in (200, 201, 204):
+        return err(code, payload)
+    print(f"[lab-mcp-server] AUDIT mgmt_converge: node={node_l} tags={tags_l or '(all)'} check={check} dispatch={code}")
+    out = (
+        f"mgmt converge dispatched: node={node_l} tags={tags_l or '(all)'} check={check}. "
+        f"Watch it with `gh run list --workflow {GITHUB_MGMT_CONVERGE_WORKFLOW}` — "
+        f"the leg runs on the shannon-ci runner."
+    )
+    if "fermi" in node_l:
+        out += " NOTE: fermi currently refuses SSH from the runner (ADM allow-list) — that host fails until an operator fixes it."
     return out
 
 
