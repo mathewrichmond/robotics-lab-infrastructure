@@ -59,6 +59,14 @@
 # =============================================================================
 set -euo pipefail
 
+# Launchd-context EPERM root cause: launchd daemons run without a Bootstrap
+# per-user session, so macOS TCC denies file access outside the usual zones
+# (observed live: find on NFS dirs and rsync open failures — "Operation not
+# permitted" — that work fine from ssh). Drop the daemon-supplied TMPDIR
+# (/var/folders/... DARWIN_USER_TEMP_DIR, itself unreliable in this context)
+# so tools fall back to world-readable /tmp.
+unset TMPDIR
+
 # ---------------------------------------------------------------- config ----
 HOSTNAME_LBL="shannon"
 BACKUP_DEST="${BACKUP_DEST:-/Users/labadmin/nas-backups}"
@@ -328,13 +336,8 @@ say "step 5/5: checksums, publish to sink, manifest, retention"
 SRC_KB=$(du -sk "$RUN_DIR" | cut -f1)
 # Snapshot the staging path list BEFORE publishing (mv consumes the staging
 # tree); post-publish we compare it against what actually landed on the sink.
-# mktemp(1) honors TMPDIR, which launchd sets to the user's
-# DARWIN_USER_TEMP_DIR (/var/folders/.../T). That dir can become unreadable
-# under a long-running daemon (observed live: find on a freshly published
-# sink dir -> "Operation not permitted" from launchd, works from ssh).
-# Unset TMPDIR so tools fall back to /tmp, and pin scratch files to a
-# stable session-owned dir.
-unset TMPDIR
+# mktemp scratch pin: stable session-owned dir (TMPDIR is unset above, so
+# no chance of a /var/folders temp dir sneaking back in via defaults).
 SCRATCH="$HOME/.local/state/lab-backup"
 mkdir -p "$SCRATCH"
 SRC_LIST=$(mktemp "$SCRATCH/src-list.XXXXXX")
