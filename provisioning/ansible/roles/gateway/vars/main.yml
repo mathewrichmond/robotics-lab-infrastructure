@@ -1,0 +1,33 @@
+---
+# Defaults for the gateway role tasks (consumed by tasks/portainer.yml).
+# Overridable at play/group level.
+portainer_api_url: "http://localhost:9000"
+portainer_admin_user: "admin"
+# Required from vault — no hardcoded fallback (a default would become a
+# public credential the moment this repo is public). Key name is the same one
+# templates/env.j2 renders into gateway-stack/.env (vault_portainer_password).
+#
+# NOTE the | true filter on the vault check: a plain `is defined` does NOT
+# work here — undefined names inside lazy role vars raise NameError instead
+# of evaluating false (roles/gateway vars load in the play BEFORE the vault
+# play's include_vars), so the reference itself would explode. `is defined`
+# is special-cased to False for undefined names ONLY inside filter arguments.
+# The empty-string result then fails loudly downstream (script cannot
+# authenticate) rather than passing an undefined-var error.
+portainer_admin_password: "{{ vault_portainer_password | default('') }}"
+# node name -> repo host dir (null = gateway self-management via gateway_stack_dir)
+# NOTE: one node name per list item — tasks/portainer.yml passes each item as
+# a separate CLI arg; a single space-joined arg would be read as ONE node name.
+# `host_dir` distinguishes compose-based nodes (key goes in hosts/<dir>/.env)
+# from the gateway itself (no repo clone / host_dir — key goes in gateway-stack/.env).
+# Do NOT use host_dir: null — in Jinja2, rejectattr/selectattr('x','defined')
+# treats an explicit null as defined; use omission instead.
+# The gateway's own edge endpoint is "shannon-local" (RESTORED 2026-12-29 per
+# hosts/shannon/controller-compose.yml); the earlier "shannon-edge-node-01"
+# registration is retired.
+portainer_edge_nodes:
+  - { name: shannon-local }
+  - { name: fermi-edge-node-01,      host_dir: fermi,     inventory_name: fermi }
+  - { name: spark-edge-node-01,      host_dir: spark-902f, inventory_name: spark-902f.local }
+  # Windows workstation — Docker Desktop runs the same agent image; key is written to hosts/oppy/.env like other nodes.
+  - { name: oppy-edge-node-01,       host_dir: oppy,      inventory_name: oppy.local }

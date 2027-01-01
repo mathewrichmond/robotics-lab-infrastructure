@@ -1,5 +1,10 @@
 ---
 # mgmt-access role vars
+# The pub key is normally derived from the private key path + '.pub'. Fermi's
+# Asustor-exported keypair ships only private formats, so allow an explicit
+# per-host override (group_vars/fermi.yml sets mgmt_ssh_pub_key_file to the
+# ssh-keygen -y-derived .pub next to the private key).
+mgmt_ssh_pub_key_file: "{{ ansible_ssh_private_key_file + '.pub' }}"
 mgmt_ssh_pub_key: >-
-  {{ vault_breakglass_public_key | default(lookup('file', ansible_ssh_private_key_file + '.pub') | trim, true) }}
+  {{ vault_breakglass_public_key | default(lookup('file', mgmt_ssh_pub_key_file) | trim, true) }}
 mgmt_sudoers_file: /etc/sudoers.d/90-lab-management

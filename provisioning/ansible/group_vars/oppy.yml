@@ -1,0 +1,15 @@
+---
+# =============================================================================
+# Oppy — central-management connection + stack overrides
+# ----------------------------------------------------------------------------
+# Loaded for the [oppy] host group in mgmt-inventory.ini. Oppy joined the SSH
+# mesh in 2026-01: Ubuntu 26.04, x86_64, labadmin already covered by a
+# NOPASSWD sudoers rule (verify/repair via mgmt-bootstrap --limit oppy).
+# =============================================================================
+
+# --- Repo-driven stack convergence (mgmt-stack role) -------------------------
+mgmt_repo_clone_dir: /home/labadmin/robotics-lab-infrastructure
+mgmt_stack_dir: hosts/oppy
+# Deploy peg: reboots converge to the node's deploy branch, not main
+# (branch = deploy/oppy; moved only by scripts/ci-promote.sh).
+mgmt_deploy_node: oppy

@@ -15,76 +15,100 @@
 #        - vars/portainer-edge-keys.txt            (ansible-native agents via roles/common)
 # The heavy lifting lives in scripts/portainer-edge-setup.sh so interactive use,
 # Ansible, and CI all share ONE implementation of the API quirks.
+#
+# Variables (portainer_api_url, portainer_admin_user, portainer_admin_password,
+# portainer_edge_nodes) live in the role's vars/main.yml — a tasks file included
+# via ansible.builtin.include_tasks MUST be a bare task list (no top-level
+# `vars:`/`tasks:` keys).
 # =============================================================================
 
-vars:
-  # Defaults — callers may override at play level.
-  portainer_api_url: "http://localhost:9000"
-  portainer_admin_user: "admin"
-  # Required from vault — no hardcoded fallback (a default would become a
-  # public credential the moment this repo is public).
-  portainer_admin_password: "{{ vault_portainer_admin_password }}"
-  # node name -> repo host dir (null = gateway self-management via gateway_stack_dir)
-  portainer_edge_nodes:
-    - { name: shannon-edge-node-01,   host_dir: null }
-    - { name: fermi-edge-node-01,     host_dir: fermi,      inventory_name: fermi }
-    - { name: spark-902f-edge-node-01, host_dir: spark-902f, inventory_name: spark-902f.local }
-    # Windows workstation — Docker Desktop runs the same agent image; key is written to hosts/oppy/.env like other nodes.
-    - { name: oppy-edge-node-01,     host_dir: oppy,       inventory_name: oppy.local }
+# --admin-pass is omitted when no vault password is available locally: the
+# setup script then falls back to reading PORTAINER_PASSWORD from
+# GATEWAY_ENV (gateway-stack/.env) on shannon, so the run works with or
+# without the vault passphrase.
+- name: Build portainer-edge-setup.sh argument list
+  ansible.builtin.set_fact:
+    portainer_setup_args: >-
+      {{ ['--url', portainer_api_url, '--admin-user', portainer_admin_user]
+         + (['--admin-pass', portainer_admin_password] if portainer_admin_password else [])
+         + portainer_edge_nodes | map(attribute='name') | list }}
 
-tasks:
-  - name: Provision Portainer admin + Edge endpoints for all lab nodes
-    ansible.builtin.shell: |
-      set -o pipefail
-      {{ playbook_dir }}/../../scripts/portainer-edge-setup.sh \
-        --url "{{ portainer_api_url }}" \
-        --admin-user "{{ portainer_admin_user }}" \
-        --admin-pass '{{ portainer_admin_password }}' \
-        '{% for n in portainer_edge_nodes %}{{ n.name }} {% endfor %}'
-    args:
-      executable: /bin/bash
-    register: portainer_provisioning
-    changed_when: "'Created Edge endpoint' in (portainer_provisioning.stderr | default(''))"
+- name: Provision Portainer admin + Edge endpoints for all lab nodes
+  ansible.builtin.command:
+    argv: "{{ [gateway_stack_dir + '/portainer-edge-setup.sh'] + portainer_setup_args }}"
+  environment:
+    # The play runs with become: true, so HOME is /var/root — the script's
+    # $HOME/gateway-stack/.env admin-password fallback would miss the live
+    # .env. Point GATEWAY_ENV at it explicitly.
+    GATEWAY_ENV: "{{ gateway_stack_dir }}/.env"
+  register: portainer_provisioning
+  changed_when: "'Created Edge endpoint' in (portainer_provisioning.stderr | default(''))"
 
-  - name: "Parse provisioned edge keys into dict (node_name -> key)"
-    ansible.builtin.set_fact:
-      portainer_edge_keys_map: >-
-        {{ (portainer_provisioning.stdout_lines | select('search', '\t')
-            | map('split', '\t')) | items2dict }}
+- name: "Parse provisioned edge keys into dict (node_name -> key)"
+  ansible.builtin.set_fact:
+    portainer_edge_keys_map: >-
+      {{ dict(portainer_provisioning.stdout_lines
+          | select('search', '\t')
+          | map('regex_replace', '^([^\t]+)\t(.*)$', '\1|\2')
+          | map('split', '|')) }}
 
-  - name: Write Edge key for gateway self-management ({{ item.name }} -> gateway-stack/.env)
-    ansible.builtin.lineinfile:
-      path: "{{ gateway_stack_dir | default('/Users/labadmin/gateway-stack', true) }}/.env"
-      regexp: '^PORTAINER_EDGE_KEY=.*'
-      line: "PORTAINER_EDGE_KEY={{ portainer_edge_keys_map[item.name] }}"
-      create: true
-      mode: '0600'
-    loop: "{{ portainer_edge_nodes | selectattr('host_dir', 'none') | list }}"
-    when: item.name in portainer_edge_keys_map
+# (task name avoids `item` — it is only bound during the loop)
+# Writes BOTH the key and the agent ID: the ID must track the canonical
+# endpoint name in portainer_edge_nodes (gateway agent identity has moved
+# before — shannon-edge-node-01 -> shannon-local, 2026-12-29 — and a stale
+# ID/KEY pair here silently registers an orphan endpoint).
+- name: Write Edge key + ID for gateway self-management (gateway node -> gateway-stack/.env)
+  ansible.builtin.lineinfile:
+    path: "{{ gateway_stack_dir | default('/Users/labadmin/gateway-stack', true) }}/.env"
+    regexp: '{{ item.regexp }}'
+    line: '{{ item.line }}'
+    create: true
+    mode: '0600'
+  loop:
+    - regexp: '^PORTAINER_EDGE_AGENT_ID=.*'
+      line: "PORTAINER_EDGE_AGENT_ID={{ portainer_edge_nodes | selectattr('host_dir', 'undefined') | map(attribute='name') | first }}"
+    - regexp: '^PORTAINER_EDGE_KEY=.*'
+      line: "PORTAINER_EDGE_KEY={{ portainer_edge_keys_map[portainer_edge_nodes | selectattr('host_dir', 'undefined') | map(attribute='name') | first] }}"
+  loop_control:
+    label: "{{ item.line | truncate(30, true) }}"
 
-  - name: Write Edge key into repo .env for compose-based hosts ({{ item.host_dir }})
-    ansible.builtin.lineinfile:
-      path: "{{ playbook_dir }}/../../hosts/{{ item.host_dir }}/.env"
-      regexp: '^PORTAINER_EDGE_KEY=.*'
-      line: "PORTAINER_EDGE_KEY={{ portainer_edge_keys_map[item.name] }}"
-      create: true
-      mode: '0644'
-    loop: "{{ portainer_edge_nodes | selectattr('host_dir', 'defined') | list }}"
-    when: item.name in portainer_edge_keys_map
+# (task name avoids `item` — it is only bound during the loop)
+- name: Write Edge key into repo .env for compose-based hosts
+  # Only where a local .env exists: shannon has no repo clone, so on a fresh
+  # laptop this must stay a no-op rather than fabricate key files (the
+  # canonical per-node copies live in gateway-stack/gitops/*.env).
+  ansible.builtin.lineinfile:
+    path: "{{ playbook_dir }}/../../hosts/{{ item.host_dir }}/.env"
+    regexp: '^PORTAINER_EDGE_KEY=.*'
+    line: "PORTAINER_EDGE_KEY={{ portainer_edge_keys_map[item.name] }}"
+    create: false
+    mode: '0644'
+  loop: "{{ portainer_edge_nodes | selectattr('host_dir', 'defined') | list }}"
+  when:
+    - item.name in portainer_edge_keys_map
+    - (playbook_dir + '/../../hosts/' + item.host_dir + '/.env') is exists
 
-  - name: Write per-host host_vars consumed by roles/common native edge agents
-    ansible.builtin.copy:
-      content: |
-        # AUTO-GENERATED by roles/gateway/tasks/portainer.yml — do not hand-edit.
-        # Re-run gateway provisioning to refresh (idempotent).
-        portainer_edge_key_hostvar: "{{ portainer_edge_keys_map[item.name] }}"
-      dest: "{{ playbook_dir }}/host_vars/{{ item.inventory_name }}.yml"
-      owner: labadmin
-      group: staff
-      mode: '0600'
-    loop: "{{ portainer_edge_nodes | selectattr('inventory_name', 'defined') | list }}"
-    when: item.name in portainer_edge_keys_map
+- name: Ensure host_vars directory exists (gitignored, never in fresh checkouts)
+  ansible.builtin.file:
+    path: "{{ playbook_dir }}/host_vars"
+    state: directory
+    owner: labadmin
+    group: staff
+    mode: '0755'
 
-  - name: Summarize Portainer provisioning state
-    ansible.builtin.debug:
-      msg: "Edge endpoints ready: {{ portainer_edge_keys_map | dict2items | map(attribute='key') | list }}"
+- name: Write per-host host_vars consumed by roles/common native edge agents
+  ansible.builtin.copy:
+    content: |
+      # AUTO-GENERATED by roles/gateway/tasks/portainer.yml — do not hand-edit.
+      # Re-run gateway provisioning to refresh (idempotent).
+      portainer_edge_key_hostvar: "{{ portainer_edge_keys_map[item.name] }}"
+    dest: "{{ playbook_dir }}/host_vars/{{ item.inventory_name }}.yml"
+    owner: labadmin
+    group: staff
+    mode: '0600'
+  loop: "{{ portainer_edge_nodes | selectattr('inventory_name', 'defined') | list }}"
+  when: item.name in portainer_edge_keys_map
+
+- name: Summarize Portainer provisioning state
+  ansible.builtin.debug:
+    msg: "Edge endpoints ready: {{ portainer_edge_keys_map | dict2items | map(attribute='key') | list }}"

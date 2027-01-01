@@ -15,6 +15,17 @@ gateway_user: "labadmin"
 gateway_data_dir: "/Users/labadmin/gateway-data"
 gateway_stack_dir: "/Users/labadmin/gateway-stack"
 
+# Host-side copies of the canonical GitOps env seeds (owned by
+# scripts/shannon-gitops-cutover.sh; live in {{ gateway_stack_dir }}/gitops/).
+# hosts/shannon/docker-compose.yml env_files reference /var/lab/gitops/*.env,
+# which only resolves host-side once this dir exists (see gateway role tasks).
+# Only shannon's own three seeds are needed here; nodes get their own via
+# scripts/gitops-env-seed.sh on each host.
+gateway_gitops_host_envs:
+  - shannon.env
+  - shannon-outpost.env
+  - shannon-sso-outpost.env
+
 # --- Colima Resource Limits --------------------------------------------------
 # Shannon is hardware-complete at 32 GiB host RAM (upgraded from 8 GiB). The
 # gateway stack (~13 containers incl. authentik server+worker, postgres, redis,

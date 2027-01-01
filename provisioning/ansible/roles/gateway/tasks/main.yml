@@ -32,9 +32,15 @@
     group: "staff"
     mode: '0755'
 
-- name: Install Colima via Homebrew
+# Homebrew and Colima MUST run as labadmin, never as root: brew aborts under
+# uid 0 ("Running Homebrew as root is extremely dangerous"), and colima stores
+# its VM state under labadmin's home (~/.colima) — a root-started VM leaves
+# state owned by root that labadmin's boot LaunchDaemon can no longer manage.
+- name: Install Colima via Homebrew (as labadmin)
   ansible.builtin.command:
     cmd: "{{ homebrew_path.stdout }} install colima"
+  become: true
+  become_user: "{{ labadmin_user }}"
   register: colima_install_result
   changed_when: "'Already installed' not in colima_install_result.stdout"
 
@@ -79,8 +85,47 @@
   ansible.builtin.shell: |
     set -o pipefail
     VENV_DIR="{{ labadmin_home_dir }}/Library/Python/homebridge-mdns-venv"
-    if [[ ! -x "$VENV_DIR/bin/python3" ]]; then
-      python3 -m venv "$VENV_DIR"
+    VENV_PY="$VENV_DIR/bin/python3"
+    # The bare `python3` on macOS is the CommandLineTools shim: it aborts with a
+    # confusing error when CLT is unavailable, and venvs it creates bake its
+    # path into bin/pip shebangs (a later CLT removal leaves the venv bricked).
+    # Recreation triggers: missing, non-runnable, or bin/python3 is a SYMLINK
+    # (brew venvs are real binaries; a symlink means the CLT shim created it).
+    if [[ ! -x "$VENV_PY" ]] || ! "$VENV_PY" -c "import sys" >/dev/null 2>&1 || [[ -L "$VENV_PY" ]]; then
+      rm -rf "$VENV_DIR"
+      # NOTE: no apostrophes anywhere in this script - the ansible argument
+      # splitter treats a single quote as an unterminated quote and fails the
+      # whole task load. Prefer `brew --prefix` over the binary dirname
+      # (/usr/local/bin and /opt/homebrew/bin are bin dirs; the prefix is
+      # their parent). Prefer a versioned formula python (3.12): the
+      # unversioned python@3 formula floats to 3.14, and 3.14 rejects the
+      # setuptools-free venv bootstrap that 3.12 supports.
+      # Ansible executes this with /bin/sh, so `$(brew --prefix)` must NOT be
+      # nested as `$( $(brew --prefix) )` — sh parses the inner $( as a command
+      # path and fails ("is a directory").
+      BREW_PREFIX="$(brew --prefix)"
+      if [[ "$BREW_PREFIX" != /* ]]; then
+        echo "brew not usable at $BREW_PREFIX" >&2
+        exit 1
+      fi
+      BREW_PY=""
+      for cand in "$BREW_PREFIX/bin/python3.12" "$BREW_PREFIX/bin/python3" "$BREW_PREFIX/opt/python@3/bin/python3"; do
+        if [[ -x "$cand" ]]; then BREW_PY="$cand"; break; fi
+      done
+      if [[ -z "$BREW_PY" ]]; then
+        echo "No usable Homebrew python found under $BREW_PREFIX/bin — install one:" >&2
+        echo "  brew install python@3.12" >&2
+        exit 1
+      fi
+      echo "Creating venv with: $BREW_PY" >&2
+      # The temp dir MUST sit on the same filesystem so the final `mv` is a
+      # rename, not a copy — a cross-filesystem mv leaves broken shebangs.
+      PARENT_DIR="$(dirname "$VENV_DIR")"
+      mkdir -p "$PARENT_DIR"
+      TMP_VENV="$(mktemp -d "$PARENT_DIR/.homebridge-mdns-venv.XXXXXX")"
+      "$BREW_PY" -m venv "$TMP_VENV/venv"
+      mv "$TMP_VENV/venv" "$VENV_DIR"
+      rmdir "$TMP_VENV"
     fi
 
 - name: Install zeroconf into the HomeKit mDNS publisher virtualenv
@@ -92,8 +137,10 @@
     VENV_BIN="{{ labadmin_home_dir }}/Library/Python/homebridge-mdns-venv/bin"
     # Pin to the major version verified working with Apple Home pairing; a full
     # re-install is only triggered if `import zeroconf` fails, so re-runs are no-ops.
+    # Use `python -m pip`, never bin/pip: the bin/pip shebang bakes in the
+    # venv creation-time interpreter path and breaks if that path moves.
     "$VENV_BIN/python3" -c "import zeroconf" >/dev/null 2>&1 || \
-      "$VENV_BIN/pip" install --upgrade pip 'zeroconf>=0.151,<0.152'
+      "$VENV_BIN/python3" -m pip install --upgrade pip 'zeroconf>=0.151,<0.152'
 
 # System-level LaunchDaemons start at EVERY boot with NO GUI login required —
 # user LaunchAgents do not load headless, which is why the stack went down after
@@ -170,6 +217,7 @@
     - com.shannon.airconnect-upnp
     - com.shannon.airconnect-aircast
   become: true
+  changed_when: false
 
 - name: Remove AirConnect LaunchDaemons and stale per-user LaunchAgents
   tags: [autostart]
@@ -191,22 +239,29 @@
     state: absent
   become: true
 
-- name: Start Colima service
+# As labadmin, never root — see the "Install Colima via Homebrew" note above.
+- name: Start Colima service (as labadmin)
   ansible.builtin.command:
     # FULL spec required: colima.yaml is wiped by `colima delete` and regenerated with
     # 2CPU/2GiB defaults on a bare start, so pass disk/root-disk/arch + --network-address
     # (without it a bridged VM gets no lab-VLAN IP) on every start.
     cmd: "{{ homebrew_path.stdout | dirname }}/colima start --cpu {{ colima_cpus }} --memory {{ colima_memory }} --disk {{ colima_disk }} --root-disk {{ colima_root_disk }} --arch {{ colima_arch }} --network-mode bridged --network-interface en0 --network-address"
+  become: true
+  become_user: "{{ labadmin_user }}"
   register: colima_start_result
-  changed_when: "'already running' not in colima_start_result.stdout.lower()"
+  # colima logs to stderr; "already running, ignoring" is the idempotent no-op marker
+  changed_when: "'already running' not in (colima_start_result.stderr ~ colima_start_result.stdout).lower()"
 
 - name: Wait for Docker socket to be ready (up to 60s)
   ansible.builtin.wait_for:
     path: /Users/labadmin/.colima/default/docker.sock
     timeout: 60
 
+# Verify Docker daemon is responsive via Colima socket
 - name: Verify Docker daemon is responsive via Colima socket
   ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker ps -q"
+  become: true
+  become_user: "{{ labadmin_user }}"
   register: docker_ready_check
   retries: 5
   delay: 3
@@ -286,29 +341,77 @@
     group: staff
     mode: '0644'
 
+# As labadmin, never root — see the "Install Colima via Homebrew" note above.
 - name: Ensure Colima daemon is running before deploying stack (restart if needed)
   ansible.builtin.shell: |
     # FULL colima spec (see "Start Colima service" above): disk/root-disk/arch + --network-address
     DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker info >/dev/null 2>&1 || {{ homebrew_path.stdout | dirname }}/colima start --cpu {{ colima_cpus }} --memory {{ colima_memory }} --disk {{ colima_disk }} --root-disk {{ colima_root_disk }} --arch {{ colima_arch }} --network-mode bridged --network-interface en0 --network-address
+  become: true
+  become_user: "{{ labadmin_user }}"
   register: ensure_colima_running_result
 
 - name: Wait for Colima Docker API to be fully responsive (up to 60s)
   ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker info"
+  become: true
+  become_user: "{{ labadmin_user }}"
   register: colima_api_ready_check
   retries: 12
   delay: 5
   until: colima_api_ready_check.rc == 0
 
-- name: Deploy Docker Compose stack
+# hosts/shannon/docker-compose.yml env_file paths resolve as /var/lab/gitops/*.env
+# from the COLIMA VM perspective. Under GitOps (Portainer) they are bind-mounted
+# into the portainer container; but the legacy compose-up path below resolves
+# them on the Mac host itself, so the directory must exist host-side. Without it,
+# docker-compose up fails with "env file /var/lab/gitops/shannon.env not found"
+# (broke silently when the 2026-12 cutover moved canonical copies to
+# ~/gateway-stack/gitops/ -- no converge ran between then and this fix).
+- name: Ensure /var/lab/gitops exists for host-side compose env_file resolution
+  ansible.builtin.file:
+    path: /var/lab/gitops
+    state: directory
+    owner: "{{ labadmin_user }}"
+    group: staff
+    mode: "0755"
+  become: true
+
+- name: Check canonical gitops env seeds exist in gateway stack dir
+  ansible.builtin.stat:
+    path: "{{ gateway_stack_dir }}/gitops/{{ item }}"
+  loop: "{{ gateway_gitops_host_envs }}"
+  register: _gitops_seed_stat
+
+- name: Seed /var/lab/gitops env files from canonical copies (never overwrite)
+  ansible.builtin.copy:
+    src: "{{ gateway_stack_dir }}/gitops/{{ item.item }}"
+    dest: "/var/lab/gitops/{{ item.item }}"
+    owner: "{{ labadmin_user }}"
+    group: staff
+    mode: "0600"
+    remote_src: true
+    force: false   # cutover script owns seed contents; converge only fills gaps
+  loop: "{{ _gitops_seed_stat.results }}"
+  when: item.stat.exists
+  become: true
+  become_user: "{{ labadmin_user }}"
+
+- name: Deploy Docker Compose stack (as labadmin)
   ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker-compose up -d --remove-orphans"
   args:
     chdir: "{{ gateway_stack_dir }}"
+  become: true
+  become_user: "{{ labadmin_user }}"
   register: docker_compose_up_result
+  # only real container state changes (Created/Started/Recreated/Pulled) count as changed;
+  # a converged stack emits only Waiting/Healthy/Running lines
+  changed_when: docker_compose_up_result.stdout is search('Created|Starting|Started|Recreat|Pulling|Pulled|Removing|Removed')
 
 - name: Show running containers
   ansible.builtin.shell: "DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock docker-compose ps"
   args:
     chdir: "{{ gateway_stack_dir }}"
+  become: true
+  become_user: "{{ labadmin_user }}"
   register: docker_compose_ps
   changed_when: false
 
@@ -328,5 +431,18 @@
 # Idempotent; ensures admin login works, EnforceEdgeID=false, and one trusted
 # self-registering edge endpoint per lab node. Keys are written back to the
 # .env files consumed by every agent deployment path (see tasks/portainer.yml).
+# Shannon has no repo clone — the provisioning script must be pushed first
+# (it runs remotely; playbook_dir paths do not exist on the host).
+- name: Deploy portainer-edge-setup.sh into stack directory
+  # src resolves on the CONTROLLER (laptop); dest is labadmin's own home dir,
+  # so no become is needed — labadmin owns the destination.
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../scripts/portainer-edge-setup.sh"
+    dest: "{{ gateway_stack_dir }}/portainer-edge-setup.sh"
+    owner: "{{ labadmin_user }}"
+    group: staff
+    mode: '0755'
+  become: false
+
 - name: Bootstrap Portainer & provision Edge endpoints for all lab nodes
   ansible.builtin.include_tasks: portainer.yml

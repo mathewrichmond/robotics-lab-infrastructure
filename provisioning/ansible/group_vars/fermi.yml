@@ -19,7 +19,21 @@
 # =============================================================================
 
 # Per-host SSH private key for the central-management mesh.
-ansible_ssh_private_key_file: "{{ lookup('env', 'HOME') + '/.ssh/fermi-labadmin' }}"
+# Fermi's ADM sshd only accepts the ADM-exported keypair (group_vars/all.yml's
+# labadmin-maintenance key is NOT registered there). The private key lives in
+# the workstation's ~/.ssh/config under the `fermi-labadmin` alias — point the
+# mesh at the alias itself so the ssh config (not a fixed filename) resolves
+# the key, username, and hostname in one place. If the alias disappears,
+# converge fails loudly with "Connection closed" — recreate the alias, don't
+# hard-code a new path here.
+# Fermi admits the LabAdmin ADM keypair (not the generic maintenance key):
+# point ansible at the identity file directly. The ssh-config alias
+# `fermi-labadmin` cannot be used — ansible passes the value as -i
+# IdentityFile, and an alias name is not a key path. fermi's sshd also
+# drops rapid repeated connections (ADM), so ansible retries are needed
+# (ansible_ssh_retries).
+ansible_ssh_private_key_file: "{{ lookup('env', 'HOME') }}/.ssh/ssh-key-LabAdmin-2026092001/id_ssh-key-LabAdmin-2026092001"
+ansible_ssh_retries: 3
 
 # Asustor ADM ships WITHOUT a Python interpreter, which Ansible modules
 # require on the target. scripts/seed-host-python.sh seeds a pinned portable
