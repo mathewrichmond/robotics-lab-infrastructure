@@ -377,13 +377,25 @@
   become_user: "{{ gateway_user }}"
   changed_when: false
 
+# Read pegs.env via the command module (NOT lookup('pipe'), which executes on
+# the CONTROLLER — on shannon that is the CI runner whose HOME happens to be
+# labadmin, so it can silently resolve to 'main' and miss a pin).
+- name: Read pegs.env from the origin/main clone
+  ansible.builtin.command: git show origin/main:deployments/pegs.env
+  args:
+    chdir: "{{ gateway_repo_clone_dir }}"
+  become: true
+  become_user: "{{ gateway_user }}"
+  register: gateway_pegs_env_raw
+  changed_when: false
+
 - name: Resolve shannon deploy mode from deployments/pegs.env
   ansible.builtin.set_fact:
     gateway_target_ref: >-
-      {{ (lookup('pipe',
-           'git -C ' ~ gateway_repo_clone_dir ~ ' show origin/main:deployments/pegs.env'
-           ~ ' 2>/dev/null | grep -E "^shannon=" | cut -d= -f2'
-           ~ ' | tr -d "[:space:]"') | default('', true) | trim) or 'main' }}
+      {{ (gateway_pegs_env_raw.stdout | default('', true)
+          | regex_search('(?m)^shannon=([^\r\n]+)', '\1')
+          | default([], true) | first | default('', true)) | trim
+          or 'main' }}
 
 - name: Capture local tracked drift before reset (repo is canonical)
   ansible.builtin.shell: |
