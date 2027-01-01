@@ -161,3 +161,30 @@ resolved, and the second one is a permanent gotcha of the PocketBase fork:
    returns 200 and publishes on `@oauth2`; the same call with the
    auth-methods `state` always 400s. Password login is unaffected and remains
    the reliable fallback.
+3. **SSO login succeeds but the dashboard says "Please ask the admin to grant
+   you permissions to existing devices or to create new ones."** — UpSnap
+   scopes device visibility per-user through the `permissions` collection
+   (one record per `user`, unique-indexed; `read`/`power`/`update`/`delete`
+   each hold the list of device ids that user may act on). The OAuth2 login
+   auto-creates a PocketBase `users` record for the authentik identity (e.g.
+   `akadmin`) but grants it **no** `permissions` record, so a first-time SSO
+   user sees zero devices. The local superuser (`000000000000001`) owns the
+   seeded devices and has its own `permissions` row; the SSO user does not.
+   **Fix (runtime, durable):** as a superuser, create a `permissions` record
+   for the SSO user mirroring the superuser's — `read` + `power` on every
+   device id (leave `update`/`delete`/`create` empty unless the user should
+   administer devices):
+   `POST /api/collections/permissions/records` with
+   `{"user":"<ssoUserId>","read":[...deviceIds],"power":[...deviceIds]}`.
+   The record lives in `pb_data`, so it survives restarts/redeploys; it is
+   only lost on a full `pb_data` wipe — which also wipes the devices and the
+   superuser's own permissions row, so the whole store is re-seeded by hand
+   anyway. Enumerate devices with
+   `GET /api/collections/devices/records` and the SSO user id with
+   `GET /api/collections/users/records` (superuser token required; the
+   `permissions` `createRule` is `null`, so only a superuser can seed it).
+   The SSO popup path itself is healthy: the frontend opens a popup to
+   authentik's `/application/o/authorize/` with the correct `client_id`, PKCE
+   challenge, and `redirect_uri=https://upsnap.robotics-lab.org/api/oauth2-redirect`
+   (verified end-to-end 2027-01-01 — popup completes, redirects back, and the
+   dashboard renders all devices once the permissions row exists).
