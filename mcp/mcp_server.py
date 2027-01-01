@@ -1436,6 +1436,7 @@ _SSO_APPS = {
     "prometheus": ("prometheus.robotics-lab.org", "prometheus", "proxy", "http://192.168.0.15:9090"),
     "upsnap": ("upsnap.robotics-lab.org", "upsnap-oidc", "oidc", "http://192.168.0.15:8090"),
     "vault": ("vault.robotics-lab.org", "vault-oidc", "oidc", "http://192.168.0.15:8200"),
+    "netdata": ("netdata.robotics-lab.org", "netdata", "proxy", "http://192.168.0.163:19999"),
 }
 # NOTE: docker.robotics-lab.org was deleted from NPM on 2026-12-31 (the
 # ungated Dockge domain alias); direct IP :5001 on shannon is the only
@@ -1451,10 +1452,10 @@ _SSO_OUTPOST_NPM_PORT = "9302"
 
 
 @mcp.tool
-async def sso_status(app: str = Field(default="", description="Filter by app slug (portainer/dockge/prometheus/upsnap/vault); empty = all")) -> dict[str, Any]:
+async def sso_status(app: str = Field(default="", description="Filter by app slug (portainer/dockge/prometheus/upsnap/vault/netdata); empty = all")) -> dict[str, Any]:
     """Unified-auth health for the lab's SSO apps: per app, whether the authentik
     application + provider exist and are wired correctly, and whether NPM has a
-    proxy rule for the domain. For proxy-gated apps (dockge/prometheus): the
+    proxy rule for the domain. For proxy-gated apps (dockge/prometheus/netdata): the
     proxy provider points at the domain, is bound to the proxy outpost, signs
     with the internal JWT certificate, and NPM forwards the domain to the
     outpost port. For native-OIDC apps (portainer/upsnap/vault): the OAuth2
