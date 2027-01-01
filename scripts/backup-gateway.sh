@@ -328,7 +328,16 @@ say "step 5/5: checksums, publish to sink, manifest, retention"
 SRC_KB=$(du -sk "$RUN_DIR" | cut -f1)
 # Snapshot the staging path list BEFORE publishing (mv consumes the staging
 # tree); post-publish we compare it against what actually landed on the sink.
-SRC_LIST=$(mktemp)
+# mktemp(1) honors TMPDIR, which launchd sets to the user's
+# DARWIN_USER_TEMP_DIR (/var/folders/.../T). That dir can become unreadable
+# under a long-running daemon (observed live: find on a freshly published
+# sink dir -> "Operation not permitted" from launchd, works from ssh).
+# Unset TMPDIR so tools fall back to /tmp, and pin scratch files to a
+# stable session-owned dir.
+unset TMPDIR
+SCRATCH="$HOME/.local/state/lab-backup"
+mkdir -p "$SCRATCH"
+SRC_LIST=$(mktemp "$SCRATCH/src-list.XXXXXX")
 ( cd "$RUN_DIR" && find . | sort ) > "$SRC_LIST"
 # publish: one atomic cross-filesystem mv of the finished run tree onto the
 # sink — the same approach spark/oppy use and the ONLY one that works
@@ -359,7 +368,7 @@ mv "$RUN_DIR" "$DEST_RUN" 2>>"$LOG_FILE" || true
 # verify completeness: path-for-path against the staging snapshot, then
 # re-verify checksums THROUGH the sink paths (catches truncated/partial
 # cross-filesystem copies, not just missing paths).
-DST_LIST=$(mktemp)
+DST_LIST=$(mktemp "$SCRATCH/dst-list.XXXXXX")
 # find WITHOUT cd: a subshell cd into a freshly mv-copied NFS dir fails with
 # "Operation not permitted" in this environment (observed live run
 # 20270101-023510 — cd died, find ran in the CWD, empty/failed list, run
