@@ -368,7 +368,7 @@
     version: main
   environment:
     GIT_TERMINAL_PROMPT: "0"
-    GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=10"
+    GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=10 -o UserKnownHostsFile=~/.ssh/known_hosts -i ~/.ssh/labadmin-maintenance -i ~/.ssh/ssh-key-LabAdmin-2026092001/id_ssh-key-LabAdmin-2026092001"
     GIT_ASKPASS: "/usr/bin/false"
   become: true
   become_user: "{{ gateway_user }}"
@@ -382,7 +382,7 @@
   # instead of hanging the converge until the job ceiling.
   environment:
     GIT_TERMINAL_PROMPT: "0"
-    GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=10"
+    GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=10 -o UserKnownHostsFile=~/.ssh/known_hosts -i ~/.ssh/labadmin-maintenance -i ~/.ssh/ssh-key-LabAdmin-2026092001/id_ssh-key-LabAdmin-2026092001"
     GIT_ASKPASS: "/usr/bin/false"
   become: true
   become_user: "{{ gateway_user }}"
