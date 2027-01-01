@@ -112,6 +112,24 @@ reached Roundcube. If a browser still shows something unexpected:
   curl. Disable `Experimental QUIC Protocol` in
   `chrome://flags` (or wait for the session to age out) when comparing
   against curl results.
+- **404 at `authentik…/application/o/authorize/`** — the proxy provider
+  has an `authentication_flow` bound. Proxy providers must leave it
+  empty; only `authorization_flow` may be set (a bound auth flow throws
+  `FlowNonApplicableException` → 404). Fix:
+  `PATCH /api/v3/providers/proxy/<id>/` with
+  `{"authentication_flow": null, "internal_host": "<unchanged>"}` —
+  PATCH replaces omitted serializer fields with null, so always include
+  `internal_host`.
+- **502 on `webmail.`** — the vhost's `location /` must send the webmail
+  branch to the outpost over **plain http** (`http://172.19.0.4:9000`,
+  the docker-network IP of the outpost; the outpost has no TLS), and
+  nginx forbids `proxy_pass` inside `if {}` — the current block uses the
+  `set $mail_upstream …` + variable `proxy_pass` pattern.
+- **`mail-users` group empty** — a group's parent/child hierarchy does
+  NOT auto-populate members; add users directly (authentik UI group or
+  `PATCH /api/v3/core/groups/<id>/ {"users": [<pk>]}`). The provider
+  entitlement policy (`mail-users-required`) only matches existing
+  members.
 
 ### ⚠ Hand-maintained — NOT GitOps-managed
 
