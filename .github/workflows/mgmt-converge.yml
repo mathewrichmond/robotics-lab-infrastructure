@@ -85,11 +85,22 @@ jobs:
           # git/python live there (same note as promote.yml).
           export PATH="/usr/local/bin:$PATH"
           VENV="$HOME/.venvs/lab-ansible"
+          STAMP="$VENV/.requirements-stamp"
           if [ ! -x "$VENV/bin/ansible-playbook" ]; then
             echo "Bootstrapping $VENV"
             python3 -m venv "$VENV"
           fi
           "$VENV/bin/pip" install --quiet --upgrade 'ansible-core>=2.15,<2.18'
+          # The playbooks use ansible.posix.authorized_key (not builtin since
+          # ansible-core 2.19) — collections must be installed into the venv.
+          # Stamp-gated so repeat runs skip the network install.
+          STAMP_SRC="$(sha256sum provisioning/ansible/requirements.yml 2>/dev/null || shasum -a 256 provisioning/ansible/requirements.yml | cut -d' ' -f1)"
+          if [ "$(cat "$STAMP" 2>/dev/null || true)" != "$STAMP_SRC" ]; then
+            echo "Installing collections from requirements.yml"
+            ANSIBLE_COLLECTIONS_PATH="$VENV/collections" \
+              "$VENV/bin/ansible-galaxy" collection install -r provisioning/ansible/requirements.yml --force
+            echo "$STAMP_SRC" > "$STAMP"
+          fi
 
       - name: Run mgmt converge
         env:
@@ -100,6 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="/usr/local/bin:$PATH"
+          export ANSIBLE_COLLECTIONS_PATH="$HOME/.venvs/lab-ansible/collections"
           cd provisioning/ansible
           ARGS=(ansible-playbook -i mgmt-inventory.ini mgmt-converge.yml --limit "$LIMIT")
           [ -n "$TAGS" ] && ARGS+=(--tags "$TAGS")
