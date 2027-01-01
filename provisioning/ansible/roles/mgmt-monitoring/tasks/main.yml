@@ -31,17 +31,24 @@
           {{ (ne_version.rc | default(1) != 0)
              or (node_exporter_version not in (ne_version.stdout | default(''))) }}
 
-    - name: Download node_exporter release checksum (pinned)
+    # node_exporter releases publish ONE sha256sums.txt per tag (no per-file
+    # .sha256 assets exist — the old per-file URL 404'd on every real install).
+    # Download the manifest, extract the line for this release artifact, and
+    # verify the tarball against it.
+    - name: Download node_exporter checksum manifest (pinned)
       ansible.builtin.get_url:
-        url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}/{{ node_exporter_release }}.tar.gz.sha256"
-        dest: "/tmp/node_exporter-{{ node_exporter_version }}.sha256"
+        url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}/sha256sums.txt"
+        dest: "/tmp/node_exporter-{{ node_exporter_version }}.sha256sums.txt"
         mode: "0644"
       when: ne_install_needed | bool
 
-    - name: Read the published checksum
-      ansible.builtin.slurp:
-        src: "/tmp/node_exporter-{{ node_exporter_version }}.sha256"
-      register: ne_sha_file
+    - name: Extract this release's published checksum
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        awk '$2 == "{{ node_exporter_release }}.tar.gz" {print $1}'
+        /tmp/node_exporter-{{ node_exporter_version }}.sha256sums.txt
+      register: ne_sha_extract
+      changed_when: false
       when: ne_install_needed | bool
 
     - name: Download node_exporter release tarball (checksum-verified)
@@ -49,7 +56,7 @@
         url: "https://github.com/prometheus/node_exporter/releases/download/v{{ node_exporter_version }}/{{ node_exporter_release }}.tar.gz"
         dest: "/tmp/{{ node_exporter_release }}.tar.gz"
         mode: "0644"
-        checksum: "sha256:{{ ne_sha_file.content | b64decode | trim | split(' ') | first }}"
+        checksum: "sha256:{{ ne_sha_extract.stdout | trim }}"
       when: ne_install_needed | bool
 
     - name: Install node_exporter to /usr/local/bin
