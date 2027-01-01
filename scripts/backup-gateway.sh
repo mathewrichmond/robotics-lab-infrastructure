@@ -216,6 +216,16 @@ cleanup() {
     if [[ -n "${RUN_DIR:-}" && -d "$RUN_DIR" ]]; then
         rm -rf "$RUN_DIR" 2>/dev/null || true
     fi
+    # Safety net: reap stale staging trees from earlier runs of THIS user.
+    # Traps can miss (a SIGKILLed run leaves its tree; live 2027-01-01:
+    # run-5158 survived a successful successor run holding 2.9G of a nearly
+    # full disk). Only PID-suffixed run-* dirs older than 6h are touched —
+    # a legitimately running sibling is younger than that, and the lock
+    # guarantees at most one active run at a time.
+    if [[ -d "${STAGE_RUN:-}" ]]; then
+        find "$STAGE_RUN" -maxdepth 1 -name 'run-*' -type d -mmin +360 \
+            -exec rm -rf {} + 2>/dev/null || true
+    fi
 }
 trap cleanup EXIT
 
@@ -508,10 +518,14 @@ fi
 rm -f "$SRC_LIST" "$DST_LIST"
 RUN_DIR="$DEST_RUN"
 RUN_BYTES=$SRC_KB
-# The remote half: this function's body is piped over the broker ssh and
-# executed there (python3 + the sink mount are only usable in that context).
+# The remote half: this function is sent over the broker ssh and executed
+# there (python3 + the sink mount are only usable in that context). It MUST
+# read its arguments from positional params ($1..$5) — the remote shell has
+# no caller variables, and a `bash -s` wrapper inside a stdin-fed script
+# would eat the rest of the script as stdin (see manifest_remote).
+# args: $1=sink-subdir $2=ts $3=run-kb $4=hostname $5=keep-runs
 update_manifest() {
-python3 - "$DRIVE_SUB" "$TS" "$RUN_BYTES" "$HOSTNAME_LBL" "$KEEP_RUNS" <<'PY'
+python3 - "$1" "$2" "$3" "$4" "$5" <<'PY'
 import json, os, shutil, sys
 root, ts, run_kb, host, keep = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], int(sys.argv[5])
 mf = os.path.join(root, "manifest.json")
@@ -538,9 +552,21 @@ for d in sorted(os.listdir(root)):
 PY
 }
 manifest_remote() {
-    sink_exec 'DRIVE_SUB="$1" TS="$2" RUN_BYTES="$3" HOSTNAME_LBL="$4" KEEP_RUNS="$5" bash -s -- "$DRIVE_SUB" "$TS" "$RUN_BYTES" "$HOSTNAME_LBL" "$KEEP_RUNS"' \
+    # Build the remote command as a single string: the function body, the
+    # invocation, and explicit </dev/null on the inner bash. The invocation
+    # must NOT be a bare `bash -s -- ...` wrapper — that inner bash inherits
+    # the script's stdin (the pipe carrying this very script text) and eats
+    # the remaining script lines as its own input (verified live: manifest
+    # silently never ran, run still exited 0). </dev/null makes any inner
+    # consumption a no-op; the args carry everything the function needs.
+    local script
+    script=$(declare -f update_manifest)
+    # Args travel after the literal `--` and land as the remote script's
+    # $1..$5; update_manifest reads positionals directly. </dev/null on the
+    # invocation is belt-and-braces so nothing can consume script stdin.
+    script+=$'\n'"update_manifest \"\$1\" \"\$2\" \"\$3\" \"\$4\" \"\$5\" </dev/null"
+    sink_exec "$script" \
         "$DRIVE_SUB" "$TS" "$RUN_BYTES" "$HOSTNAME_LBL" "$KEEP_RUNS" \
-        < <(declare -f update_manifest; echo update_manifest) \
         2>>"$LOG_FILE" || say "WARN: sink-side manifest/retention update failed (see log)"
 }
 if [ "$TCC_SSH_BROKER" = "1" ]; then
