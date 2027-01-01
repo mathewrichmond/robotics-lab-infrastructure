@@ -134,3 +134,30 @@ The canonical store (`~/gateway-data/upsnap/data.db`, host bind since 2026-12-21
 4. **Secret in Vault** — `secret/upsnap` now holds `UPSNAP_SUPERUSER_EMAIL`/`UPSNAP_SUPERUSER_PASSWORD` (canonical, matches `~/gateway-stack/.env`).
 5. **MCP power tool** — the real API is `GET /api/upsnap/{wake|shutdown|reboot|sleep}/{device-id}` with a superuser Bearer token (verified against the v5 binary). The MCP `upsnap_power_action` tool previously posted to a nonexistent `api/collections/devices/actions/execute-command` path and has been fixed.
 6. **MCP token caching** — `lab_mcp` caches the PocketBase auth token per container lifetime; after **any** store rebuild run `docker restart lab_mcp` or `upsnap_devices`/`upsnap_ports` return 401.
+
+## 2027-01-01 — Empty dashboard + SSO login failure after the re-bootstrap
+
+Two user-visible symptoms followed the 2026-12-26 store rebuild; both are
+resolved, and the second one is a permanent gotcha of the PocketBase fork:
+
+1. **"No devices here" / "Missing or invalid authentication" toast** — the
+   browser was holding a PocketBase auth token minted by the *pre-rebuild*
+   database. After the re-bootstrap every old token is invalid ("unknown
+   authorization token" 401s), and the UpSnap frontend keeps the stale token
+   in localStorage across reloads, so the dashboard renders empty until the
+   user logs out/in. **Fix: sign in again** (password or SSO). There is no
+   server-side remediation — the token is client state. If the login page
+   itself 401-loops, hard-reload `/login/` to clear the client store.
+2. **OAuth2/SSO popup failing with 400 "no client associated with connection
+   ID `<state>`"** — the PB fork's `/api/oauth2-redirect` handler looks the
+   `state` query param up as a **live realtime clientId**
+   (`SubscriptionsBroker().ClientById(state)`), not as an opaque CSRF token.
+   The PocketBase JS SDK (≥0.28) satisfies this by *replacing* the
+   auth-methods `state` with its realtime SSE clientId before navigating the
+   popup. A client that passes the server-issued `state` through unchanged
+   (older SDK, custom integration, or a popup whose SSE connection died)
+   gets a deterministic 400 and authentik sends the user back with the error.
+   Verified server-side 2027-01-01: `GET /api/oauth2-redirect?state=<clientId>&code=X`
+   returns 200 and publishes on `@oauth2`; the same call with the
+   auth-methods `state` always 400s. Password login is unaffected and remains
+   the reliable fallback.
