@@ -50,9 +50,7 @@
 
     - name: Read the node's deployment mode from pegs.env
       ansible.builtin.command:
-        cmd: git -C "{{ mgmt_repo_clone_dir }}" fetch {{ mgmt_repo_remote }} main
-      become: true
-      become_user: "{{ ansible_user }}"
+        cmd: git -c safe.directory={{ mgmt_repo_clone_dir }} -C "{{ mgmt_repo_clone_dir }}" fetch {{ mgmt_repo_remote }} main
       changed_when: false
       when: (mgmt_repo_branch | default('') | length == 0)
 
@@ -60,13 +58,14 @@
     # on the CONTROLLER — the clone only exists on the node, so the pipe
     # silently resolves to 'main' and pins can be missed). chdir is required:
     # the command module has no implicit cwd, and without it git runs in the
-    # SSH default cwd, which is not a repo ("not a git repository"). Runs as
-    # the node's lab user — root's git refuses user-owned repos (git >=2.35.2
-    # "dubious ownership"), and the gateway role uses the same pattern.
+    # SSH default cwd, which is not a repo ("not a git repository"). The
+    # -c safe.directory flag is required because git >=2.35.2 refuses to
+    # operate on a repo owned by a different user ("detected dubious
+    # ownership"): these ops run as root (play-level become), and the 0a
+    # ownership guard keeps the clone itself labadmin-owned. Declaring the
+    # clone trusted for the invoking user is deterministic across all nodes.
     - name: Read pegs.env from the origin/main clone
-      ansible.builtin.command: git show origin/main:deployments/pegs.env
-      become: true
-      become_user: "{{ ansible_user }}"
+      ansible.builtin.command: git -c safe.directory={{ mgmt_repo_clone_dir }} show origin/main:deployments/pegs.env
       args:
         chdir: "{{ mgmt_repo_clone_dir }}"
       register: pegs_env_raw
@@ -91,13 +90,14 @@
         msg: "{{ inventory_hostname }}: node={{ mgmt_deploy_node }} ref={{ mgmt_repo_branch }}{{ ' (PINNED — override; clear with scripts/ci-node-mode.sh ' ~ mgmt_deploy_node ~ ' --mode main)' if mgmt_repo_branch != 'main' else '' }}"
 
     # --- 0a. Clone ownership guard ---------------------------------------------
-    # Git ops below run as the node's lab user (become_user), so they no
-    # longer create root-owned git objects. This guard remains as a safety
-    # net for any historical root-owned files inside .git (left over from
-    # pre-fix converges): the node's own labadmin `git fetch` then fails with
-    # "Permission denied" — the 2027-01 oppy incident. The repo dir must stay
-    # owned by the node's lab user; re-assert ownership before git operations
-    # and after (idempotent).
+    # Git ops below run as root (play-level become, no become_user) — the
+    # clone must be trusted for root explicitly, or git >=2.35.2 refuses
+    # user-owned repos with "detected dubious ownership" (see the fetch
+    # tasks' -c safe.directory flags). Root-run git can leave root-owned
+    # objects inside .git, so this guard re-asserts lab-user ownership
+    # before git operations and again after (the 2027-01 oppy incident: the
+    # node's own labadmin `git fetch` then fails with "Permission denied").
+    # Cheap and idempotent.
     - name: Re-assert lab-user ownership of the repo clone before git ops
       ansible.builtin.file:
         path: "{{ mgmt_repo_clone_dir }}"
@@ -114,9 +114,7 @@
     # the node may lack push rights, and the record of truth is pegs.env.
     - name: Fast-forward deploy/{{ mgmt_deploy_node }} bookkeeping branch (best-effort)
       ansible.builtin.command:
-        cmd: git -C "{{ mgmt_repo_clone_dir }}" push origin "HEAD:refs/heads/deploy/{{ mgmt_deploy_node }}"
-      become: true
-      become_user: "{{ ansible_user }}"
+        cmd: git -c safe.directory={{ mgmt_repo_clone_dir }} -C "{{ mgmt_repo_clone_dir }}" push origin "HEAD:refs/heads/deploy/{{ mgmt_deploy_node }}"
       when:
         - (mgmt_deploy_node | default('') | length > 0)
         - mgmt_repo_branch == 'main'
@@ -138,9 +136,7 @@
 
     # --- 2. Preserve local drift as a patch, then discard -------------------
     - name: Check for uncommitted local changes in the clone
-      ansible.builtin.command: git -C "{{ mgmt_repo_clone_dir }}" status --porcelain
-      become: true
-      become_user: "{{ ansible_user }}"
+      ansible.builtin.command: git -c safe.directory={{ mgmt_repo_clone_dir }} -C "{{ mgmt_repo_clone_dir }}" status --porcelain
       register: git_status
       changed_when: false
 
@@ -153,15 +149,11 @@
       when: git_status.stdout | length > 0
 
     - name: Save local drift as a timestamped patch before converging
-      ansible.builtin.shell: "git -C {{ mgmt_repo_clone_dir }} diff > {{ repo_drift_patch }}"
-      become: true
-      become_user: "{{ ansible_user }}"
+      ansible.builtin.shell: "git -c safe.directory={{ mgmt_repo_clone_dir }} -C {{ mgmt_repo_clone_dir }} diff > {{ repo_drift_patch }}"
       when: git_status.stdout | length > 0
 
     - name: Discard uncommitted local changes (repo is canonical)
-      ansible.builtin.command: git -C "{{ mgmt_repo_clone_dir }}" checkout -- .
-      become: true
-      become_user: "{{ ansible_user }}"
+      ansible.builtin.command: git -c safe.directory={{ mgmt_repo_clone_dir }} -C "{{ mgmt_repo_clone_dir }}" checkout -- .
       when: git_status.stdout | length > 0
 
     - name: Note preserved drift
@@ -182,15 +174,11 @@
 
     - name: Fetch latest from origin
       ansible.builtin.command:
-        cmd: git -C "{{ mgmt_repo_clone_dir }}" fetch {{ mgmt_repo_remote }} "{{ mgmt_repo_branch }}"
-      become: true
-      become_user: "{{ ansible_user }}"
+        cmd: git -c safe.directory={{ mgmt_repo_clone_dir }} -C "{{ mgmt_repo_clone_dir }}" fetch {{ mgmt_repo_remote }} "{{ mgmt_repo_branch }}"
       changed_when: false
 
     - name: Reset clone to origin/{{ mgmt_repo_branch }}
-      ansible.builtin.command: git -C "{{ mgmt_repo_clone_dir }}" reset --hard "{{ mgmt_repo_remote }}/{{ mgmt_repo_branch }}"
-      become: true
-      become_user: "{{ ansible_user }}"
+      ansible.builtin.command: git -c safe.directory={{ mgmt_repo_clone_dir }} -C "{{ mgmt_repo_clone_dir }}" reset --hard "{{ mgmt_repo_remote }}/{{ mgmt_repo_branch }}"
 
     - name: Record post-update compose checksum
       ansible.builtin.command: sha256sum "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}/docker-compose.yml"
@@ -277,6 +265,8 @@
         cd "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}"
         docker compose up -d --remove-orphans
       become: true
+      args:
+        executable: /bin/bash
       when:
         - (compose_changed | bool) or (mgmt_stack_force | bool)
         - host_env.stat.exists or (mgmt_stack_force | bool)
@@ -297,6 +287,8 @@
         cd "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}"
         docker compose -f agent-compose.yml up -d --remove-orphans
       become: true
+      args:
+        executable: /bin/bash
       when:
         - agent_compose_file.stat.exists
         - host_env.stat.exists
