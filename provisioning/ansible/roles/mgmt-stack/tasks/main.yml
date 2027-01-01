@@ -280,13 +280,14 @@
 
     # --- 5. Compose up when needed ---------------------------------------------
     - name: Deploy/refresh the Docker Compose stack
+      # NOTE: no `executable: /bin/bash` — fermi (ADM) has no bash. The scripts
+      # are POSIX; /bin/sh suffices everywhere in the mesh. (Run 53191681452:
+      # "No such file or directory: b'/bin/bash'".)
       ansible.builtin.shell: |
         set -o pipefail
         cd "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}"
         docker compose up -d --remove-orphans
       become: true
-      args:
-        executable: /bin/bash
       when:
         - (compose_changed | bool) or (mgmt_stack_force | bool)
         - host_env.stat.exists or (mgmt_stack_force | bool)
@@ -307,8 +308,6 @@
         cd "{{ mgmt_repo_clone_dir }}/{{ mgmt_stack_dir }}"
         docker compose -f agent-compose.yml up -d --remove-orphans
       become: true
-      args:
-        executable: /bin/bash
       when:
         - agent_compose_file.stat.exists
         - host_env.stat.exists
