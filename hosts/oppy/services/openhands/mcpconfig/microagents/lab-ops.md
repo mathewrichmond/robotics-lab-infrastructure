@@ -65,7 +65,7 @@ NOTE: this repo copy of the microagent is not live. The running copy is in
 `~/gateway-stack/services/openhands/mcpconfig/microagents/` on **oppy**
 (OpenHands moved shannon → oppy 2026-12-21), bind-mounted into the container.
 Changes here only take effect after a manual sync from oppy's repo clone
-(`/home/labadmin/src/robotics-lab-infrastructure`, converged by the
+(`/home/labadmin/robotics-lab-infrastructure`, converged by the
 mgmt-stack ansible role) to the gateway-stack dir — e.g.
 `rsync -a services/openhands/mcpconfig/microagents/ ~/gateway-stack/services/openhands/mcpconfig/microagents/`.
 Treat the escape hatch `lab_http_get` as read-only-by-convention.

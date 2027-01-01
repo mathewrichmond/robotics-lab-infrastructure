@@ -22,7 +22,7 @@
 #                                   code-server,dockge}, web-stack-compose.yml
 #   /home/labadmin/gateway-data/   npm_db/ (restored NPM MariaDB data dir),
 #                                   nginx/{config,data,letsencrypt}
-#   /home/labadmin/src/robotics-lab-infrastructure  (repo clone; the OpenHands
+#   /home/labadmin/robotics-lab-infrastructure  (repo clone; the OpenHands
 #                                   sandbox `lab-repo` mount)
 #
 # GitOps notes (same rules as hosts/oppy/docker-compose.yml, D3 incident 2026-10-06):
@@ -161,7 +161,7 @@ services:
       LLM_API_BASE: http://litellm:4000/v1
       LLM_API_KEY: ${LITELLM_MASTER_KEY:?set in .env}
       LLM_NATIVE_TOOL_CALLING: "true"
-      SANDBOX_VOLUMES: "${OPENHANDS_SANDBOX_VOLUMES:-/home/labadmin/.ssh:/home/user/.ssh:ro,/home/labadmin/src/robotics-lab-infrastructure:/home/user/lab-repo,/home/labadmin/gateway-stack/services/openhands/agent-tools:/home/user/agent-tools:ro,/home/labadmin/gateway-stack/services/openhands/git-credentials:/home/user/.git-credentials:ro,/home/labadmin/gateway-stack/services/openhands/git-credentials:/root/.git-credentials:ro,/home/labadmin/.ssh:/root/.ssh:ro,/home/labadmin/gateway-stack/services/openhands/mcpconfig/microagents:/workspace/.openhands/microagents:ro}"
+      SANDBOX_VOLUMES: "${OPENHANDS_SANDBOX_VOLUMES:-/home/labadmin/.ssh:/home/user/.ssh:ro,/home/labadmin/robotics-lab-infrastructure:/home/user/lab-repo,/home/labadmin/gateway-stack/services/openhands/agent-tools:/home/user/agent-tools:ro,/home/labadmin/gateway-stack/services/openhands/git-credentials:/home/user/.git-credentials:ro,/home/labadmin/gateway-stack/services/openhands/git-credentials:/root/.git-credentials:ro,/home/labadmin/.ssh:/root/.ssh:ro,/home/labadmin/gateway-stack/services/openhands/mcpconfig/microagents:/workspace/.openhands/microagents:ro}"
     deploy:
       resources:
         limits:
@@ -193,7 +193,7 @@ services:
     volumes:
       - /home/labadmin/gateway-stack/services/code-server/config:/config
       - /home/labadmin/gateway-stack:/config/workspace/gateway-stack
-      - /home/labadmin/src/robotics-lab-infrastructure:/config/workspace/lab-repo
+      - /home/labadmin/robotics-lab-infrastructure:/config/workspace/lab-repo
       - /home/labadmin/.ssh:/config/.ssh:ro
       - /var/run/docker.sock:/var/run/docker.sock
     deploy:
