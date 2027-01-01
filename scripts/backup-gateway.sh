@@ -292,6 +292,10 @@ if [ -e "$DEST_RUN" ]; then die "run dir $DEST_RUN already exists on the sink �
 # verify the run dir exists, and verify content by size: the sink copy must be
 # >=95% of the staged tree, else something was really lost.
 SRC_KB=$(du -sk "$RUN_DIR" | cut -f1)
+# capture the staged path list BEFORE the mv: on success macOS mv deletes the
+# staging dir, so a post-mv find of $RUN_DIR would list nothing.
+SRC_LIST=$(mktemp)
+( cd "$RUN_DIR" && find . | sort ) > "$SRC_LIST"
 mv "$RUN_DIR" "$DEST_RUN" 2>/dev/null || true
 [ -d "$DEST_RUN" ] || die "publish: failed to move run dir onto sink"
 # du rounds up to allocated blocks, so an exact KB match can overshoot; the
@@ -302,12 +306,8 @@ if (( DST_KB * 20 < SRC_KB * 19 )); then
     die "publish: sink copy too small (${DST_KB}KB vs ${SRC_KB}KB staged) — refusing to mark run ok"
 fi
 # precise completeness check: every path in the staged tree must exist on the
-# sink (checksums already verified the file contents pre-publish). RUN_DIR now
-# points at the sink copy, so record the staged path before reassigning.
-STAGE_PATH="$RUN_DIR"
-SRC_LIST=$(mktemp)
+# sink (checksums already verified the file contents pre-publish).
 DST_LIST=$(mktemp)
-( cd "$STAGE_PATH" && find . | sort ) > "$SRC_LIST"
 ( cd "$DEST_RUN" && find . | sort ) > "$DST_LIST"
 if ! cmp -s "$SRC_LIST" "$DST_LIST"; then
     die "publish: staged vs sink path lists differ — refusing to mark run ok"
