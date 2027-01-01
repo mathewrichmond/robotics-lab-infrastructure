@@ -66,21 +66,36 @@ https://webmail.robotics-lab.org
   → authentik proxy outpost `core_sso_outpost` (container port 9000 =
       host port 9302; plain HTTP only, no TLS on the outpost)
   → 302 to authentik SSO, gated by the `mail-users` group policy
-  → outpost proxies to Roundcube upstream https://sunfire.mxrouting.net
-    with the original Host header preserved
+  → outpost proxies to Roundcube upstream https://mail.robotics-lab.org
+    (the outpost connects with Host: mail.robotics-lab.org)
 ```
 
-Why `sunfire.mxrouting.net` works as the upstream even though the browser
-asked for `webmail.robotics-lab.org`: MXroute's vhost accepts
-`Host: webmail.robotics-lab.org` (it is the account's configured custom
-hostname), and authentik source analysis of the 2026.8.2 Go proxy outpost
-confirmed the **inbound Host header is forwarded unchanged to upstream** —
-so the outpost can rewrite only the destination, not the Host.
+⚠ **Upstream quirk — why the internal_host is `mail.robotics-lab.org`, not
+`sunfire.mxrouting.net`:** MXroute's LiteSpeed (109.236.88.143) routes
+webmail vhosts by HTTP `Host:` header **only** — not SNI, not connect IP.
+A request whose Host is anything other than `mail.`/`webmail.`
+(`sunfire.mxrouting.net`, a raw IP, …) falls through to LiteSpeed's
+47-byte default page reading "webserver is functioning normally" — the
+exact symptom that looked like an NPM fallback leak but was actually
+MXroute's no-match response. The authentik proxy outpost sends the
+upstream `Host:` derived from `internal_host`, so the internal_host must
+be a hostname MXroute recognizes: `https://mail.robotics-lab.org`.
+(`internal_host_ssl_validation=false` makes the cert name mismatch
+irrelevant; `mail.` resolves to 109.236.88.143 from the outpost and is
+**never** in NPM, so there is no proxy loop.)
+
+`mail.robotics-lab.org` must therefore **never** be added as an NPM proxy
+host or custom vhost on the gateway — that would create a loop
+(gateway → outpost → gateway → …). It is deliberately a Cloudflare/DNS
+record only.
 
 ### Live config (2027-01-02)
 
 - **Provider 58** (authentik Proxy provider for `Lab Email`):
-  `internal_host=https://sunfire.mxrouting.net`,
+  `internal_host=https://mail.robotics-lab.org`
+  (updated from `https://sunfire.mxrouting.net` on 2027-01-01 — the
+  sunfire Host leaked MXroute's 47-byte "webserver is functioning
+  normally" default page to authenticated users; see request path above),
   `internal_host_ssl_validation=false`,
   `external_host=webmail.robotics-lab.org`, assigned to the
   **Admin Plane Outpost** (uuid `f1176d1f-8cb4-4a13-833e-08a755279885`).
@@ -100,19 +115,32 @@ The SSO gate was verified end-to-end from the server side (302 → outpost
 → authentik authorize) and a real browser session completed SSO and
 reached Roundcube. If a browser still shows something unexpected:
 
-- **`webserver is functioning normally`** — that is NPM's default fallback
-  page, served only when TLS SNI/Host matches no configured server. It
-  means the request left the gateway path entirely. Since 2026-12-31
-  `webmail.robotics-lab.org` is a **Cloudflare A record → 192.168.0.15**
-  (before that it was a public CNAME to MXroute, and a client resolving
-  to MXroute's `109.236.88.143` bypassed the SSO gate entirely). If a
-  device still sees the old target it has a stale resolver cache: check
-  with `dig +short webmail.robotics-lab.org` (must be `192.168.0.15`),
-  then hard-reload (⌘⇧R / clear cache). Note the A record is only
-  reachable **on the LAN** — public visitors cannot use the webmail gate
-  (accepted trade-off; use the MXroute panel for public webmail).
-  Server-side test from anywhere on the LAN:
-  `curl --resolve webmail.robotics-lab.org:443:192.168.0.15 https://webmail.robotics-lab.org/`.
+- **`webserver is functioning normally`** — two different pages produce
+  this text; distinguish by who serves it:
+  - **NPM fallback** — served only when TLS SNI/Host matches no configured
+    server on the gateway. It means the request left the gateway path
+    entirely. Since 2026-12-31 `webmail.robotics-lab.org` is a
+    **Cloudflare A record → 192.168.0.15** (before that it was a public
+    CNAME to MXroute, and a client resolving to MXroute's
+    `109.236.88.143` bypassed the SSO gate entirely). If a device still
+    sees the old target it has a stale resolver cache: check with
+    `dig +short webmail.robotics-lab.org` (must be `192.168.0.15`), then
+    hard-reload (⌘⇧R / clear cache). Note the A record is only reachable
+    **on the LAN** — public visitors cannot use the webmail gate
+    (accepted trade-off; use the MXroute panel for public webmail).
+    Server-side test from anywhere on the LAN:
+    `curl --resolve webmail.robotics-lab.org:443:192.168.0.15 https://webmail.robotics-lab.org/`.
+  - **MXroute LiteSpeed default page** (47 bytes) — served by MXroute when
+    the request arrives with an unrecognized HTTP `Host:` header. If this
+    appears **after a successful authentik login** (i.e. the SSO gate
+    worked), the outpost's `internal_host` is wrong: it must be
+    `https://mail.robotics-lab.org` (MXroute only routes by Host header —
+    see request path above). Verify with
+    `docker exec authentik_postgres psql …` SELECT on
+    `authentik_providers_proxy_proxyprovider.internal_host` where
+    `oauth2provider_ptr_id=58`, then wait for the outpost's 5-minute
+    refresh (or watch `docker logs core_sso_outpost` for a
+    `loaded application … Email` entry).
 - **Port 80 (`http://webmail.…`)** — proxy host 18 is `ssl_forced`; NPM
   serves an HTTP→HTTPS redirect for port 80 automatically. Use `https://`.
 - **Browser HTTP/3 (QUIC)** — the gateway vhost terminates HTTP/1.1;
