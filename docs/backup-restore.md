@@ -292,3 +292,35 @@ The Colima VM's virtual disk sits on that volume.
   `chown: Operation not permitted` + rsync exit 23.
 - **fermi has no bash.** All fermi scripts are POSIX sh; validate with both
   `sh -n` and `bash -n` before shipping.
+- **Files created directly on the all_squash sink are unwritable afterwards
+  (2026-12-31).** anything CREATED in place on the NFS sink (as opposed to
+  mv'd there) ends up owned by squashed nobody and later rewrites fail with
+  `Operation not permitted` (symptom: `gzip: can't open .../foo.sql.gz`).
+  All NFS-client scripts therefore stage the ENTIRE run tree under a local
+  mktemp dir and publish with ONE cross-filesystem `mv`. fermi is the
+  exception — it runs on the NAS host and writes its own disk locally.
+- **colima virtiofs only shares the Mac home into the VM (2026-12-31).** A
+  `-v` mount of a path outside `$HOME` (e.g. a `/tmp` or `/var/folders`
+  mktemp dir) resolves to a nonexistent path inside the tar container and
+  the mount fails with `Permission denied`. Shannon's volume-tar staging
+  lives at `~/gateway-stack/backups/.staging-<pid>` for this reason.
+- **`mv` onto the sink exits nonzero even when the bytes land (2026-12-31).**
+  all_squash refuses owner/group/mode/times restoration after the copy, so
+  `mv` prints `set owner/group ... Operation not permitted` and exits 1.
+  The publish step tolerates this (`mv ... || true` + a run-dir existence
+  check); the same applies to `chmod` follow-ups.
+- **`tar` rc=1 on a live snapshot is expected (2026-12-31).** Runtime
+  containers append session logs while we tar the rsync snapshot; rc=1
+  ("file changed as we read it") is a warning — a missing/empty archive is
+  the real failure. Note the `set -e` trap: capture rc with
+  `cmd && rc=0 || rc=$?` — a bare `cmd; rc=$?` never executes the second
+  line, and `if ! cmd` swallows the status.
+- **fermi container clocks are UTC, host is MST (cosmetic).** fermi run-dir
+  timestamps come from the container the script's dump helper runs in; they
+  can look ~7h ahead of wall-clock. Do not "fix" by pinning TZ until a real
+  restore ordering problem appears.
+- **fermi fail-fast only catches a dead daemon (2026-12-31).** The `dk info`
+  probe aborts when the docker daemon is down, but a run with the daemon up
+  and individual containers down still completes with degraded/empty dumps
+  (each dump step prints a WARN and skips). If empty dumps matter, add a
+  per-container precondition probe; accepted risk for now.
