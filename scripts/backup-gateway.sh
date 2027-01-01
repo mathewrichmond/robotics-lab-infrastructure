@@ -101,7 +101,15 @@ fi
 # Run a snippet on the sink-side ssh context. All arguments are passed as
 # positional params ($1, $2, ...) so quoting survives the ssh hop.
 sink_exec() {
-    ssh -o BatchMode=yes -o ConnectTimeout=10 -i "$TCC_SSH_KEY" "$TCC_SSH_TARGET" bash -s -- "$@"
+    # Remote command = one script string (single-quoted at every call site, so
+    # ssh concatenation is safe here) + args after a `--` separator, with the
+    # script on stdin via `< <(printf %s "$cmd")`. Verified live: passing the
+    # script as an ssh ARGUMENT (bash -s -- "$cmd" args) does NOT work — sshd
+    # joins script+args into one command line where $1 = the script itself.
+    # The separator arg `--` keeps args away from $0/$1 of the remote script.
+    local cmd="$1"; shift
+    printf '%s' "$cmd" | ssh -o BatchMode=yes -o ConnectTimeout=10 -i "$TCC_SSH_KEY" \
+        "$TCC_SSH_TARGET" bash -s -- "$@"
 }
 # Publish transport for broker mode: point openrsync's remote shell at the
 # same broker key/target so rsync traffic rides the ssh session.
