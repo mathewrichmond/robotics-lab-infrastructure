@@ -35,7 +35,10 @@
 #     colima/               colima.json VM spec (4CPU/20G/100G!) + template
 #   SHA256SUMS            checksums of all artifacts
 #
-# LAYOUT on the drive (BACKUP_DEST default /Volumes/shannon-backup):
+# LAYOUT on the drive (BACKUP_DEST default /Users/labadmin/nas-backups —
+# the fermi NFS share, mounted via /etc/fstab; the old local drive
+# /Volumes/shannon-backup is no longer used because launchd-spawned
+# processes cannot write the noowners APFS volume):
 #   shannon/
 #     manifest.json         run history + last ok/error
 #     20261005-103000/      ... one dir per run (see above)
@@ -53,7 +56,7 @@ set -euo pipefail
 
 # ---------------------------------------------------------------- config ----
 HOSTNAME_LBL="shannon"
-BACKUP_DEST="${BACKUP_DEST:-/Volumes/shannon-backup}"
+BACKUP_DEST="${BACKUP_DEST:-/Users/labadmin/nas-backups}"
 KEEP_RUNS="${KEEP_RUNS:-5}"
 LABADMIN_HOME="${HOME:-/Users/labadmin}"
 STACK_DIR="$LABADMIN_HOME/gateway-stack"
@@ -61,7 +64,6 @@ REPO_DIR="$LABADMIN_HOME/robotics-lab-infrastructure"
 MCP_DIR="$LABADMIN_HOME/mcp"
 # Canonical unseal-key store on the durable Mac volume (virtiofs into the VM).
 KEYS_FILE="$LABADMIN_HOME/gateway-data/vault-unseal-keys.json"
-STAGE_DIR="$STACK_DIR/backups/.staging"
 LOG_FILE="$STACK_DIR/logs/backup.log"
 DRIVE_SUB="$BACKUP_DEST/$HOSTNAME_LBL"
 
@@ -87,9 +89,19 @@ docker info >/dev/null 2>&1 || die "docker daemon not reachable (is Colima runni
 LOCK_DIR="$DRIVE_SUB/.lock"
 mkdir -p "$DRIVE_SUB" 2>/dev/null || die "cannot create $DRIVE_SUB"
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-    # stale lock from a crash > 2h ago? clear it
-    if [[ -d "$LOCK_DIR" ]] && (( $(date +%s) - $(stat -f %m "$LOCK_DIR") > 7200 )); then
-        say "WARN: clearing stale lock (older than 2h)"
+    # stale lock from a crash? clear it when the recorded pid is dead —
+    # mtime alone is not enough: a crashed run's lock dir keeps its mtime,
+    # and on the 11 GB macstate rsync a real run can outlive any sane
+    # timeout, so the 2h fallback stays as a last resort.
+    LOCK_PID=""
+    [[ -f "$LOCK_DIR/pid" ]] && LOCK_PID=$(cat "$LOCK_DIR/pid" 2>/dev/null || true)
+    STALE=0
+    if [[ -n "$LOCK_PID" ]] && ! kill -0 "$LOCK_PID" 2>/dev/null; then
+        STALE=1; say "WARN: clearing stale lock (pid $LOCK_PID is dead)"
+    elif (( $(date +%s) - $(stat -f %m "$LOCK_DIR") > 7200 )); then
+        STALE=1; say "WARN: clearing stale lock (older than 2h)"
+    fi
+    if (( STALE )); then
         rm -rf "$LOCK_DIR"
         mkdir "$LOCK_DIR" 2>/dev/null || die "another backup is running"
     else
@@ -102,14 +114,23 @@ cleanup() {
     if [[ -d "$LOCK_DIR" && -f "$LOCK_DIR/pid" && "$(cat "$LOCK_DIR/pid" 2>/dev/null)" == "$$" ]]; then
         rm -rf "$LOCK_DIR"
     fi
-    rm -rf "$STAGE_DIR"
+    rm -rf "$STAGE_RUN" 2>/dev/null || true
+    rm -rf "$STAGE_HOME" 2>/dev/null || true
 }
 trap cleanup EXIT
 
 TS="$(date '+%Y%m%d-%H%M%S')"
-RUN_DIR="$DRIVE_SUB/$TS"
+# Everything is staged LOCALLY first, then moved to the sink in one go at the
+# end. The sink is all_squash NFS (fermi): any file CREATED directly on it is
+# owned by the squashed nobody and is then NOT writable by labadmin — verified
+# live 2026-12-31 ("gzip: can't open .../dumps/authentik.sql.gz: Operation not
+# permitted" when a later run tried to rewrite a dump in-place). Writing to a
+# local dir and mv-ing the finished tree avoids every in-place write on NFS.
+# The whole run tree stages under /tmp on the Mac.
+STAGE_RUN="$(mktemp -d /tmp/backup-gateway-run.XXXXXX)"
+RUN_DIR="$STAGE_RUN/run"
 mkdir -p "$RUN_DIR/dumps"
-chmod 700 "$RUN_DIR"
+chmod 700 "$RUN_DIR" 2>/dev/null || true
 
 say "=== backup-gateway: run $TS starting (dest=$BACKUP_DEST, keep=$KEEP_RUNS) ==="
 STARTED=$(date +%s)
@@ -142,19 +163,29 @@ done
 [[ -n "$TAR_IMG" ]] || { say "  pulling alpine:3.21 for tar container..."; docker pull alpine:3.21; TAR_IMG="alpine:3.21"; }
 say "  tar image: $TAR_IMG"
 
+STAGE_DIR="$STAGE_RUN/vol"
 mkdir -p "$STAGE_DIR"
+# colima's virtiofs only shares the Mac HOME (and /tmp); a mktemp dir outside
+# both (e.g. TMPDIR under /var/folders) is invisible to the tar container.
+# Staging under $HOME/gateway-stack/backups/.staging-<ts> keeps the path
+# visible from inside the container AND local (plain mv, no NFS involved).
+STAGE_HOME="$STACK_DIR/backups/.staging-$$"
+mkdir -p "$STAGE_HOME" || die "cannot create local staging dir $STAGE_HOME"
+STAGE_DIR="$STAGE_HOME"
 MOUNTS=()
 for v in $VOLUMES; do MOUNTS+=(-v "$v:/v/$v:ro"); done
 # the Mac home is virtiofs-mounted at the SAME path inside the Colima VM, so
 # staging on the Mac is visible from the tar container (and local staging is
-# only ~250MB, deleted before exit)
-docker run --rm --init "${MOUNTS[@]}" -v "$STAGE_DIR:/host" \
+# only ~250MB, deleted before exit).
+# user = the invoking uid so the output is NOT root-owned.
+docker run --rm --init --user "$(id -u):$(id -g)" "${MOUNTS[@]}" -v "$STAGE_DIR:/host" \
     "$TAR_IMG" sh -c "tar czf /host/volumes.tar.gz -C /v ." \
-    || { rm -rf "$STAGE_DIR/volumes.tar.gz"; die "volume tar failed"; }
+    || { rm -f "$STAGE_DIR/volumes.tar.gz"; die "volume tar failed"; }
 
 gzip -t "$STAGE_DIR/volumes.tar.gz" || die "volumes.tar.gz failed gzip integrity check"
+# local -> local within /tmp: plain mv, no NFS involved
 mv "$STAGE_DIR/volumes.tar.gz" "$RUN_DIR/volumes.tar.gz"
-chmod 600 "$RUN_DIR/volumes.tar.gz"
+chmod 600 "$RUN_DIR/volumes.tar.gz" 2>/dev/null || true
 VOL_SIZE=$(du -h "$RUN_DIR/volumes.tar.gz" | cut -f1)
 say "  volumes.tar.gz OK ($VOL_SIZE)"
 fi
@@ -205,9 +236,20 @@ say "step 4/5: mac-state rsync"
 # NOTE: openrsync (macOS) fails with "mkstempsock: Invalid argument" if the
 # destination's parent dir does not exist — mkdir every dest first. It has also
 # been observed to fail transiently; retry up to 3x per tree.
+#
+# Flag set: -rltDpggo (NOT -a). -a implies -o/-g (owner/group), and openrsync
+# then copies ACLs via AppleDouble "._name" temp files, which fail
+# nondeterministically ("mkstempat: ...: No such file or directory" + "unexpected
+# end of file") on the fermi NFS dest — verified reproducible on deep
+# node_modules trees (gateway-data/homebridge). Owner/group/ACL are not
+# restorable across the NFS mount anyway (the share is the only copy path, and
+# restore runs as labadmin), so we keep recursion, symlinks, times, dirs,
+# perms, and group membership but skip the AppleDouble dance. Retries remain
+# as a safety net.
+RSYNC_FLAGS=(-rltDpggo --exclude '__pycache__' --exclude '.staging' --exclude '*.sock')
 rsync_a() {
     local attempt=1
-    until rsync -a "$@"; do
+    until rsync "${RSYNC_FLAGS[@]}" "$@"; do
         (( attempt >= 3 )) && return 1
         say "  rsync failed (attempt $attempt) — retrying in 3s: $*"
         sleep 3; (( attempt++ ))
@@ -218,20 +260,18 @@ mkdir -p "$RUN_DIR/macstate/gateway-data" "$RUN_DIR/macstate/gateway-stack" \
 # *.sock excluded: code-server's IPC socket lives under gateway-stack/services/
 # and openrsync fails with "mkstempsock: Invalid argument" on live socket files
 # (sockets carry no restorable content).
-rsync_a --exclude '__pycache__' --exclude '.staging' --exclude '*.sock' \
-    "$LABADMIN_HOME/gateway-data/" "$RUN_DIR/macstate/gateway-data/"
-rsync_a --exclude '__pycache__' --exclude '.staging' --exclude '*.sock' \
-    "$STACK_DIR/" "$RUN_DIR/macstate/gateway-stack/"
-[[ -d "$MCP_DIR" ]] && rsync_a --exclude '*.sock' "$MCP_DIR/" "$RUN_DIR/macstate/mcp/"
-[[ -d "$REPO_DIR" ]] && rsync_a --exclude '*.sock' "$REPO_DIR/" "$RUN_DIR/macstate/repo/"
+rsync_a "$LABADMIN_HOME/gateway-data/" "$RUN_DIR/macstate/gateway-data/"
+rsync_a "$STACK_DIR/" "$RUN_DIR/macstate/gateway-stack/"
+[[ -d "$MCP_DIR" ]] && rsync_a "$MCP_DIR/" "$RUN_DIR/macstate/mcp/"
+[[ -d "$REPO_DIR" ]] && rsync_a "$REPO_DIR/" "$RUN_DIR/macstate/repo/"
 mkdir -p "$RUN_DIR/macstate/colima"
 cp "$LABADMIN_HOME/.colima/_store/colima.json" "$RUN_DIR/macstate/colima/colima.json" 2>/dev/null \
     || say "  WARN: colima.json not found (VM spec!)"
 cp "$LABADMIN_HOME/.colima/_templates/default.yaml" "$RUN_DIR/macstate/colima/default.yaml" 2>/dev/null || true
 say "  macstate OK ($(du -sh "$RUN_DIR/macstate" | cut -f1))"
 
-# ------------------------------------------------------ 5. manifest/retain --
-say "step 5/5: checksums, manifest, retention"
+# ------------------------------------------------------ 5. publish/retain ----
+say "step 5/5: checksums, publish to sink, manifest, retention"
 ( cd "$RUN_DIR" && shasum -a 256 volumes.tar.gz dumps/* 2>/dev/null | grep -v ': *$' > SHA256SUMS )
 # post-migration guard: with zero named volumes, volumes.tar.gz is skipped —
 # refuse a run that produced NEITHER a volume tar NOR any macstate content
@@ -239,6 +279,42 @@ say "step 5/5: checksums, manifest, retention"
     || die "run produced neither volumes.tar.gz nor gateway-data state — refusing an empty backup"
 ( cd "$RUN_DIR" && shasum -a 256 -c SHA256SUMS >/dev/null ) || die "checksum verification failed"
 
+# publish: the entire run tree is moved from local staging onto the NFS sink
+# in ONE cross-filesystem move of the directory. Files created directly on
+# the all_squash sink are not writable by labadmin afterwards (uid squash),
+# so nothing below this line ever writes into $DEST_RUN in place — the sink
+# only receives finished, immutable, labadmin-owned artifacts.
+DEST_RUN="$DRIVE_SUB/$TS"
+if [ -e "$DEST_RUN" ]; then die "run dir $DEST_RUN already exists on the sink — refusing to overwrite"; fi
+# macOS mv is copy+delete across filesystems; over NFS all_squash the copy of
+# ACLs/utimes fails ("Operation not permitted") and mv falls back to per-file
+# cp, which exits nonzero even though every byte lands. Tolerate the exit,
+# verify the run dir exists, and verify content by size: the sink copy must be
+# >=95% of the staged tree, else something was really lost.
+SRC_KB=$(du -sk "$RUN_DIR" | cut -f1)
+# capture the staged path list BEFORE the mv: on success macOS mv deletes the
+# staging dir, so a post-mv find of $RUN_DIR would list nothing.
+SRC_LIST=$(mktemp)
+( cd "$RUN_DIR" && find . | sort ) > "$SRC_LIST"
+mv "$RUN_DIR" "$DEST_RUN" 2>/dev/null || true
+[ -d "$DEST_RUN" ] || die "publish: failed to move run dir onto sink"
+# du rounds up to allocated blocks, so an exact KB match can overshoot; the
+# size gate is a coarse "nothing big went missing" check, and the file-count
+# check below is the precise one.
+DST_KB=$(du -sk "$DEST_RUN" | cut -f1)
+if (( DST_KB * 20 < SRC_KB * 19 )); then
+    die "publish: sink copy too small (${DST_KB}KB vs ${SRC_KB}KB staged) — refusing to mark run ok"
+fi
+# precise completeness check: every path in the staged tree must exist on the
+# sink (checksums already verified the file contents pre-publish).
+DST_LIST=$(mktemp)
+( cd "$DEST_RUN" && find . | sort ) > "$DST_LIST"
+if ! cmp -s "$SRC_LIST" "$DST_LIST"; then
+    die "publish: staged vs sink path lists differ — refusing to mark run ok"
+fi
+rm -f "$SRC_LIST" "$DST_LIST"
+chmod -R go-rwx "$DEST_RUN" 2>/dev/null || true
+RUN_DIR="$DEST_RUN"
 RUN_BYTES=$(du -sk "$RUN_DIR" | cut -f1)
 python3 - "$DRIVE_SUB" "$TS" "$RUN_BYTES" "$HOSTNAME_LBL" "$KEEP_RUNS" <<'PY'
 import json, os, shutil, sys

@@ -328,7 +328,7 @@ aider --model openai/qwen3.8 --api-base http://192.168.0.163:8000/v1 --edit-form
 
 ### **Backup & Restore**
 
-Targeted daily backup of the whole gateway stack (docker volumes, live DB dumps, Vault raft snapshot, `.env`, code-server workspaces, unseal keys, Colima spec) to the external drive `/Volumes/shannon-backup` — **not Time Machine**, deliberately.
+Targeted daily backup of the whole gateway stack (docker volumes, live DB dumps, Vault raft snapshot, `.env`, code-server workspaces, unseal keys, Colima spec) to the fermi NFS share `/Users/labadmin/nas-backups` — **not Time Machine**, deliberately.
 
 ```shell
 # run a backup now (~75s, ~1.1GB)
@@ -336,7 +336,7 @@ Targeted daily backup of the whole gateway stack (docker volumes, live DB dumps,
 # or:
 ~/robotics-lab-infrastructure/scripts/labctl.sh backup
 # check schedule health (daily 03:30 LaunchDaemon com.shannon.gateway-backup)
-cat /Volumes/shannon-backup/shannon/manifest.json   # last_ok should be <24h old
+cat /Users/labadmin/nas-backups/shannon/manifest.json   # last_ok should be <24h old
 ```
 
 Full rationale (why not TM), disk-hygiene rules (the 2026-10-04 incident was a **full Mac system volume**), and the complete restore runbook for every failure mode: **[`docs/backup-restore.md`](backup-restore.md)**.

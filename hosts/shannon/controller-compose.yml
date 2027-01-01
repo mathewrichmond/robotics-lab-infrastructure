@@ -56,6 +56,11 @@ services:
       # INSIDE the portainer container (see the bind mount below); the host
       # copy of the seeded env files lives in ~/gateway-stack/gitops/.
       - ${LAB_GITOPS_HOST_DIR:-/Users/labadmin/gateway-stack/gitops}/shannon.env
+      # Native OIDC login (2026-12-31 OIDC-first cleanup): Portainer's own login
+      # screen gets an authentik "Log in" button instead of the proxy outpost
+      # gate. Keys are container-native aliases delivered alongside the other
+      # PORTAINER_* vars (host copy in ~/gateway-stack/gitops/).
+      - ${LAB_GITOPS_HOST_DIR:-/Users/labadmin/gateway-stack/gitops}/portainer-oidc.env
     volumes:
       # Docker socket — inside Colima's Linux VM, dockerd listens at /var/run/docker.sock.
       - /var/run/docker.sock:/var/run/docker.sock
