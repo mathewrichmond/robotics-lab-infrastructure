@@ -35,6 +35,10 @@
 #       --admin-pass PASS   Admin password (default: $PORTAINER_ADMIN_PASSWORD).
 #                           If login fails and the instance has no users yet,
 #                           this value is used to CREATE the admin account.
+#   --candidate-env F  Extra dotenv file(s) to try as admin-password fallbacks
+#                           (repeatable). Use for canonical credential stores
+#                           that may have drifted ahead of the vault (see the
+#                           GATEWAY_ENV fallback below).
 #   -h, --help              Show help
 #
 # Environment: PORTAINER_URL / PORTAINER_ADMIN_USER / PORTAINER_ADMIN_PASSWORD overrides.
@@ -62,6 +66,23 @@ if [[ -z "$ADMIN_PASS" && -f "$GATEWAY_ENV" ]]; then
     fi
 fi
 
+# Extra candidate env files (repeatable --candidate-env). Password CANDIDATES are
+# tried in order — primary, then candidates — and the first that authenticates
+# wins (candidates never override an explicit --admin-pass / env password that
+# works). This covers credential drift: e.g. the live Portainer admin password
+# was rotated by hand into gitops/shannon.env (2026-09-16, after the original
+# was lost) while the vault still held the stale value; without a candidate
+# fallback every automation that passes the vault password failed to log in.
+CANDIDATE_ENVS=()
+# Prints the PORTAINER_PASSWORD value from an env file, or nothing. Env files
+# carry comments, so uncommented assignments only are considered, and the
+# LAST one wins (rotations are appended by the gitops env tooling, so the
+# newest rotation sits at the bottom).
+_extract_password() { # file -> value or empty
+    grep -E '^PORTAINER_PASSWORD=' "$1" 2>/dev/null \
+        | grep -vE '^[[:space:]]*#' | cut -d= -f2- | tr -d '"' | tail -1 || true
+}
+
 log() { echo "[portainer-edge-setup] $*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 
@@ -70,6 +91,7 @@ while [[ $# -gt 0 ]]; do
         -u|--url) BASE_URL="$2"; shift 2 ;;
         --admin-user) ADMIN_USER="$2"; shift 2 ;;
         --admin-pass) ADMIN_PASS="$2"; shift 2 ;;
+        --candidate-env) CANDIDATE_ENVS+=("$2"); shift 2 ;;
         -h|--help) grep '^#' "$0" | sed 's/^# \{0,1\}//' | head -45; exit 0 ;;
         -*) die "unknown option: $1 (see --help)" ;;
         *) NODES+=("$1"); shift ;;
@@ -102,6 +124,29 @@ login() { # login <password> -> prints jwt or nothing
 
 TOKEN=""
 if [[ -n "$ADMIN_PASS" ]]; then TOKEN="$(login "$ADMIN_PASS")"; fi
+if [[ -z "$TOKEN" && ${#CANDIDATE_ENVS[@]} -gt 0 ]]; then
+    # Primary password did not authenticate — try canonical credential stores
+    # before giving up (drift fallback; see CANDIDATE_ENVS comment above).
+    for _cenv in "${CANDIDATE_ENVS[@]}"; do
+        [[ -f "$_cenv" ]] || { log "candidate env file missing: $_cenv"; continue; }
+        _cpass="$(_extract_password "$_cenv")"
+        [[ -n "$_cpass" ]] || continue
+        [[ "$_cpass" == "$ADMIN_PASS" ]] && continue
+        log "Login with primary password failed — trying candidate from $_cenv ..."
+        TOKEN="$(login "$_cpass")"
+        if [[ -n "$TOKEN" ]]; then
+            ADMIN_PASS="$_cpass"
+            log "Authenticated using the candidate from $_cenv (the primary password is stale)."
+            break
+        fi
+    done
+fi
+if [[ -z "$TOKEN" && ${#CANDIDATE_ENVS[@]} -gt 0 ]]; then
+    log "HINT: the live admin password drifted from every known source. Recover it"
+    log "from the canonical store, then either update vars/vault.yml or align the"
+    log "store to the vault value (the Portainer admin API allows self-service"
+    log "password changes via PUT /api/users/<id> while authenticated)."
+fi
 if [[ -z "$TOKEN" && -n "$ADMIN_PASS" ]]; then
     # Fresh instance: POST /api/users is allowed unauthenticated ONLY when zero
     # users exist yet, and its payload uses CAPITALIZED keys (Go struct tags),
