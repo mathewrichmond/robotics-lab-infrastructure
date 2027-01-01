@@ -90,9 +90,19 @@ docker info >/dev/null 2>&1 || die "docker daemon not reachable (is Colima runni
 LOCK_DIR="$DRIVE_SUB/.lock"
 mkdir -p "$DRIVE_SUB" 2>/dev/null || die "cannot create $DRIVE_SUB"
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-    # stale lock from a crash > 2h ago? clear it
-    if [[ -d "$LOCK_DIR" ]] && (( $(date +%s) - $(stat -f %m "$LOCK_DIR") > 7200 )); then
-        say "WARN: clearing stale lock (older than 2h)"
+    # stale lock from a crash? clear it when the recorded pid is dead —
+    # mtime alone is not enough: a crashed run's lock dir keeps its mtime,
+    # and on the 11 GB macstate rsync a real run can outlive any sane
+    # timeout, so the 2h fallback stays as a last resort.
+    LOCK_PID=""
+    [[ -f "$LOCK_DIR/pid" ]] && LOCK_PID=$(cat "$LOCK_DIR/pid" 2>/dev/null || true)
+    STALE=0
+    if [[ -n "$LOCK_PID" ]] && ! kill -0 "$LOCK_PID" 2>/dev/null; then
+        STALE=1; say "WARN: clearing stale lock (pid $LOCK_PID is dead)"
+    elif (( $(date +%s) - $(stat -f %m "$LOCK_DIR") > 7200 )); then
+        STALE=1; say "WARN: clearing stale lock (older than 2h)"
+    fi
+    if (( STALE )); then
         rm -rf "$LOCK_DIR"
         mkdir "$LOCK_DIR" 2>/dev/null || die "another backup is running"
     else
@@ -154,13 +164,16 @@ for v in $VOLUMES; do MOUNTS+=(-v "$v:/v/$v:ro"); done
 # the Mac home is virtiofs-mounted at the SAME path inside the Colima VM, so
 # staging on the Mac is visible from the tar container (and local staging is
 # only ~250MB, deleted before exit)
-docker run --rm --init "${MOUNTS[@]}" -v "$STAGE_DIR:/host" \
+# user = the invoking uid so the output is NOT root-owned: moving a root-owned
+# file across filesystems onto an NFS dest (all_squash) fails with
+# "set owner/group: Operation not permitted" (root can't chown through squash)
+docker run --rm --init --user "$(id -u):$(id -g)" "${MOUNTS[@]}" -v "$STAGE_DIR:/host" \
     "$TAR_IMG" sh -c "tar czf /host/volumes.tar.gz -C /v ." \
-    || { rm -rf "$STAGE_DIR/volumes.tar.gz"; die "volume tar failed"; }
+    || { rm -f "$STAGE_DIR/volumes.tar.gz"; die "volume tar failed"; }
 
 gzip -t "$STAGE_DIR/volumes.tar.gz" || die "volumes.tar.gz failed gzip integrity check"
 mv "$STAGE_DIR/volumes.tar.gz" "$RUN_DIR/volumes.tar.gz"
-chmod 600 "$RUN_DIR/volumes.tar.gz"
+chmod 600 "$RUN_DIR/volumes.tar.gz" 2>/dev/null || true
 VOL_SIZE=$(du -h "$RUN_DIR/volumes.tar.gz" | cut -f1)
 say "  volumes.tar.gz OK ($VOL_SIZE)"
 fi
