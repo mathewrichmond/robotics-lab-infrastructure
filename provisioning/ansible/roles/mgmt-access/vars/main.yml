@@ -1,10 +1,10 @@
 ---
 # mgmt-access role vars
-# The pub key is normally derived from the private key path + '.pub'. Fermi's
-# Asustor-exported keypair ships only private formats, so allow an explicit
-# per-host override (group_vars/fermi.yml sets mgmt_ssh_pub_key_file to the
-# ssh-keygen -y-derived .pub next to the private key).
+# The pub key is normally derived from the private key path + '.pub'. The pub
+# key file is a CONTROLLER-side lookup (the converge runs from the shannon-ci
+# runner), so a host whose private key exists only on a workstation (e.g.
+# fermi's ADM keypair) has no .pub on the controller. Rather than hard-failing
+# a lookup on a missing file, probe for it first and inject nothing when it is
+# absent — an empty mgmt_ssh_pub_key skips the authorized_keys task.
 mgmt_ssh_pub_key_file: "{{ ansible_ssh_private_key_file + '.pub' }}"
-mgmt_ssh_pub_key: >-
-  {{ vault_breakglass_public_key | default(lookup('file', mgmt_ssh_pub_key_file) | trim, true) }}
 mgmt_sudoers_file: /etc/sudoers.d/90-lab-management

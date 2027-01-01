@@ -59,15 +59,25 @@
         checksum: "sha256:{{ ne_sha_extract.stdout | trim }}"
       when: ne_install_needed | bool
 
-    - name: Install node_exporter to /usr/local/bin
+    # Extract to a scratch dir and copy ONLY the binary — /usr/local/bin also
+    # holds other software, and the unarchive module has no `includes` param
+    # (the release tarball also carries LICENSE/NOTICE which must not land there).
+    - name: Extract node_exporter tarball to a scratch dir
       ansible.builtin.unarchive:
         src: "/tmp/{{ node_exporter_release }}.tar.gz"
-        dest: /usr/local/bin
+        dest: "/tmp/{{ node_exporter_release }}"
         remote_src: true
-        includes:
-          - "{{ node_exporter_release }}/node_exporter"
-        extra_opts:
-          - "--strip-components=1"
+        creates: "/tmp/{{ node_exporter_release }}/{{ node_exporter_release }}/node_exporter"
+      when: ne_install_needed | bool
+
+    - name: Install node_exporter to /usr/local/bin
+      ansible.builtin.copy:
+        src: "/tmp/{{ node_exporter_release }}/{{ node_exporter_release }}/node_exporter"
+        dest: "{{ node_exporter_binary }}"
+        remote_src: true
+        owner: root
+        group: wheel
+        mode: "0755"
       when: ne_install_needed | bool
 
     - name: Ensure log directory exists

@@ -54,13 +54,22 @@
       changed_when: false
       when: (mgmt_repo_branch | default('') | length == 0)
 
+    # Read pegs.env via the command module + delegate_to (NOT lookup('pipe'),
+    # which executes on the CONTROLLER — the clone only exists on the node, so
+    # the pipe silently resolves to 'main' and pins can be missed).
+    - name: Read pegs.env from the origin/main clone
+      ansible.builtin.command: git show origin/main:deployments/pegs.env
+      register: pegs_env_raw
+      changed_when: false
+      when: (mgmt_repo_branch | default('') | length == 0)
+
     - name: Resolve mgmt_target_ref from deployments/pegs.env
       ansible.builtin.set_fact:
         mgmt_target_ref: >-
-          {{ (lookup('pipe',
-               'git -C ' ~ mgmt_repo_clone_dir ~ ' show origin/main:deployments/pegs.env'
-               ~ ' 2>/dev/null | grep -E "^' ~ mgmt_deploy_node ~ '=" | cut -d= -f2'
-               ~ ' | tr -d "[:space:]"') | default('', true) | trim) or 'main' }}
+          {{ (pegs_env_raw.stdout | default('', true)
+              | regex_search('(?m)^' ~ (mgmt_deploy_node | default('')) ~ '=([^\r\n]+)', '\1')
+              | default([], true) | first | default('', true)) | trim
+              or 'main' }}
       when: (mgmt_repo_branch | default('') | length == 0)
 
     - name: Effective branch/ref for this converge

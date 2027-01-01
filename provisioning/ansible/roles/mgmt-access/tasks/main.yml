@@ -77,6 +77,27 @@
     owner: "{{ ansible_user }}"
     mode: "0700"
 
+# Resolve the maintenance pub key defensively. mgmt_ssh_pub_key_file is a
+# CONTROLLER-side path (this playbook runs from the shannon-ci runner, not a
+# workstation), so a host whose private key lives only on a workstation
+# (fermi's ADM keypair) has no .pub on the controller. A raw
+# `lookup('file', ...)` there raises AnsibleLookupError even with errors
+# ignored (ansible-core 2.15–2.17), so stat first and skip injection when the
+# file is absent — self-healing is best-effort, never fatal.
+- name: Stat maintenance public key on the controller
+  ansible.builtin.stat:
+    path: "{{ mgmt_ssh_pub_key_file }}"
+  delegate_to: localhost
+  become: false
+  register: mgmt_pub_key_file
+
+- name: Resolve maintenance public key (vault first, then controller .pub)
+  ansible.builtin.set_fact:
+    mgmt_ssh_pub_key: >-
+      {{ (vault_breakglass_public_key | default('', true) | trim)
+         or (lookup('file', mgmt_ssh_pub_key_file) | trim
+             if mgmt_pub_key_file.stat.exists else '') }}
+
 - name: Inject maintenance public key into authorized_keys (self-healing)
   ansible.posix.authorized_key:
     user: "{{ ansible_user }}"
@@ -84,6 +105,16 @@
     key: "{{ mgmt_ssh_pub_key }}"
     exclusive: false
   when: mgmt_ssh_pub_key | length > 0
+
+- name: Note skipped key injection (no resolvable pub key on controller)
+  ansible.builtin.debug:
+    msg: >-
+      Skipped authorized_keys self-healing on {{ inventory_hostname }}: no
+      vault break-glass key and no pub key file at
+      {{ mgmt_ssh_pub_key_file }} on the controller. This is expected for
+      hosts whose keypair only exists on a workstation (e.g. fermi); the
+      existing authorized_keys entry is untouched.
+  when: mgmt_ssh_pub_key | length == 0
 
 # --- Docker group membership (fermi: LabAdmin not yet in the docker group) --
 - name: Stat the Docker socket to find its owning group
