@@ -44,6 +44,7 @@
         repo: "{{ mgmt_repo_url }}"
         dest: "{{ mgmt_repo_clone_dir }}"
         version: main
+      environment: "{{ mgmt_git_env }}"
       when:
         - (mgmt_repo_branch | default('') | length == 0)
         - not repo_clone_pre.stat.exists
@@ -51,6 +52,7 @@
     - name: Read the node's deployment mode from pegs.env
       ansible.builtin.command:
         cmd: git -c safe.directory={{ mgmt_repo_clone_dir }} -C "{{ mgmt_repo_clone_dir }}" fetch {{ mgmt_repo_remote }} main
+      environment: "{{ mgmt_git_env }}"
       changed_when: false
       when: (mgmt_repo_branch | default('') | length == 0)
 
@@ -114,7 +116,8 @@
     # the node may lack push rights, and the record of truth is pegs.env.
     - name: Fast-forward deploy/{{ mgmt_deploy_node }} bookkeeping branch (best-effort)
       ansible.builtin.command:
-        cmd: git -c safe.directory={{ mgmt_repo_clone_dir }} -C "{{ mgmt_repo_clone_dir }}" push origin "HEAD:refs/heads/deploy/{{ mgmt_deploy_node }}"
+        cmd: git -c safe.directory={{ mgmt_repo_clone_dir }} -c push.useForceIfIncludes=true -C "{{ mgmt_repo_clone_dir }}" push --force-if-includes origin "HEAD:refs/heads/deploy/{{ mgmt_deploy_node }}"
+      environment: "{{ mgmt_git_env }}"
       when:
         - (mgmt_deploy_node | default('') | length > 0)
         - mgmt_repo_branch == 'main'
@@ -132,6 +135,7 @@
         repo: "{{ mgmt_repo_url }}"
         dest: "{{ mgmt_repo_clone_dir }}"
         version: "{{ mgmt_repo_branch }}"
+      environment: "{{ mgmt_git_env }}"
       when: not repo_clone.stat.exists
 
     # --- 2. Preserve local drift as a patch, then discard -------------------
@@ -175,6 +179,7 @@
     - name: Fetch latest from origin
       ansible.builtin.command:
         cmd: git -c safe.directory={{ mgmt_repo_clone_dir }} -C "{{ mgmt_repo_clone_dir }}" fetch {{ mgmt_repo_remote }} "{{ mgmt_repo_branch }}"
+      environment: "{{ mgmt_git_env }}"
       changed_when: false
 
     - name: Reset clone to origin/{{ mgmt_repo_branch }}

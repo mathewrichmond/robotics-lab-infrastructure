@@ -26,6 +26,23 @@ mgmt_deploy_node: ""
 mgmt_repo_remote: origin
 mgmt_stack_force: false
 mgmt_repo_url: "https://github.com/mathewrichmond/robotics-lab-infrastructure.git"
+# Non-interactive git environment for every network git op in this role
+# (fetch/push/clone). Two hard-won failure modes this prevents:
+#   - HANG: a git network op that prompts for credentials (or just stalls on a
+#     dead socket) blocks the converge forever — runner run 53177333470 hung
+#     44 min on the fermi pegs.env fetch until the 45-min job ceiling killed
+#     it. GIT_TERMINAL_PROMPT=0 turns any prompt into an immediate error.
+#   - PUSH REJECTION: git >=2.35.2 protects the receiving side's currently
+#     checked-out branch against a same-command update; the deploy-branch
+#     bookkeeping push (HEAD:refs/heads/deploy/<node>) can be rejected when a
+#     node has deploy/<node> checked out locally. The task passes
+#     --force-if-includes (which also refuses if the remote holds commits our
+#     HEAD never saw), and the push is best-effort with ignore_errors — the
+#     record of truth is pegs.env, not this branch.
+mgmt_git_env:
+  GIT_TERMINAL_PROMPT: "0"
+  GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=10"
+  GIT_ASKPASS: "/usr/bin/false"
 # Canonical per-host env file for GitOps-managed stacks (docs/gitops-central-ops-plan.md D3):
 # workload compose files declare a top-level `env_file:` pointing here, because
 # Portainer deploys the compose straight from git (no .env travels with it).
