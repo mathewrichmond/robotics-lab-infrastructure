@@ -55,7 +55,12 @@ concurrency:
 jobs:
   converge:
     runs-on: [self-hosted, ci]
-    timeout-minutes: 30
+    # Ceiling for the whole job. The playbook now fails fast (timeout = 15 in
+    # ansible.cfg + max_fail_percentage = 0), so a sick node yields a red run
+    # in minutes; this only bounds a legitimately slow full-fleet converge
+    # (2026-01: run 53172298132 hit 30 min on a hung fermi task and CI
+    # cancelled it before Ansible could name the host).
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -117,7 +122,15 @@ jobs:
           [ -n "$TAGS" ] && ARGS+=(--tags "$TAGS")
           [ "$CHECK" = "true" ] && ARGS+=(--check)
           echo "Running: ${ARGS[*]}"
-          "$HOME/.venvs/lab-ansible/bin/${ARGS[0]}" "${ARGS[@]:1}"
+          # -vv on failure so a stalled/refusing host leaves a verbose trail
+          # (connection banners, module payloads) in the run log instead of a
+          # bare "task hung" — run 53172298132 had nothing to diagnose with.
+          if ! "$HOME/.venvs/lab-ansible/bin/${ARGS[0]}" "${ARGS[@]:1}"; then
+            echo "::error::converge failed — rerunning failed hosts verbosely"
+            "$HOME/.venvs/lab-ansible/bin/${ARGS[0]}" "${ARGS[@]:1}" \
+              --limit "$LIMIT:@fail" -vv || true
+            exit 1
+          fi
 
       - name: Summary
         if: always()
