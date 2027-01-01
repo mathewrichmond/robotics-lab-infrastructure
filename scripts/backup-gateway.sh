@@ -252,6 +252,11 @@ say "step 4/5: mac-state rsync"
 # perms, and group membership but skip the AppleDouble dance. Retries remain
 # as a safety net.
 RSYNC_FLAGS=(-rltDpggo --exclude '__pycache__' --exclude '.staging' --exclude '*.sock')
+# the staging tree itself lives under gateway-stack/backups/.run-stage —
+# excluding it prevents the run from backing itself up recursively (observed
+# live 2027-01-01: macstate/gateway-stack/backups/.run-stage/run/... nested
+# inside the staging tree and then published to the sink).
+RSYNC_FLAGS+=(--exclude '/backups/.run-stage/')
 # docker registry blob store: content-addressed, recreatable by re-pushing —
 # never back it up (7.8G, blows the free-space budget on a nearly-full disk).
 RSYNC_FLAGS+=(--exclude 'gateway-data/registry/')
