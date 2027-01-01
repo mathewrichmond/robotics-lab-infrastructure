@@ -360,7 +360,12 @@ mv "$RUN_DIR" "$DEST_RUN" 2>>"$LOG_FILE" || true
 # re-verify checksums THROUGH the sink paths (catches truncated/partial
 # cross-filesystem copies, not just missing paths).
 DST_LIST=$(mktemp)
-( cd "$DEST_RUN" && find . | sort ) > "$DST_LIST"
+# find WITHOUT cd: a subshell cd into a freshly mv-copied NFS dir fails with
+# "Operation not permitted" in this environment (observed live run
+# 20270101-023510 — cd died, find ran in the CWD, empty/failed list, run
+# aborted at the very last step). Pass the dir as find's starting path and
+# strip the prefix instead.
+find "$DEST_RUN" | sed "s|^$DEST_RUN|.|" | sort > "$DST_LIST"
 if ! cmp -s "$SRC_LIST" "$DST_LIST"; then
     die "publish: staged vs sink path lists differ — refusing to mark run ok"
 fi
