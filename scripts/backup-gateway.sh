@@ -202,6 +202,12 @@ else
     echo $$ > "$LOCK_DIR/pid"
 fi
 cleanup() {
+    # set -e is DISABLED inside this trap: under `set -e` a command that
+    # simply returns nonzero (e.g. the lock-ownership `[[ ]] && rm` test
+    # evaluating false, or find hitting an unreadable entry) ABORTS the trap
+    # mid-way — the remaining steps (sink lock release, staging cleanup) are
+    # silently skipped (observed live 2027-01-01, runs 5158/6462).
+    set +e
     # remove lock only if it's ours (stale-lock takeover may have cleared our marker)
     if [[ "$TCC_SSH_BROKER" = "1" ]]; then
         # broker: compare pid on the sink side to avoid a TOCTOU race
@@ -221,7 +227,10 @@ cleanup() {
     # run-5158 survived a successful successor run holding 2.9G of a nearly
     # full disk). Only PID-suffixed run-* dirs older than 6h are touched —
     # a legitimately running sibling is younger than that, and the lock
-    # guarantees at most one active run at a time.
+    # guarantees at most one active run at a time. NOT under set -e: a
+    # nonzero find/rm here would abort cleanup mid-way and skip the sink
+    # lock release (observed live 2027-01-01: the `[[ ]] && rm` lock
+    # test returned 1 on the happy path and killed the trap).
     if [[ -d "${STAGE_RUN:-}" ]]; then
         find "$STAGE_RUN" -maxdepth 1 -name 'run-*' -type d -mmin +360 \
             -exec rm -rf {} + 2>/dev/null || true
