@@ -80,26 +80,19 @@
     # Extract to a scratch dir and copy ONLY the binary — /usr/local/bin also
     # holds other software, and the unarchive module has no `includes` param
     # (the release tarball also carries LICENSE/NOTICE which must not land there).
-    # unarchive never creates `dest` (and `creates:` cannot rescue a missing
-    # dir), so remove any stale scratch dir and recreate it first — otherwise
-    # a re-converge with a cleaned /tmp fails "dest must be an existing dir".
-    - name: Clear stale node_exporter scratch dir
-      ansible.builtin.file:
-        path: "/tmp/{{ node_exporter_release }}"
-        state: absent
-      when: ne_install_needed | bool
-
-    - name: Ensure node_exporter scratch dir exists
-      ansible.builtin.file:
-        path: "/tmp/{{ node_exporter_release }}"
-        state: directory
-      when: ne_install_needed | bool
-
+    # The scratch dir must exist before unarchive (the module never creates
+    # `dest`). Run 53185796704 showed unarchive's check-mode path failing
+    # "dest must be an existing dir" on ansible-core 2.15 even when the dir
+    # had just been created — so extract with an explicit shell instead:
+    # the `creates` guard skips re-extraction when the binary is already in
+    # place, and the body clears any stale scratch dir before extracting.
     - name: Extract node_exporter tarball to a scratch dir
-      ansible.builtin.unarchive:
-        src: "/tmp/{{ node_exporter_release }}.tar.gz"
-        dest: "/tmp/{{ node_exporter_release }}"
-        remote_src: true
+      ansible.builtin.shell: |
+        set -eu
+        rm -rf "/tmp/{{ node_exporter_release }}"
+        mkdir -p "/tmp/{{ node_exporter_release }}"
+        tar -xzf "/tmp/{{ node_exporter_release }}.tar.gz" -C "/tmp/{{ node_exporter_release }}"
+      args:
         creates: "/tmp/{{ node_exporter_release }}/{{ node_exporter_release }}/node_exporter"
       when: ne_install_needed | bool
 
