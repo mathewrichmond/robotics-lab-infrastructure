@@ -226,11 +226,31 @@ fi
 # --------------------------------------------------- 2. mariadb dump ----------
 say "step 2/4: mariadb dump (npm_db)"
 if dk ps --format '{{.Names}}' | grep -qx npm_db; then
+    # Dump an EXPLICIT database list, never --all-databases: ADM's recycle bin
+    # lives as "#Recycle" inside the mariadb datadir (admin:administrators
+    # 0770); mariadb enumerates it as database "#mysql50##Recycle" and
+    # mariadb-dump then dies with errno 13, emitting a stub dump that still
+    # passes a gzip check (2027-01 incident — a 495-byte "backup" logged OK).
+    # Enumerating real databases keeps ADM's directory out of scope.
+    MY_DBS=$(dk exec npm_db sh -c \
+        'mariadb -h127.0.0.1 -uroot -p"$MYSQL_ROOT_PASSWORD" -N -B -e "SHOW DATABASES"' \
+        2>>"$LOG_FILE" | grep -vx -e information_schema -e performance_schema -e sys -e mysql)
+    [ -n "$MY_DBS" ] || die "no user databases found in npm_db — refusing an empty backup"
+    MY_DUMP_ERR="$RUN_DIR/dumps/.npm-mariadb.err"
+    : > "$MY_DUMP_ERR"
+    # shellcheck disable=SC2086  # MY_DBS newline list expands to --databases args
     dk exec npm_db sh -c \
-        'mariadb-dump -h127.0.0.1 -uroot -p"$MYSQL_ROOT_PASSWORD" --all-databases --single-transaction --routines --triggers --skip-lock-tables' \
-        2>>"$LOG_FILE" | gzip > "$RUN_DIR/dumps/npm-mariadb.sql.gz"
+        'mariadb-dump -h127.0.0.1 -uroot -p"$MYSQL_ROOT_PASSWORD" --databases '"$MY_DBS"' --single-transaction --routines --triggers --skip-lock-tables' \
+        2>"$MY_DUMP_ERR" | gzip > "$RUN_DIR/dumps/npm-mariadb.sql.gz"
     gzip -t "$RUN_DIR/dumps/npm-mariadb.sql.gz" || die "mariadb dump failed gzip check"
-    say "  npm-mariadb.sql.gz OK ($(du -h "$RUN_DIR/dumps/npm-mariadb.sql.gz" | cut -f1))"
+    if grep -qiE "errno|denied" "$MY_DUMP_ERR"; then
+        cat "$MY_DUMP_ERR" >&2
+        die "mariadb dump reported errors — refusing to keep a partial dump"
+    fi
+    MY_DUMP_KB=$(du -k "$RUN_DIR/dumps/npm-mariadb.sql.gz" | cut -f1)
+    [ "$MY_DUMP_KB" -ge 1 ] || die "mariadb dump implausibly small (${MY_DUMP_KB} KB)"
+    rm -f "$MY_DUMP_ERR"
+    say "  npm-mariadb.sql.gz OK ($(du -h "$RUN_DIR/dumps/npm-mariadb.sql.gz" | cut -f1), dbs: $(echo $MY_DBS | tr '\n' ' '))"
 else
     say "  WARN: npm_db not running — skipped mariadb dump"
 fi
