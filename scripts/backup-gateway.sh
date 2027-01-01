@@ -119,7 +119,13 @@ cleanup() {
     if [[ -d "$LOCK_DIR" && -f "$LOCK_DIR/pid" && "$(cat "$LOCK_DIR/pid" 2>/dev/null)" == "$$" ]]; then
         rm -rf "$LOCK_DIR"
     fi
-    rm -rf "$STAGE_RUN" 2>/dev/null || true
+    # Only remove THIS run's staging tree — never the shared .run-stage root,
+    # which a second (takeover) run may already be using; the old
+    # `rm -rf $STAGE_RUN` wiped a live concurrent run's tree and killed it
+    # silently mid-rsync (observed live 2027-01-01).
+    if [[ -n "${RUN_DIR:-}" && -d "$RUN_DIR" ]]; then
+        rm -rf "$RUN_DIR" 2>/dev/null || true
+    fi
 }
 trap cleanup EXIT
 
@@ -135,9 +141,13 @@ TS="$(date '+%Y%m%d-%H%M%S')"
 # /var/folders staging path is invisible to the volume-tar container (bug
 # class: docker -v of a mktemp path resolves to a nonexistent path).
 STAGE_RUN="$STACK_DIR/backups/.run-stage"
-RUN_DIR="$STAGE_RUN/run"
+RUN_DIR="$STAGE_RUN/run-$$"
+# Refuse to run if another backup owns the lock — the stale-lock takeover
+# above guarantees the lock is MINE once we get past it. The staging tree is
+# PID-suffixed so two runs can NEVER share or clobber each other's staging
+# dir (live 2027-01-01: a killed run's trap deleted a kickstarted run's tree
+# mid-rsync and it died silently). Never rm -rf a shared path.
 mkdir -p "$STAGE_RUN"
-rm -rf "$RUN_DIR"
 mkdir -p "$RUN_DIR/dumps"
 chmod 700 "$RUN_DIR" 2>/dev/null || true
 
