@@ -47,16 +47,24 @@
 - name: "Parse provisioned edge keys into dict (node_name -> key)"
   ansible.builtin.set_fact:
     portainer_edge_keys_map: >-
-      {{ dict(portainer_provisioning.stdout_lines
+      {{ dict(portainer_provisioning.stdout_lines | default([])
           | select('search', '\t')
           | map('regex_replace', '^([^\t]+)\t(.*)$', '\1|\2')
           | map('split', '|')) }}
+  # Always evaluate, even under --check: the provisioning command above is
+  # skipped in check mode (empty result), and downstream tasks index this map.
+  check_mode: false
 
 # (task name avoids `item` — it is only bound during the loop)
 # Writes BOTH the key and the agent ID: the ID must track the canonical
 # endpoint name in portainer_edge_nodes (gateway agent identity has moved
 # before — shannon-edge-node-01 -> shannon-local, 2026-12-29 — and a stale
 # ID/KEY pair here silently registers an orphan endpoint).
+#
+# The map is EMPTY when the provisioning command was skipped (check mode) or
+# failed to report the gateway's key. Both loop items use .get(..., '') so the
+# lazy templates never index a missing key, and the when skips the whole task
+# in that case rather than writing an empty line.
 - name: Write Edge key + ID for gateway self-management (gateway node -> gateway-stack/.env)
   ansible.builtin.lineinfile:
     path: "{{ gateway_stack_dir | default('/Users/labadmin/gateway-stack', true) }}/.env"
@@ -68,9 +76,12 @@
     - regexp: '^PORTAINER_EDGE_AGENT_ID=.*'
       line: "PORTAINER_EDGE_AGENT_ID={{ portainer_edge_nodes | selectattr('host_dir', 'undefined') | map(attribute='name') | first }}"
     - regexp: '^PORTAINER_EDGE_KEY=.*'
-      line: "PORTAINER_EDGE_KEY={{ portainer_edge_keys_map[portainer_edge_nodes | selectattr('host_dir', 'undefined') | map(attribute='name') | first] }}"
+      line: "PORTAINER_EDGE_KEY={{ portainer_edge_keys_map.get(portainer_edge_nodes | selectattr('host_dir', 'undefined') | map(attribute='name') | first, '') }}"
   loop_control:
     label: "{{ item.line | truncate(30, true) }}"
+  when: >-
+    portainer_edge_keys_map.get(portainer_edge_nodes
+      | selectattr('host_dir', 'undefined') | map(attribute='name') | first) is defined
 
 # (task name avoids `item` — it is only bound during the loop)
 - name: Write Edge key into repo .env for compose-based hosts
