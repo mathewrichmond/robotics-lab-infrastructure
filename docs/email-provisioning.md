@@ -266,9 +266,20 @@ For each new user who needs email:
 1. Remove the user from `mail-users` (and any child groups) — this blocks
    the app immediately (policy + outpost cache may need a few minutes;
    force with **System → Policies → Clear cache** if needed).
-2. In the MXroute panel: disable or delete the mailbox. **Decide policy
+2. In the MXroute panel (or `DELETE /domains/robotics-lab.org/email-accounts/{user}`
+   via the API): disable or delete the mailbox. **Decide policy
    before deleting** — deletion destroys mail; disabling preserves it.
 3. Revoke/rotate any shared credentials that used the mailbox.
+4. Delete or archive the Vault secret `secret/email/<user>` once the
+   retention decision is made (the Vault entry survives mailbox deletion).
+
+> **Roundcube login is mailbox auth, not authentik.** MXroute has no SSO/
+> OIDC — the authentik outpost gate controls *who can reach* the webmail
+> login page, but the Roundcube form itself is plain IMAP basic auth. The
+> password users type there is the **mailbox password** (set at
+> provisioning), never their authentik password. "SSO gate ≠ auto-login"
+> is a hard limit of the MXroute backend; see the roadmap's API notes for
+> what automation *can* do (create/disable mailboxes, reset passwords).
 
 ## Unified provisioning roadmap (design-only — NOT built)
 
@@ -277,10 +288,28 @@ mailbox creation (and eventually deletion) driven from group membership.
 
 - **Entitlement as trigger:** a small lab service (candidate: an MCP tool or
   a scheduled reconciler on shannon) watches `mail-users` membership changes
-  and reconciles MXroute mailboxes against it. MXroute has no public
-  provisioning API in the free tier — feasibility (API availability,
-  cPanel/WHM API on the MXroute backend) must be validated before building;
-  the fallback is a semi-automated checklist that files the steps above.
+  and reconciles MXroute mailboxes against it. **Feasibility validated
+  2027-01-01** — MXroute *does* have a public REST API available to all
+  regular customers (not reseller-only):
+  - Base `https://api.mxroute.com` (OpenAPI spec at `/openapi.yaml`,
+    interactive docs at `/docs`). Backend is **DirectAdmin** (earlier notes
+    assuming cPanel/WHM were wrong).
+  - Auth via headers: `X-Server` (your mail server hostname, e.g.
+    `*.mxrouting.net` — shown on the panel's API Keys page), `X-Username`
+    (DirectAdmin username), `X-API-Key` (key created under Management
+    Panel → Control Panel → Advanced → **API Keys**; the secret is shown
+    only once). No per-key permissions or expiry.
+  - Mailbox CRUD: `GET/POST /domains/{domain}/email-accounts`
+    (create body: `username`, `password` 8–64 chars with upper+lower+digit,
+    `quota` in MB / `limit` daily sends), plus
+    `GET/PATCH/DELETE /domains/{domain}/email-accounts/{user}` (PATCH can
+    reset passwords; create → 201, conflict → 409, delete → 204).
+  - Rate limits: 200 GET/min, 60 writes/min; `429` + `Retry-After` on
+    exceed. Errors: `{success:false, error:{code,message,field}}`.
+  The remaining unknown is only the `mail-users` group-watch mechanism
+  (authentik API polling vs. webhook); the provisioning API itself is a
+  solved problem. The semi-automated checklist above remains the fallback
+  until the reconciler is built.
 - **Deletion stays a separate action:** group removal must NOT auto-delete
   mailboxes (data loss). Deprovision = group removal (access cut) + an
   explicit, separate mailbox-disable/delete action with a retention window.
