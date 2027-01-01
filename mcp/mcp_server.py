@@ -1347,36 +1347,52 @@ async def _authentik_apps_path() -> tuple[str, str]:
     _AUTHENTIK_APPS_PATH = (base, "core/applications")
     return _AUTHENTIK_APPS_PATH
 
-# Wave-1 admin-plane SSO apps: slug -> (expected NPM domain, internal target).
-# Keep in sync with docs/security-auth.md §SSO matrix and the NPM reroute
-# runbook (docs/remote-ops-runbook.md §SSO wave 1).
-# target_scheme: the port-9302 outpost tunnels to the app over the scheme the
-# app itself speaks — https for Portainer's self-signed :9443, http for the
-# plain-HC apps. Provider external_host is always the NPM domain.
+# Lab SSO catalog: tool-slug -> (expected NPM domain, authentik app slug, mode).
+# Keep in sync with docs/security-auth.md §SSO matrix.
+# mode "proxy"  = outpost forward-auth gate (dockge/prometheus today); the
+#   proxy provider's external_host is always the NPM domain and NPM must
+#   forward the domain to the outpost's published port.
+# mode "oidc"   = the app serves raw and logs in via its OWN native OIDC/OAuth
+#   against an authentik OAuth2 provider (portainer/upsnap/vault); the provider
+#   must carry a non-empty redirect_uri for the app's domain.
+# internal_target: what the app speaks on its raw port — reporting only; the
+# proxy check never compares it.
 _SSO_APPS = {
-    "portainer": ("portainer.robotics-lab.org", "https://192.168.0.15:9443"),
-    "dockge": ("dockge.robotics-lab.org", "http://192.168.0.15:5001"),
-    "prometheus": ("prometheus.robotics-lab.org", "http://192.168.0.15:9090"),
+    "portainer": ("portainer.robotics-lab.org", "portainer", "oidc", "https://192.168.0.15:9443"),
+    "dockge": ("dockge.robotics-lab.org", "dockge", "proxy", "http://192.168.0.15:5001"),
+    "prometheus": ("prometheus.robotics-lab.org", "prometheus", "proxy", "http://192.168.0.15:9090"),
+    "upsnap": ("upsnap.robotics-lab.org", "upsnap-oidc", "oidc", "http://192.168.0.15:8090"),
+    "vault": ("vault.robotics-lab.org", "vault-oidc", "oidc", "http://192.168.0.15:8200"),
 }
-# NOTE: docker.robotics-lab.org is a DISTINCT legacy NPM host, not Dockge.
+# NOTE: docker.robotics-lab.org was deleted from NPM on 2026-12-31 (the
+# ungated Dockge domain alias); direct IP :5001 on shannon is the only
+# remaining break-glass path. Do NOT re-add a raw docker.* alias.
 
-# Wave-1 apps must be served by a LOCAL proxy outpost, never the embedded one.
+# Proxy-gated apps must be served by a LOCAL proxy outpost, never the embedded one.
 _SSO_OUTPOST_NAME = "Outpost Admin Plane Outpost"
 
-# After the wave-1 reroute, NPM fronts each app domain with the proxy outpost,
-# so the forward port must be the outpost's published port (9302:9000 in
-# hosts/shannon/docker-compose.yml), NOT the app's raw internal port.
+# Proxy-gated domains must be fronted by the outpost, so the NPM forward port
+# must be the outpost's published port (9302:9000 in hosts/shannon/docker-compose.yml),
+# NOT the app's raw internal port.
 _SSO_OUTPOST_NPM_PORT = "9302"
 
 
 @mcp.tool
-async def sso_status(app: str = Field(default="", description="Filter by app slug (portainer/dockge/prometheus); empty = all wave-1 apps")) -> dict[str, Any]:
-    """Unified-auth health for the SSO proxy apps: per app, whether the authentik
-    application + proxy provider exist, the provider is bound to the proxy outpost,
-    signs with the internal JWT certificate, points at the right external host, and
-    whether NPM has a proxy rule routing the domain to the outpost port."""
+async def sso_status(app: str = Field(default="", description="Filter by app slug (portainer/dockge/prometheus/upsnap/vault); empty = all")) -> dict[str, Any]:
+    """Unified-auth health for the lab's SSO apps: per app, whether the authentik
+    application + provider exist and are wired correctly, and whether NPM has a
+    proxy rule for the domain. For proxy-gated apps (dockge/prometheus): the
+    proxy provider points at the domain, is bound to the proxy outpost, signs
+    with the internal JWT certificate, and NPM forwards the domain to the
+    outpost port. For native-OIDC apps (portainer/upsnap/vault): the OAuth2
+    provider carries a non-empty client_id and a redirect URI for the app's
+    domain, and NPM routes the domain (raw to the app is correct here)."""
     if app and app not in _SSO_APPS:
-        raise RuntimeError(f"unknown app slug '{app}' — known wave-1 apps: {', '.join(sorted(_SSO_APPS))}")
+        raise RuntimeError(f"unknown app slug '{app}' — known apps: {', '.join(sorted(_SSO_APPS))}")
+    # FastMCP hands the FieldInfo sentinel through for omitted defaults; treat
+    # anything non-string (or empty) as "no filter".
+    if not isinstance(app, str) or not app:
+        app = ""
     slugs, apps_path = await _authentik_apps_path()
     headers = await _authentik_headers()
     wanted = {s: v for s, v in _SSO_APPS.items() if not app or s == app}
@@ -1407,6 +1423,14 @@ async def sso_status(app: str = Field(default="", description="Filter by app slu
         d_code, d = await request("GET", AUTHENTIK_BASE_URL, f"{slugs}/providers/proxy/{pk}/", headers=headers)
         provider_details[pk] = d if (d_code == 200 and isinstance(d, dict)) else p
 
+    code, payload = await request("GET", AUTHENTIK_BASE_URL, f"{slugs}/providers/oauth2/?limit=100", headers=headers)
+    if code != 200 or not isinstance(payload, dict):
+        raise RuntimeError(err(code, payload))
+    oauth_providers: dict[int, dict[str, Any]] = {}
+    for p in (payload.get("results") or []):
+        if isinstance(p, dict) and isinstance(p.get("pk"), int):
+            oauth_providers[p["pk"]] = p
+
     # NPM cross-check needs the operator-tier token; skip gracefully otherwise.
     npm_by_domain: dict[str, dict[str, Any]] = {}
     npm_note = ""
@@ -1424,33 +1448,47 @@ async def sso_status(app: str = Field(default="", description="Filter by app slu
         npm_note = str(e)
 
     report: dict[str, Any] = {}
-    for slug, (domain, target) in wanted.items():
+    for slug, (domain, ak_slug, mode, target) in wanted.items():
         issues: list[str] = []
-        a = apps.get(slug)
+        a = apps.get(ak_slug)
         if a is None:
-            issues.append(f"no authentik application with slug '{slug}'")
+            issues.append(f"no authentik application with slug '{ak_slug}'")
         else:
             # 2026.x application serializer carries the provider pk as `provider`
             # (the proxy provider table has no reverse `application` field).
             prov_pk = a.get("provider")
-            prov = provider_details.get(prov_pk) if isinstance(prov_pk, int) else None
-            if prov is None:
-                issues.append(f"application has no proxy provider (provider={prov_pk!r})")
-            else:
-                if (prov.get("external_host") or "").rstrip("/") != f"https://{domain}":
-                    issues.append(f"provider external_host is '{prov.get('external_host')}', expected https://{domain}")
-                outposts = prov.get("outpost_set") or []
-                if not outposts:
-                    issues.append("provider is not bound to a proxy outpost")
-                elif _SSO_OUTPOST_NAME not in outposts:
-                    issues.append(f"provider is served by outposts {outposts}, expected '{_SSO_OUTPOST_NAME}'")
+            if mode == "proxy":
+                prov = provider_details.get(prov_pk) if isinstance(prov_pk, int) else None
+                if prov is None:
+                    issues.append(f"application has no proxy provider (provider={prov_pk!r})")
+                else:
+                    if (prov.get("external_host") or "").rstrip("/") != f"https://{domain}":
+                        issues.append(f"provider external_host is '{prov.get('external_host')}', expected https://{domain}")
+                    outposts = prov.get("outpost_set") or []
+                    if not outposts:
+                        issues.append("provider is not bound to a proxy outpost")
+                    elif _SSO_OUTPOST_NAME not in outposts:
+                        issues.append(f"provider is served by outposts {outposts}, expected '{_SSO_OUTPOST_NAME}'")
+            else:  # oidc
+                prov = oauth_providers.get(prov_pk) if isinstance(prov_pk, int) else None
+                if prov is None:
+                    issues.append(f"application has no OAuth2 provider (provider={prov_pk!r})")
+                else:
+                    if not prov.get("client_id"):
+                        issues.append("OAuth2 provider has no client_id")
+                    # redirect_uris items may be plain strings or dicts with a
+                    # `redirect_uri` field depending on serializer version.
+                    uris = [u if isinstance(u, str) else str(u.get("redirect_uri", ""))
+                            for u in (prov.get("redirect_uris") or [])]
+                    if not any(domain in u for u in uris):
+                        issues.append(f"OAuth2 provider redirect URIs {uris} contain no entry for {domain}")
         h = npm_by_domain.get(domain)
         if h is None:
             if not npm_note:
                 issues.append(f"no NPM proxy host for {domain}")
-        elif str(h.get("forward_port")) != _SSO_OUTPOST_NPM_PORT:
+        elif mode == "proxy" and str(h.get("forward_port")) != _SSO_OUTPOST_NPM_PORT:
             issues.append(f"NPM {domain} forwards to port {h.get('forward_port')}, expected the SSO outpost port {_SSO_OUTPOST_NPM_PORT} (still on raw internal port — reroute pending)")
-        report[slug] = {"npm_domain": domain, "internal_target": target, "npm_rule": h, "ok": not issues, "issues": issues}
+        report[slug] = {"npm_domain": domain, "mode": mode, "internal_target": target, "npm_rule": h, "ok": not issues, "issues": issues}
     out: dict[str, Any] = {"apps": report, "all_ok": all(r["ok"] for r in report.values())}
     if npm_note:
         out["npm_note"] = npm_note
