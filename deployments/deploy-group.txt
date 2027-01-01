@@ -1,0 +1,21 @@
+# Deploy group allowlist — who may trigger deploys.
+#
+# This file is the in-repo mirror of the lab's deploy authorization policy:
+# a GitHub actor (user login) listed here may dispatch the deploy workflows
+# (promote.yml, release-deploy.yml, mgmt-converge.yml). Dispatches from any
+# other actor are refused by the `deploy-group-preflight` job that each of
+# those workflows runs first. The list is always read from the DEFAULT BRANCH
+# (main) — a dispatch cannot self-authorize by editing this file on its own
+# branch; membership changes land through a reviewed PR.
+#
+# Complements (does not replace) the MCP role tiers: the MCP gate
+# (mcp-developer / mcp-operator roles in authentik, docs/mcp-auth-model.md)
+# decides who may ask the MCP server to deploy; this file decides whether the
+# GitHub identity that identity's token acts as may run the workflow at all.
+# Keep both in sync: the MCP deploy token dispatches as the account that owns
+# it, so that account must appear here.
+#
+# Format: one GitHub login per line. `#` comments and blank lines ignored.
+# Case-insensitive match.
+
+matr

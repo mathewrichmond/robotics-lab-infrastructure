@@ -27,6 +27,11 @@ last deployed state), not the deployment target:
   GitHub token (Actions-write-only). Requires the `mcp-developer` tier; this
   is the sanctioned agent deploy path (2026-12-19 developer-role pilot).
   Rollback stays operator-only — not exposed over MCP.
+  **Second gate:** the workflow's `deploy-group-preflight` job refuses the
+  dispatch unless the dispatching account is in
+  `deployments/deploy-group.txt` on `main` (fail-closed; the MCP deploy
+  token's account must be listed). `deploy_group_status()` MCP tool reports
+  both gates. Policy: docs/deploy-group.md.
 - **Modes:** `scripts/ci-node-mode.sh --all | <node> | <node> --pin <sha> |
   <node> --mode main` — query, pin (with deploy), unpin back to main.
 - **Rollback:** `scripts/ci-rollback.sh <node>` — pins the node at its
