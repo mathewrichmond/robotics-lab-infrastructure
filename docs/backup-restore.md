@@ -48,13 +48,45 @@ already NAS-resident, so they are deliberately excluded to keep runs small
   [`templates/nfs-exports.j2`](../provisioning/ansible/templates/nfs-exports.j2)
   — ADM owns that file, so the block is guarded against being clobbered.
 - Export options: `all_squash→labadmin(1000:1000)`. **Consequence:** root on
-  a client cannot `chown` staged files — every client rsync uses
-  `--no-owner --no-group` (openrsync on shannon: the `-g`/`-o` flag handling
-  in `backup-gateway.sh`). This bit us twice; keep it.
+  a client cannot `chown` staged files — every client rsync to the sink
+  drops ownership preservation. This bit us twice; keep it.
 - Clients mount per the host convention: shannon via `/etc/fstab` NFS entry;
   spark/oppy via systemd automount (`x-systemd.automount`,
   `idle-timeout=300`) — the automount unit name escapes dashes as `\x2d`,
   e.g. `systemctl start 'mnt-lab\x2dbackups.automount'`.
+
+### shannon reaches the sink through a TCC ssh broker (2027-01-01)
+
+macOS system-domain LaunchDaemons for a NON-console user (labadmin on
+shannon) run in an **unauthenticated audit session**. macOS TCC then denies
+ALL data access on NFS mounts from that context — `ls`/`find`/`rsync`/reads
+EPERM regardless of tool or user (even `sudo root` is denied; `stat`/`df`
+succeed and writes *claim* to succeed but the bytes never land). It is
+per-audit-session, not per-user or per-binary — any **sshd session** context
+passes.
+
+`backup-gateway.sh` therefore runs **broker mode** by default: the daemon
+does everything it CAN do locally (docker dumps, local staging rsyncs), and
+every sink operation — lock, publish rsync, path-list verify, checksum
+verify, manifest/retention — is delegated over a loopback ssh to the same
+host:
+
+```
+ssh -i ~/.ssh/labadmin-maintenance labadmin@192.168.0.15   # authenticated audit session
+```
+
+- `sink_exec '<script>' args...` pipes the script on **stdin** and passes
+  args after a literal `--` (`bash -s -- "$@"`). Do NOT pass the script as
+  an ssh argument: sshd concatenates all post-command argv into one string,
+  so the stdin script's `$1` would become the script text itself (root-
+  caused live; the lock `mkdir` silently received an empty path).
+- Provisioning requirement: `~/.ssh/labadmin-maintenance` authorized for
+  labadmin in `~/.ssh/authorized_keys` on shannon, and `192.168.0.15` in
+  `known_hosts`. The script preflights the broker and exits with a fix
+  message if it's down.
+- `TCC_SSH_BROKER=0` bypasses the broker — only valid from a context that
+  already has TCC access (an interactive ssh shell); that's also the
+  original direct-mount `mv` publish path.
 
 ## 2. What is backed up per host
 
@@ -76,8 +108,16 @@ last **5** runs. All scripts support `--check` (preconditions), `--run`, and
 | `dumps/vault.snapshot` | `vault operator raft snapshot` (the only consistent vault copy) |
 
 Dest: `BACKUP_DEST=/Users/labadmin/nas-backups` (fermi NFS via fstab).
+Publish/verify/manifest run through the TCC ssh broker (see §1).
 `volumes.tar.gz` is skipped since the 2026-12-21 durable-volume migration
 (state lives in `gateway-data` host binds now).
+
+Scheduling note: the nightly run is the **system-domain LaunchDaemon**
+`com.shannon.gateway-backup` (`/Library/LaunchDaemons/`, UserName labadmin,
+daily 03:30, logs `~/gateway-stack/logs/backup-launchd.{out,err}` +
+`~/gateway-stack/logs/backup.log`). Manual runs over plain ssh die at the
+docker step (sshd PATH lacks the colima docker dir) — kickstart the daemon
+instead: `sudo -n launchctl kickstart -k system/com.shannon.gateway-backup`.
 
 ### fermi — `scripts/backup-fermi.sh` (root cron, daily 02:30)
 
@@ -129,7 +169,9 @@ changing tree can capture torn files). `--install` self-copies to
 
 ```bash
 # per-host manual runs
-ssh shannon        'scripts/backup-gateway.sh'                     # interactive OK
+ssh shannon-labadmin 'sudo -n launchctl kickstart -k system/com.shannon.gateway-backup'
+tail -f ~/gateway-stack/logs/backup-launchd.out                     # interactive-only fallback:
+ssh shannon-labadmin 'TCC_SSH_BROKER=0 ~/robotics-lab-infrastructure/scripts/backup-gateway.sh --run'
 ssh fermi-labadmin 'sudo sh /var/backups/backup-fermi.sh --run'
 ssh spark-labadmin 'sudo sh /usr/local/sbin/backup-spark.sh --run'
 ssh oppy-labadmin  'sudo sh /usr/local/sbin/backup-oppy.sh --run'
@@ -288,7 +330,8 @@ The Colima VM's virtual disk sits on that volume.
   is still fine for *interactive* copies (rescue kit, kalman tarballs).
 - **NFS all_squash breaks rsync `-a` from root.** Every client-side rsync to
   the sink must drop ownership preservation (`--no-owner --no-group` on
-  spark/oppy/fermi; the openrsync flag set on shannon). Symptom: hundreds of
+  spark/oppy/fermi; `-rltp` without `-g`/`-o` on shannon — see the
+  AppleDouble entry below). Symptom: hundreds of
   `chown: Operation not permitted` + rsync exit 23.
 - **fermi has no bash.** All fermi scripts are POSIX sh; validate with both
   `sh -n` and `bash -n` before shipping.
@@ -297,10 +340,11 @@ The Colima VM's virtual disk sits on that volume.
   mv'd there) ends up owned by squashed nobody and later rewrites fail with
   `Operation not permitted` (symptom: `gzip: can't open .../foo.sql.gz`).
   All NFS-client scripts therefore stage the ENTIRE run tree under a local
-  dir and publish it to the sink in one pass (shannon: `rsync -a
-  --no-owner --no-group`; spark/oppy: single cross-filesystem `mv` of the
-  staged tree — verified live, rc tolerated + run-dir check). fermi is the
-  exception — it runs on the NAS host and writes its own disk locally.
+  dir and publish it to the sink in one pass (shannon: broker rsync of the
+  finished tree, or `rsync -a --no-owner --no-group` in direct-mount mode;
+  spark/oppy: single cross-filesystem `mv` of the staged tree — verified
+  live, rc tolerated + run-dir check). fermi is the exception — it runs on
+  the NAS host and writes its own disk locally.
 - **colima virtiofs only shares the Mac home into the VM (2026-12-31).** A
   `-v` mount of a path outside `$HOME` (e.g. a `/tmp` or `/var/folders`
   mktemp dir) resolves to a nonexistent path inside the tar container and
@@ -313,13 +357,14 @@ The Colima VM's virtual disk sits on that volume.
   macOS mv even falls back to per-file `cp` across filesystems and exits 1
   after landing everything — and worse, the doomed `mv` deletes/leaves the
   staging tree in a state where the follow-up `du`/`find` verification can
-  die under `set -e` before any completeness check runs. shannon therefore
-  publishes with `rsync -a --no-owner --no-group` (keeps the staging tree,
-  precise rc, clean retry) + a staged-vs-sink path-list comparison; the same
-  rc-tolerance applies to `chmod` follow-ups. A publish FATAL with the run
-  dir fully present on the sink is this known behavior, not data loss —
-  re-verify with `du -sh` + `find | sort` diff before trusting or re-running.
-- **openrsync on shannon has three separate NFS bugs; publish uses a
+  die under `set -e` before any completeness check runs. shannon publishes
+  with rsync (keeps the staging tree, precise rc, clean retry) + a
+  staged-vs-sink path-list comparison; the same rc-tolerance applies to
+  `chmod` follow-ups. A publish FATAL with the run dir fully present on the
+  sink is this known behavior, not data loss — re-verify with `du -sh` +
+  `find | sort` diff before trusting or re-running. (Direct-mount mode only —
+  broker mode uses the rsync publish and never `mv`s onto the sink.)
+- **openrsync on shannon has several NFS bugs; publish uses a
   fresh-dest-per-attempt pattern (2026-12-31, all verified live).** Against
   the all_squash fermi sink: (1) `-T` (unique temp names) is broken on this
   build — it dies with `(l)stat: No such file or directory` on any dest that
@@ -329,10 +374,23 @@ The Colima VM's virtual disk sits on that volume.
   rsync into an EXISTING dir works; (3) retries into a partially-populated
   all_squash dest die with a different error (`receiver has empty file
   list`), so incremental retry-into-same-dir never converges.
-  `publish_rsync()` therefore mkdir's a fresh destination per attempt
-  (retries use `<run>.part<N>`) and renames the winner into place on success
-  (same-fs rename on NFS is reliable). Failed attempts leave partial
-  all_squash-owned dirs behind — operator cleanup is `sudo rm -rf` on fermi.
+  `publish_once()` therefore refuses to touch an existing dest run dir,
+  mkdir's a fresh destination per attempt, and leaves partial dirs behind on
+  failure — cleanup is `rm -rf` **over the broker ssh** (the dir is
+  broker/all_squash-labadmin-owned, so labadmin can remove it there, but the
+  launchd context cannot).
+
+- **openrsync `-g`/`-o` pushes ACLs via AppleDouble files that fail on the
+  NFS dest (2027-01-01, live repro).** With group/owner preservation, the
+  transfer of deep trees (node_modules under homebridge) dies nondeterministically
+  at a few hundred MB with `mkstempat: .../._<name>.<rand>: No such file or
+  directory` + `utimensat: ...` + connection drop. The broker publish uses
+  `-rltp` — ownership/ACL are not restorable across the all_squash share
+  anyway. If a future LOCAL staging rsync ever dies the same way, drop
+  `-g`/`-o` there too. Related: openrsync `--exclude` patterns anchored with
+  a leading `/` match only at the transfer root — the anchored
+  `.run-stage/`/`registry/` excludes are meaningful only for the staging
+  rsyncs whose roots are inside those trees, and were dropped from publish.
 - **shannon excludes the gateway registry blob store from staging
   (2026-12-31).** The internal data volume has only ~19 GiB free and
   `gateway-data/registry` is 7.8 GiB of content-addressed, fully recreatable
