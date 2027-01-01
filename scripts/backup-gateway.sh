@@ -455,7 +455,18 @@ publish_once() {
         # destination parent must exist; the run dir itself is created by rsync
         sink_exec 'mkdir -p "$1"' "$DRIVE_SUB" \
             || { echo "broker mkdir failed" >>"$PUBLISH_LOG"; return 1; }
-        rsync -rltDpggo -e "ssh -i $TCC_SSH_KEY" \
+        # Drop -g/-o AND the staging-tree excludes: openrsync copies ACLs via
+        # AppleDouble "._name" temp files when -g/-o are present, and that
+        # fails nondeterministically on the fermi NFS dest ("mkstempat: ...:
+        # No such file or directory" then the connection drops — live repro
+        # publish 20270101-060408, 429M in). Ownership/ACL are not restorable
+        # across the all_squash share anyway, so -rltp keeps what matters
+        # (content, perms, times, symlinks). The '/backups/.run-stage/' and
+        # '/registry/' excludes are TRANSFER-ROOT-anchored: the source root
+        # here is the finished RUN_DIR, which contains neither path, so they
+        # would never match; the local staging rsyncs (which run from inside
+        # gateway-data/ and gateway-stack/) keep their anchored excludes.
+        rsync -rltp -e "ssh -i $TCC_SSH_KEY" \
             "$RUN_DIR/" "$TCC_SSH_TARGET:$DEST_RUN/" 2>>"$PUBLISH_LOG"
     else
         # mv is the proven path for the direct mount (see header history):
