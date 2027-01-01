@@ -553,3 +553,60 @@ async def test_deploy_release_dispatches_fleet(backend, monkeypatch):
     assert (base + "/" + path.lstrip("/")) == (
         m.GITHUB_API_BASE + f"/repos/{m.GITHUB_DISPATCH_REPO}/actions/workflows/{m.GITHUB_RELEASE_DEPLOY_WORKFLOW}/dispatches"
     )
+
+# ------------------------------------------------------------ mgmt converge --
+
+
+async def test_mgmt_converge_requires_confirm(backend):
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(m, "ALLOW_WRITES", True)
+    with pytest.raises(PermissionError, match="confirm=true"):
+        await m.mgmt_converge("spark", "", False, confirm=False)
+    monkey.undo()
+
+
+async def test_mgmt_converge_requires_writes_flag(backend):
+    with pytest.raises(PermissionError, match="REFUSED"):
+        await m.mgmt_converge("spark", "", False, confirm=True)
+
+
+async def test_mgmt_converge_validates_node(backend, monkeypatch):
+    monkeypatch.setattr(m, "ALLOW_WRITES", True)
+    monkeypatch.setattr(m, "MCP_GITHUB_DEPLOY_TOKEN", "fake-pat")
+    with pytest.raises(ValueError, match="unknown node"):
+        await m.mgmt_converge("gateway", "", False, confirm=True)
+
+
+async def test_mgmt_converge_rejects_unknown_tag(backend, monkeypatch):
+    monkeypatch.setattr(m, "ALLOW_WRITES", True)
+    monkeypatch.setattr(m, "MCP_GITHUB_DEPLOY_TOKEN", "fake-pat")
+    with pytest.raises(ValueError, match="unknown tag"):
+        await m.mgmt_converge("spark", "destroy everything", False, confirm=True)
+
+
+async def test_mgmt_converge_requires_token(backend, monkeypatch):
+    monkeypatch.setattr(m, "ALLOW_WRITES", True)
+    monkeypatch.setattr(m, "MCP_GITHUB_DEPLOY_TOKEN", "")
+    with pytest.raises(RuntimeError, match="MCP_GITHUB_DEPLOY_TOKEN"):
+        await m.mgmt_converge("spark", "", False, confirm=True)
+
+
+async def test_mgmt_converge_dispatches(backend, monkeypatch):
+    monkeypatch.setattr(m, "ALLOW_WRITES", True)
+    monkeypatch.setattr(m, "MCP_GITHUB_DEPLOY_TOKEN", "fake-pat")
+    backend.on("POST", "dispatches", 204, "")  # GitHub dispatch API: 204 No Content on success
+    out = await m.mgmt_converge("spark", "access stack", False, confirm=True)
+    assert "dispatched" in out and "node=spark" in out and "tags=access stack" in out
+    method, base, path = backend.calls[-1]
+    assert method == "POST"
+    assert (base + "/" + path.lstrip("/")) == (
+        m.GITHUB_API_BASE + f"/repos/{m.GITHUB_DISPATCH_REPO}/actions/workflows/{m.GITHUB_MGMT_CONVERGE_WORKFLOW}/dispatches"
+    )
+
+
+async def test_mgmt_converge_fermi_warns_runner_blocked(backend, monkeypatch):
+    monkeypatch.setattr(m, "ALLOW_WRITES", True)
+    monkeypatch.setattr(m, "MCP_GITHUB_DEPLOY_TOKEN", "fake-pat")
+    backend.on("POST", "dispatches", 204, "")
+    out = await m.mgmt_converge("fermi", "", True, confirm=True)
+    assert "refuses SSH from the runner" in out

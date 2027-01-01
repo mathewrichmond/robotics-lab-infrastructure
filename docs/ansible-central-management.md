@@ -84,6 +84,35 @@ ansible-playbook -i mgmt-inventory.ini mgmt-bootstrap.yml --ask-become-pass
 ansible-playbook -i mgmt-inventory.ini mgmt-converge.yml
 ```
 
+## Web-only converge (no terminal access) — `mgmt-converge.yml` + MCP `mgmt_converge`
+
+The converge does not require a laptop. The **shannon-ci self-hosted runner**
+holds the SSH keys to the mesh, and the `mgmt-converge.yml` workflow (added
+2026-12-29) checks out `main` there and runs `mgmt-converge.yml` against the
+chosen node in a persistent venv (`~/.venvs/lab-ansible`, auto-bootstrapped —
+the runner host has only system Python 3.9):
+
+- **Humans:** Actions UI or `gh workflow run mgmt-converge.yml -f node=spark`.
+- **Agents/web tools:** MCP tool `mgmt_converge(node, tags?, check?, confirm=true)`
+  on `http://shannon.local:9100/mcp` — dispatches the same workflow with the
+  same least-privilege Actions-only GitHub token as `deploy_promote`
+  (mcp-developer tier, `MCP_ALLOW_WRITES=1`). `check=true` is a dry run
+  (`--check`) that reports drift without touching hosts. `tags` narrows the
+  run to the play tags `access`, `gateway`, `stack`, `monitoring`.
+
+Runner-converge caveats (deliberate, not bugs to paper over):
+
+- **Vault passphrase is a sentinel placeholder** on the runner clone, so the
+  secret-bearing tasks (gateway `.env` rendering) **skip by design** — the
+  fail-safe guard in the playbook. Runner converges manage access/stacks/
+  monitoring; they never clobber live secrets. Provisioning a real passphrase
+  on the runner is a future step.
+- **Fermi refuses the runner's source IP** at the sshd banner ("Not allowed at
+  this time" — an ADM access-window restriction). A converge including fermi
+  fails on that host until an operator allows the runner on fermi. The MCP
+  tool warns about this in its dispatch confirmation.
+- `bootstrap` (sudo-password prompt) stays workstation-only by design.
+
 ## Host-specific notes
 
 | Node | Account / uid | SSH key | Notes |
