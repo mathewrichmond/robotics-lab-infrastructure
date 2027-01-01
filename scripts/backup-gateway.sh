@@ -257,7 +257,10 @@ RSYNC_FLAGS=(-rltDpggo --exclude '__pycache__' --exclude '.staging' --exclude '*
 RSYNC_FLAGS+=(--exclude 'gateway-data/registry/')
 rsync_a() {
     local attempt=1
-    until rsync "${RSYNC_FLAGS[@]}" "$@"; do
+    # stderr is redirected into backup.log (not just the launchd err file) so
+    # failed attempts leave a diagnosable trail — the 2027-01-01 publish
+    # failures were invisible in backup.log without this.
+    until rsync "${RSYNC_FLAGS[@]}" "$@" 2>>"$LOG_FILE"; do
         (( attempt >= 3 )) && return 1
         say "  rsync failed (attempt $attempt) — retrying in 3s: $*"
         sleep 3; (( attempt++ ))
@@ -320,7 +323,7 @@ publish_rsync() {
         local cand="$DEST_RUN"
         (( attempt > 1 )) && cand="$DEST_RUN.part$attempt"
         mkdir -p "$cand" || { say "FATAL: mkdir -p $cand on the sink failed"; return 1; }
-        if rsync -rltDpggo --no-owner --no-group "$RUN_DIR/" "$cand/"; then
+        if rsync -rltDpggo --no-owner --no-group "$RUN_DIR/" "$cand/" 2>>"$LOG_FILE"; then
             if [ "$cand" != "$DEST_RUN" ]; then
                 mv "$cand" "$DEST_RUN" && return 0 || { say "FATAL: mv $cand -> $DEST_RUN failed"; return 1; }
             fi

@@ -319,6 +319,26 @@ The Colima VM's virtual disk sits on that volume.
   rc-tolerance applies to `chmod` follow-ups. A publish FATAL with the run
   dir fully present on the sink is this known behavior, not data loss —
   re-verify with `du -sh` + `find | sort` diff before trusting or re-running.
+- **openrsync on shannon has three separate NFS bugs; publish uses a
+  fresh-dest-per-attempt pattern (2026-12-31, all verified live).** Against
+  the all_squash fermi sink: (1) `-T` (unique temp names) is broken on this
+  build — it dies with `(l)stat: No such file or directory` on any dest that
+  does not exist yet; (2) rsync cannot reliably CREATE the top destination
+  dir itself — the first file inside a just-created dir fails with
+  `open: Operation not permitted` (NFS client dir-metadata cache), while
+  rsync into an EXISTING dir works; (3) retries into a partially-populated
+  all_squash dest die with a different error (`receiver has empty file
+  list`), so incremental retry-into-same-dir never converges.
+  `publish_rsync()` therefore mkdir's a fresh destination per attempt
+  (retries use `<run>.part<N>`) and renames the winner into place on success
+  (same-fs rename on NFS is reliable). Failed attempts leave partial
+  all_squash-owned dirs behind — operator cleanup is `sudo rm -rf` on fermi.
+- **shannon excludes the gateway registry blob store from staging
+  (2026-12-31).** The internal data volume has only ~19 GiB free and
+  `gateway-data/registry` is 7.8 GiB of content-addressed, fully recreatable
+  blobs — it is excluded from the macstate rsync
+  (`--exclude 'gateway-data/registry/'`). Do not re-include it without first
+  checking `df -h /System/Volumes/Data`: staging + publish must fit.
 - **`tar` rc=1 on a live snapshot is expected (2026-12-31).** Runtime
   containers append session logs while we tar the rsync snapshot; rc=1
   ("file changed as we read it") is a warning — a missing/empty archive is
