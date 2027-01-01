@@ -284,10 +284,21 @@ rsync_a() {
     # stderr is redirected into backup.log (not just the launchd err file) so
     # failed attempts leave a diagnosable trail — the 2027-01-01 publish
     # failures were invisible in backup.log without this.
+    #
+    # set -e HAZARD (killed run 97459 live 2027-01-01): bare arithmetic
+    # (( ... )) as the last/only command of a loop body returns the
+    # arithmetic RESULT as the exit status — (( attempt++ )) with
+    # attempt=1 evaluates to 1 (false) → nonzero exit → set -e terminates
+    # the script mid-step. Never use bare (( )) arithmetic statements
+    # under set -e; use (( )) || true or assignment form.
     until rsync "${RSYNC_FLAGS[@]}" "$@" 2>>"$LOG_FILE"; do
-        (( attempt >= 3 )) && return 1
+        if [ "$attempt" -ge 3 ]; then
+            say "  rsync FAILED after 3 attempts: $*"
+            return 1
+        fi
         say "  rsync failed (attempt $attempt) — retrying in 3s: $*"
-        sleep 3; (( attempt++ ))
+        sleep 3
+        attempt=$(( attempt + 1 ))
     done
 }
 mkdir -p "$RUN_DIR/macstate/gateway-data" "$RUN_DIR/macstate/gateway-stack" \
