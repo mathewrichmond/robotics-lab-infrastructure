@@ -297,22 +297,28 @@ The Colima VM's virtual disk sits on that volume.
   mv'd there) ends up owned by squashed nobody and later rewrites fail with
   `Operation not permitted` (symptom: `gzip: can't open .../foo.sql.gz`).
   All NFS-client scripts therefore stage the ENTIRE run tree under a local
-  mktemp dir and publish with ONE cross-filesystem `mv`. fermi is the
+  dir and publish it to the sink in one pass (shannon: `rsync -a
+  --no-owner --no-group`; spark/oppy: single cross-filesystem `mv` of the
+  staged tree — verified live, rc tolerated + run-dir check). fermi is the
   exception — it runs on the NAS host and writes its own disk locally.
 - **colima virtiofs only shares the Mac home into the VM (2026-12-31).** A
   `-v` mount of a path outside `$HOME` (e.g. a `/tmp` or `/var/folders`
   mktemp dir) resolves to a nonexistent path inside the tar container and
-  the mount fails with `Permission denied`. Shannon's volume-tar staging
-  lives at `~/gateway-stack/backups/.staging-<pid>` for this reason.
+  the mount fails with `Permission denied`. ALL of shannon's staging (run
+  tree + volume-tar output) lives under `~/gateway-stack/backups/.run-stage`
+  for this reason — never `mktemp -d /tmp`.
 - **`mv` onto the sink exits nonzero even when the bytes land (2026-12-31).**
   all_squash refuses owner/group/mode/times/ACL restoration after the copy, so
   `mv` prints `set owner/group ... Operation not permitted` and exits 1; on
   macOS mv even falls back to per-file `cp` across filesystems and exits 1
-  after landing everything. The publish step tolerates this (`mv ... || true`
-  + a run-dir existence check + a size/path-list completeness gate); the same
-  applies to `chmod` follow-ups. A publish FATAL with the run dir fully
-  present on the sink is this known behavior, not data loss — re-verify with
-  `du -sh` + `find | sort` diff before trusting or re-running.
+  after landing everything — and worse, the doomed `mv` deletes/leaves the
+  staging tree in a state where the follow-up `du`/`find` verification can
+  die under `set -e` before any completeness check runs. shannon therefore
+  publishes with `rsync -a --no-owner --no-group` (keeps the staging tree,
+  precise rc, clean retry) + a staged-vs-sink path-list comparison; the same
+  rc-tolerance applies to `chmod` follow-ups. A publish FATAL with the run
+  dir fully present on the sink is this known behavior, not data loss —
+  re-verify with `du -sh` + `find | sort` diff before trusting or re-running.
 - **`tar` rc=1 on a live snapshot is expected (2026-12-31).** Runtime
   containers append session logs while we tar the rsync snapshot; rc=1
   ("file changed as we read it") is a warning — a missing/empty archive is

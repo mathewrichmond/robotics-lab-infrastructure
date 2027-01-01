@@ -115,7 +115,6 @@ cleanup() {
         rm -rf "$LOCK_DIR"
     fi
     rm -rf "$STAGE_RUN" 2>/dev/null || true
-    rm -rf "$STAGE_HOME" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -125,10 +124,15 @@ TS="$(date '+%Y%m%d-%H%M%S')"
 # owned by the squashed nobody and is then NOT writable by labadmin — verified
 # live 2026-12-31 ("gzip: can't open .../dumps/authentik.sql.gz: Operation not
 # permitted" when a later run tried to rewrite a dump in-place). Writing to a
-# local dir and mv-ing the finished tree avoids every in-place write on NFS.
-# The whole run tree stages under /tmp on the Mac.
-STAGE_RUN="$(mktemp -d /tmp/backup-gateway-run.XXXXXX)"
+# local dir and rsync-ing the finished tree avoids every in-place write on NFS.
+# The whole run tree stages on the durable Mac volume under ~/gateway-stack —
+# colima's virtiofs only shares the Mac HOME into the VM, so a /tmp or
+# /var/folders staging path is invisible to the volume-tar container (bug
+# class: docker -v of a mktemp path resolves to a nonexistent path).
+STAGE_RUN="$STACK_DIR/backups/.run-stage"
 RUN_DIR="$STAGE_RUN/run"
+mkdir -p "$STAGE_RUN"
+rm -rf "$RUN_DIR"
 mkdir -p "$RUN_DIR/dumps"
 chmod 700 "$RUN_DIR" 2>/dev/null || true
 
@@ -163,15 +167,11 @@ done
 [[ -n "$TAR_IMG" ]] || { say "  pulling alpine:3.21 for tar container..."; docker pull alpine:3.21; TAR_IMG="alpine:3.21"; }
 say "  tar image: $TAR_IMG"
 
+# colima's virtiofs only shares the Mac HOME into the VM; the tar output must
+# stage there so the path is visible from inside the container AND local
+# (plain mv, no NFS involved). $STAGE_RUN is already under $HOME.
 STAGE_DIR="$STAGE_RUN/vol"
-mkdir -p "$STAGE_DIR"
-# colima's virtiofs only shares the Mac HOME (and /tmp); a mktemp dir outside
-# both (e.g. TMPDIR under /var/folders) is invisible to the tar container.
-# Staging under $HOME/gateway-stack/backups/.staging-<ts> keeps the path
-# visible from inside the container AND local (plain mv, no NFS involved).
-STAGE_HOME="$STACK_DIR/backups/.staging-$$"
-mkdir -p "$STAGE_HOME" || die "cannot create local staging dir $STAGE_HOME"
-STAGE_DIR="$STAGE_HOME"
+mkdir -p "$STAGE_DIR" || die "cannot create local staging dir $STAGE_DIR"
 MOUNTS=()
 for v in $VOLUMES; do MOUNTS+=(-v "$v:/v/$v:ro"); done
 # the Mac home is virtiofs-mounted at the SAME path inside the Colima VM, so
@@ -183,7 +183,7 @@ docker run --rm --init --user "$(id -u):$(id -g)" "${MOUNTS[@]}" -v "$STAGE_DIR:
     || { rm -f "$STAGE_DIR/volumes.tar.gz"; die "volume tar failed"; }
 
 gzip -t "$STAGE_DIR/volumes.tar.gz" || die "volumes.tar.gz failed gzip integrity check"
-# local -> local within /tmp: plain mv, no NFS involved
+# local -> local within $HOME: plain mv, no NFS involved
 mv "$STAGE_DIR/volumes.tar.gz" "$RUN_DIR/volumes.tar.gz"
 chmod 600 "$RUN_DIR/volumes.tar.gz" 2>/dev/null || true
 VOL_SIZE=$(du -h "$RUN_DIR/volumes.tar.gz" | cut -f1)
@@ -279,43 +279,30 @@ say "step 5/5: checksums, publish to sink, manifest, retention"
     || die "run produced neither volumes.tar.gz nor gateway-data state — refusing an empty backup"
 ( cd "$RUN_DIR" && shasum -a 256 -c SHA256SUMS >/dev/null ) || die "checksum verification failed"
 
-# publish: the entire run tree is moved from local staging onto the NFS sink
-# in ONE cross-filesystem move of the directory. Files created directly on
-# the all_squash sink are not writable by labadmin afterwards (uid squash),
-# so nothing below this line ever writes into $DEST_RUN in place — the sink
-# only receives finished, immutable, labadmin-owned artifacts.
+SRC_KB=$(du -sk "$RUN_DIR" | cut -f1)
+# publish: rsync the finished tree onto the sink. mv is NOT usable here: it
+# exits nonzero even when every byte lands (macOS cross-fs mv falls back to
+# per-file cp; over all_squash NFS the ACL/utimes copy fails and cp exits 1),
+# and under set -e a failed du/find after the doomed mv killed the run before
+# any verification could happen (both observed live 2026-12-31). rsync keeps
+# the staging tree in place, retries cleanly, and reports a precise rc.
 DEST_RUN="$DRIVE_SUB/$TS"
 if [ -e "$DEST_RUN" ]; then die "run dir $DEST_RUN already exists on the sink — refusing to overwrite"; fi
-# macOS mv is copy+delete across filesystems; over NFS all_squash the copy of
-# ACLs/utimes fails ("Operation not permitted") and mv falls back to per-file
-# cp, which exits nonzero even though every byte lands. Tolerate the exit,
-# verify the run dir exists, and verify content by size: the sink copy must be
-# >=95% of the staged tree, else something was really lost.
-SRC_KB=$(du -sk "$RUN_DIR" | cut -f1)
-# capture the staged path list BEFORE the mv: on success macOS mv deletes the
-# staging dir, so a post-mv find of $RUN_DIR would list nothing.
-SRC_LIST=$(mktemp)
-( cd "$RUN_DIR" && find . | sort ) > "$SRC_LIST"
-mv "$RUN_DIR" "$DEST_RUN" 2>/dev/null || true
-[ -d "$DEST_RUN" ] || die "publish: failed to move run dir onto sink"
-# du rounds up to allocated blocks, so an exact KB match can overshoot; the
-# size gate is a coarse "nothing big went missing" check, and the file-count
-# check below is the precise one.
-DST_KB=$(du -sk "$DEST_RUN" | cut -f1)
-if (( DST_KB * 20 < SRC_KB * 19 )); then
-    die "publish: sink copy too small (${DST_KB}KB vs ${SRC_KB}KB staged) — refusing to mark run ok"
-fi
-# precise completeness check: every path in the staged tree must exist on the
-# sink (checksums already verified the file contents pre-publish).
+rsync -a --no-owner --no-group "$RUN_DIR/" "$DEST_RUN/" \
+    || die "publish: rsync to sink failed (rc=$?)"
+# verify completeness: path-for-path against the staging tree that rsync just
+# read (checksums already verified contents pre-publish).
 DST_LIST=$(mktemp)
 ( cd "$DEST_RUN" && find . | sort ) > "$DST_LIST"
+SRC_LIST=$(mktemp)
+( cd "$RUN_DIR" && find . | sort ) > "$SRC_LIST"
 if ! cmp -s "$SRC_LIST" "$DST_LIST"; then
     die "publish: staged vs sink path lists differ — refusing to mark run ok"
 fi
 rm -f "$SRC_LIST" "$DST_LIST"
 chmod -R go-rwx "$DEST_RUN" 2>/dev/null || true
 RUN_DIR="$DEST_RUN"
-RUN_BYTES=$(du -sk "$RUN_DIR" | cut -f1)
+RUN_BYTES=$SRC_KB
 python3 - "$DRIVE_SUB" "$TS" "$RUN_BYTES" "$HOSTNAME_LBL" "$KEEP_RUNS" <<'PY'
 import json, os, shutil, sys
 root, ts, run_kb, host, keep = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], int(sys.argv[5])
