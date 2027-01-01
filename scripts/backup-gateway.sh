@@ -295,16 +295,16 @@ SRC_KB=$(du -sk "$RUN_DIR" | cut -f1)
 # any verification could happen (both observed live 2026-12-31). rsync keeps
 # the staging tree in place, retries cleanly, and reports a precise rc.
 DEST_RUN="$DRIVE_SUB/$TS"
-# openrsync's default temp-name suffix is a fixed 11-char pattern; two of them
-# collide in the same dest dir ("mkstempsock: Invalid argument") — verified live
-# on this share. -T gives unique per-process temp names.
-# openrsync also chokes creating files whose PARENT dir it created seconds ago
-# on this all_squash share ("open: Operation not permitted" on the first file
-# inside the first new subdir — dir-metadata cache on the NFS client). Retry
-# 3x: the retry succeeds because the dirs now exist and rsync skips what landed.
+# openrsync's -T (unique temp names) is BROKEN on this build against NFS: it
+# fails with "(l)stat: No such file or directory / receiver has empty file
+# list" on any dest that does not exist yet, and the retries never help. Plain
+# -rltDpggo works. openrsync also chokes creating files whose PARENT dir it
+# created seconds ago on this all_squash share ("open: Operation not permitted"
+# on the first file inside the top new dir — NFS client dir-metadata cache);
+# the retry succeeds because the dirs now exist and rsync skips what landed.
 publish_rsync() {
     local attempt=1
-    until rsync -rltDpggo --no-owner --no-group -T "$RUN_DIR/" "$DEST_RUN/"; do
+    until rsync -rltDpggo --no-owner --no-group "$RUN_DIR/" "$DEST_RUN/"; do
         (( attempt >= 3 )) && return 1
         say "  publish rsync failed (attempt $attempt) — retrying in 10s"
         sleep 10; (( attempt++ ))
