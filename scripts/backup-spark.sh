@@ -187,7 +187,11 @@ say "step 3/3: checksums, publish to sink, manifest, retention"
 # copy) so checksum/retention below operate on what is actually stored.
 RUN_DIR="$BACKUP_DEST/$TS"
 if [ -e "$RUN_DIR" ]; then die "run dir $RUN_DIR already exists on the sink — refusing to overwrite"; fi
-mv "$STAGE_LOCAL" "$RUN_DIR" || die "publish: failed to move run dir onto sink"
+# "failed to preserve ownership" warnings are expected when moving root-owned
+# staged files onto the all_squash sink — the bytes land and squash maps the
+# owner to the mount uid anyway, so tolerate the nonzero mv exit.
+mv "$STAGE_LOCAL" "$RUN_DIR" || true
+[ -d "$RUN_DIR" ] || die "publish: failed to move run dir onto sink"
 say "  staged + published artifacts OK ($(du -sh "$RUN_DIR" | cut -f1))"
 
 # manifest + retention in pure POSIX sh: rebuild the runs list from the run

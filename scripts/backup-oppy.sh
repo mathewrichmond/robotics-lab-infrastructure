@@ -133,7 +133,16 @@ rsync -a --delete "$SRC_OPENHANDS/" "$STAGE/" || die "stage rsync failed"
 if [ -d "$STAGE/state/sessions" ]; then
     say "  staged sessions: $(ls -1 "$STAGE/state/sessions" | wc -l | tr -d ' ')"
 fi
-tar -czf "$STAGE/openhands.tar.gz" -C "$STAGE" . || die "tar failed"
+# tar exit 1 = "file changed as we read it": runtime containers append
+# session logs live, and we tar a stable rsync SNAPSHOT — a changed file in
+# the snapshot only means rsync caught the tree mid-write. Exit 1 is a
+# warning; empty/missing output is the real failure (checked below).
+# Capture rc with the `&& rc=0 || rc=$?` or-form: bare `cmd; rc=$?` under
+# `set -e` never reaches the second line, and `if ! cmd` reports success.
+rc=0
+tar -czf "$STAGE/openhands.tar.gz" -C "$STAGE" . && rc=0 || rc=$?
+if [ "$rc" -gt 1 ]; then die "tar failed (rc=$rc)"; fi
+if [ "$rc" -eq 1 ]; then say "  WARN: tar rc=1 — files changed during snapshot (expected for a live tree)"; fi
 [ -s "$STAGE/openhands.tar.gz" ] || die "openhands archive missing/empty"
 
 # ------------------------------------------- 2. checksums, publish, retain --
@@ -147,7 +156,11 @@ say "step 2/2: checksums, publish to sink, manifest, retention"
 # After the move every path is referenced through $RUN_DIR (the sink copy).
 RUN_DIR="$BACKUP_DEST/$TS"
 if [ -e "$RUN_DIR" ]; then die "run dir $RUN_DIR already exists on the sink — refusing to overwrite"; fi
-mv "$STAGE" "$RUN_DIR" || die "publish: failed to move run dir onto sink"
+# "failed to preserve ownership" warnings are expected when moving root-owned
+# staged files onto the all_squash sink — the bytes land and squash maps the
+# owner to the mount uid anyway, so tolerate the nonzero mv exit.
+mv "$STAGE" "$RUN_DIR" || true
+[ -d "$RUN_DIR" ] || die "publish: failed to move run dir onto sink"
 say "  published artifacts OK ($(du -sh "$RUN_DIR" | cut -f1))"
 
 # manifest + retention: rebuild the runs list from the run directories,
