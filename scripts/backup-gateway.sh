@@ -269,7 +269,16 @@ RSYNC_FLAGS=(-rltDpggo --exclude '__pycache__' --exclude '.staging' --exclude '*
 RSYNC_FLAGS+=(--exclude '/backups/.run-stage/')
 # docker registry blob store: content-addressed, recreatable by re-pushing —
 # never back it up (7.8G, blows the free-space budget on a nearly-full disk).
-RSYNC_FLAGS+=(--exclude 'gateway-data/registry/')
+# openrsync (macOS /usr/bin/rsync) matches multi-component patterns like
+# 'gateway-data/registry/' only at the transfer root — and the root here IS
+# gateway-data/, so the transfer-relative path is 'registry/...', which the
+# multi-component pattern never matches (live repro 2027-01-01: 7.8G staged).
+# The anchored '/registry/' excludes the root-level dir only; nested dirs
+# named registry (homebridge/backups etc.) stay backed up.
+RSYNC_FLAGS+=(--exclude '/registry/')
+# NPM proxy access/error logs: ~370M of per-request traffic logs, never
+# restored, and rotation (.1.gz) only kicks in after they grow large.
+RSYNC_FLAGS+=(--exclude 'logs/proxy-host-*')
 rsync_a() {
     local attempt=1
     # stderr is redirected into backup.log (not just the launchd err file) so
