@@ -16,15 +16,16 @@ is at the bottom (design-only, not built).
   let LAN browsers bypass the SSO gate entirely by hitting MXroute
   directly). On the **LAN**, the gateway NPM container serves it from a
   custom nginx vhost (`/data/nginx/custom/http_top.conf` on shannon at
-  `~/gateway-data/nginx/data/nginx/custom/`) with a lab-issued Let's
-  Encrypt cert (`--cert-name mail-lab`, certbot inside `gateway_proxy`,
-  dns-cloudflare challenge — covers `mail.` + `webmail.`). The webmail
-  vhost now fronts the **authentik outpost SSO gate** (see
-  [Webmail SSO gate](#webmail-sso-gate-live)); `mail.robotics-lab.org`
-  still proxies to the MXroute origin (`https://109.236.88.143`, SNI
-  `mail.robotics-lab.org`) for IMAP/SMTP clients. Renewal is currently
-  **manual** (no certbot cron/service found in the NPM container); the
-  cert expires 2027-03-31.
+  `~/gateway-data/nginx/data/nginx/custom/`) — it now serves
+  **`mail.robotics-lab.org` only**, proxying directly to the MXroute
+  origin (`https://109.236.88.143`, SNI `mail.robotics-lab.org`) for
+  IMAP/SMTP clients, with a lab-issued Let's Encrypt cert
+  (`--cert-name mail-lab`, certbot inside `gateway_proxy`,
+  dns-cloudflare challenge). **`webmail.robotics-lab.org` left the custom
+  vhost on 2027-01-02** and is an NPM-managed proxy host (id 18) fronting
+  the **authentik outpost SSO gate** (see [Webmail SSO gate](#webmail-sso-gate-live)).
+  `mail-lab` renewal is currently **manual** (no certbot cron/service found
+  in the NPM container); the cert expires 2027-03-31.
 - **Entitlement model:** membership in the authentik group **`mail-users`**
   (or a *child* group of it) means "this user's mailbox is provisioned."
   The expression policy `mail-users-required`
@@ -38,13 +39,14 @@ is at the bottom (design-only, not built).
   hierarchies, remember: *the entitled group must be the ancestor.*
 - **App entry point:** the authentik app catalog (`Lab Email`, slug
   `email`) — the outpost proxy gate checks the policy, then the launch page
-  shows the webmail URL + IMAP/SMTP connection info. There is deliberately
-  **no NPM proxy host** for webmail — TLS at the gateway is served by the
-  hand-written vhost above (the NPM REST API in 2.15.1 exposes almost no
-  endpoints, so custom nginx conf is the sanctioned extension point; only
-  `root_top`, `events`, `http_top`, `http`, `stream`, and `root` custom
-  filenames are included by NPM's nginx.conf — anything else is silently
-  ignored).
+  shows the webmail URL + IMAP/SMTP connection info. Since 2027-01-02 the
+  webmail domain is an **NPM-managed proxy host** (id 18:
+  `webmail.robotics-lab.org` → `http://192.168.0.15:9302`, wildcard cert
+  `*.robotics-lab.org`, ssl_forced) — the same restart-resistant pattern as
+  every other outpost-fronted app (Dockge, Prometheus). The hand-written
+  custom vhost (`http_top.conf`) remains only for `mail.` (direct to
+  MXroute); note only `root_top`, `events`, `http_top`, `http`, `stream`,
+  and `root` custom filenames are included by NPM's nginx.conf.
 
 ## Webmail SSO gate (live)
 
@@ -58,10 +60,11 @@ the user still enters mailbox credentials (unavoidable).
 
 ```
 https://webmail.robotics-lab.org
-  → gateway nginx vhost (custom http_top.conf on shannon)
-  → authentik proxy outpost `core_sso_outpost` (172.19.0.4:9000)
-      (host port 9302 maps to container port 9000; the vhost targets the
-       container-network address 172.19.0.4:9000 directly)
+  → NPM proxy host 18 (generated conf: proxy_host/18.conf on shannon)
+      forward http://192.168.0.15:9302 (host LAN IP + published port —
+       stable across container restarts, unlike docker-network IPs)
+  → authentik proxy outpost `core_sso_outpost` (container port 9000 =
+      host port 9302; plain HTTP only, no TLS on the outpost)
   → 302 to authentik SSO, gated by the `mail-users` group policy
   → outpost proxies to Roundcube upstream https://sunfire.mxrouting.net
     with the original Host header preserved
@@ -74,17 +77,22 @@ hostname), and authentik source analysis of the 2026.8.2 Go proxy outpost
 confirmed the **inbound Host header is forwarded unchanged to upstream** —
 so the outpost can rewrite only the destination, not the Host.
 
-### Live config (2026-12-31)
+### Live config (2027-01-02)
 
 - **Provider 58** (authentik Proxy provider for `Lab Email`):
   `internal_host=https://sunfire.mxrouting.net`,
   `internal_host_ssl_validation=false`,
   `external_host=webmail.robotics-lab.org`, assigned to the
   **Admin Plane Outpost** (uuid `f1176d1f-8cb4-4a13-833e-08a755279885`).
-- **`mail.robotics-lab.org`** continues to **bypass** the outpost and
-  proxies directly to MXroute, so IMAP/SMTP clients are unaffected. The
-  webmail TLS config also proxies straight to MXroute when the outpost is
-  down (host-based fallthrough).
+- **NPM proxy host 18** (created via `POST /api/nginx/proxy-hosts` with the
+  `NPM_API_TOKEN` from `~/gateway-stack/.env` on shannon):
+  `webmail.robotics-lab.org` → `http://192.168.0.15:9302`,
+  `certificate_id=1` (the `*.robotics-lab.org` wildcard, DNS-01 via
+  Cloudflare, managed by NPM/certbot), `ssl_forced=true`,
+  `block_exploits=true`.
+- **`mail.robotics-lab.org`** continues to **bypass** the outpost and is
+  served by the custom vhost proxying directly to MXroute, so IMAP/SMTP
+  clients are unaffected.
 
 ### Browser troubleshooting
 
@@ -105,8 +113,8 @@ reached Roundcube. If a browser still shows something unexpected:
   (accepted trade-off; use the MXroute panel for public webmail).
   Server-side test from anywhere on the LAN:
   `curl --resolve webmail.robotics-lab.org:443:192.168.0.15 https://webmail.robotics-lab.org/`.
-- **Port 80 (`http://webmail.…`)** — only 443 is in the custom vhost;
-  plain HTTP currently lands on NPM's default site. Use `https://`.
+- **Port 80 (`http://webmail.…`)** — proxy host 18 is `ssl_forced`; NPM
+  serves an HTTP→HTTPS redirect for port 80 automatically. Use `https://`.
 - **Browser HTTP/3 (QUIC)** — the gateway vhost terminates HTTP/1.1;
   if a browser pins a stale QUIC session the behavior can differ from
   curl. Disable `Experimental QUIC Protocol` in
@@ -120,35 +128,50 @@ reached Roundcube. If a browser still shows something unexpected:
   `{"authentication_flow": null, "internal_host": "<unchanged>"}` —
   PATCH replaces omitted serializer fields with null, so always include
   `internal_host`.
-- **502 on `webmail.`** — the vhost's `location /` must send the webmail
-  branch to the outpost over **plain http** (`http://172.19.0.4:9000`,
-  the docker-network IP of the outpost; the outpost has no TLS), and
-  nginx forbids `proxy_pass` inside `if {}` — the current block uses the
-  `set $mail_upstream …` + variable `proxy_pass` pattern.
+- **502 on `webmail.` after a gateway-stack restart** — this happened
+  2027-01-02 when the hand-written vhost hardcoded the outpost's
+  docker-network IP (`172.19.0.4:9000`): a shannon stack restart reassigns
+  docker IPs (the outpost moved to `172.19.0.10`), and the stale target
+  returns 502 (openresty). **Never target docker-network IPs in vhosts** —
+  use the host LAN IP + published port (`192.168.0.15:9302`), which is what
+  every NPM-managed outpost route does. webmail was migrated to NPM proxy
+  host 18 for exactly this reason; if a 502 recurs, check the outpost is
+  up (`docker ps` on shannon, or MCP `portainer_containers`) and that
+  `proxy_host/18.conf` still forwards to `192.168.0.15:9302`. The outpost
+  speaks **plain HTTP only** — TLS attempts against :9302/:9445 fail.
 - **`mail-users` group empty** — a group's parent/child hierarchy does
   NOT auto-populate members; add users directly (authentik UI group or
   `PATCH /api/v3/core/groups/<id>/ {"users": [<pk>]}`). The provider
   entitlement policy (`mail-users-required`) only matches existing
   members.
 
-### ⚠ Hand-maintained — NOT GitOps-managed
+### ⚠ Split ownership — NOT GitOps-managed
 
-The vhost was edited **directly on shannon**; these live changes are
-hand-maintained and are **not** covered by GitOps promote (a promote/rollback
-of the gateway stack will not restore or overwrite them). Backup of the
-pre-gate config: `~/gateway-data/nginx/data/nginx/custom/http_top.conf.bak-mail-direct`.
+The `mail.` custom vhost (`http_top.conf`) was edited **directly on
+shannon**; it is hand-maintained and **not** covered by GitOps promote (a
+promote/rollback of the gateway stack will not restore or overwrite it).
+The `webmail.` route is the opposite: NPM proxy host 18 is a DB-backed NPM
+object, so it survives restarts and stack redeploys (its generated conf is
+regenerated by NPM). Backups of the custom vhost:
+`http_top.conf.bak-pre-npm` (state with both hostnames),
+`.bak-ip`, `.bak-sso-gate`, `.bak-mail-direct`.
 
 ### Rollback
 
-Restore the backup and reload nginx inside `gateway_proxy`:
+To take webmail offline from the SSO gate, delete NPM proxy host 18
+(`DELETE /api/nginx/proxy-hosts/18`) — webmail then falls back to NPM's
+default site. To restore the old custom-vhost routing instead, restore
+`.bak-pre-npm` and reload nginx inside `gateway_proxy`:
 
 ```sh
-cp ~/gateway-data/nginx/data/nginx/custom/http_top.conf.bak-mail-direct \
+cp ~/gateway-data/nginx/data/nginx/custom/http_top.conf.bak-pre-npm \
    ~/gateway-data/nginx/data/nginx/custom/http_top.conf
 docker exec gateway_proxy nginx -s reload
 ```
 
-This returns webmail to direct proxying to MXroute (no SSO gate).
+⚠ That backup hardcodes the outpost docker IP and will 502 after any stack
+restart — it is a stopgap only, not a rollback target to keep.
+`mail.robotics-lab.org` is untouched by either rollback.
 
 ## Phase 1: manual mailbox provisioning checklist
 
@@ -173,7 +196,7 @@ For each new user who needs email:
 
 | Setting | Value |
 |---|---|
-| Webmail | `https://webmail.robotics-lab.org` (LAN only — gateway vhost + SSO gate) |
+| Webmail | `https://webmail.robotics-lab.org` (LAN only — NPM proxy + SSO gate) |
 | IMAP | `robotics-lab.org`, port 993 (SSL) |
 | SMTP | `robotics-lab.org`, port 465 (SSL/TLS) |
 | Username | full email address |
