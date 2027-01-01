@@ -53,6 +53,8 @@ Web apps and services are onboarded into authentik with one of **three integrati
 | lab-mcp | `lab-mcp` | **Native OAuth2** (MCP/CLI client) | `mcp-user`/`mcp-developer`/`mcp-operator`/`mcp-admin` roles backed by OAuth2 tokens. | Bearer token per client. |
 | lab-mcp-openhands | `lab-mcp-openhands` | **Native OAuth2** (OpenHands agent) | The OpenHands sandbox reaches lab-mcp with its own OAuth2 client. **Downgraded to `mcp-developer` tier (2026-12-19 pilot)** — read + `deploy_promote` only; no Vault reads, container actions, or power control. | Bearer token per agent run. |
 | LDAP Service | `ldap-service` | **LDAP provider** (not OAuth2) | Bind auth for LDAP-protocol apps (SSSD/PAM clients, Asustor ADM). | Per-bind session. |
+| pgAdmin (fermi) | `pgadmin-fermi` | **Outpost proxy (forward-auth)** — wave 5 (2027-01-02), proxy provider pk 61, same outpost `:9302` | `pgadmin.robotics-lab.org` (NPM rule 19) → outpost → authentik login → pgAdmin on fermi (`:8080`). pgAdmin has no native OAuth, so its own local login remains after the gate (same class as Dockge/NPM). Direct fermi `:8080` stays as break-glass. Gate is authentik-login-only (no per-provider group binding). | Shared cookie SSO for the gate; pgAdmin's own session for its UI. |
+| Asustor NAS (ADM) | `nas-adm` | **Launch-page app** — ADM has no OIDC/SAML client, so this app links out to `https://nas.robotics-lab.org` | User opens the `nas-adm` app in the authentik catalog → launch page → ADM's own login (backed by authentik via the **LDAP outpost**, so lab accounts work — no separate NAS password needed). | Per-app ADM session; identity is authentik-backed through LDAP binds. |
 | Lab Email (MXroute) | `email` | **Outpost proxy gate + entitlement group** (2026-12-28; webmail domain moved to NPM proxy host 18 → `:9302` outpost on 2027-01-02) — app launch page links to `https://webmail.robotics-lab.org` (Roundcube on MXroute, LAN A record → `192.168.0.15`); gated by expression policy `mail-users-required` (`ak_is_group_member(request.user, name="mail-users")`) | User opens the `email` app in the authentik catalog → outpost gate → policy check → launch page with webmail URL + IMAP/SMTP connection info → logs in to Roundcube with the **mailbox password**. MXroute has no SSO (no SAML/OIDC), so mailbox-level auto-login is impossible — gate ≠ auto-land, same class as Dockge/NPM above. | Two sessions: shared-cookie outpost SSO for the gate; separate Roundcube session for the mailbox. **Entitlement:** membership in authentik group `mail-users` (or a child of it — `lab-admins` is a child, so lab admins inherit email access) means "mailbox is provisioned." No group membership → the app is invisible/blocked. |
 
 > **Proxy-mode apps share one cookie SSO**: OpenHands (outpost `:9301`) plus the admin plane — Dockge, Prometheus, the NPM UI, Lab Email (webmail gate) and Netdata behind the dedicated `core_sso_outpost` (`:9302`, separate container = separate blast radius; see the compose comments). One authentik login covers them in the browser. Portainer left the outpost in front of its native OAuth (2026-12-31). Native-OIDC apps (Open WebUI, Portainer, Upsnap) each open their *own* session from an authentik token, so you sign into each once per browser session — they do **not** share the outpost cookie. To reduce repeat prompts for native-OIDC apps, raise the global session lifetime under **authentik → System → Brands/Login flows** (the default flow's session duration), rather than proxying them.
@@ -181,7 +183,7 @@ After any provider change, redeploy the owning stack (see the `lab-gitops` skill
 
 Live-verified against authentik (`authentik_apps` / `authentik_users` MCP tools) and NPM (`npm_hosts`) on 2026-12-31.
 
-### Integrated with unified auth (14 authentik applications)
+### Integrated with unified auth (16 authentik applications)
 
 | App | Mechanism | Status |
 |---|---|---|
@@ -198,6 +200,8 @@ Live-verified against authentik (`authentik_apps` / `authentik_users` MCP tools)
 | lab-mcp-openhands | native OAuth2 (dedicated machine client) | ✅ integrated |
 | MinIO Console | native OIDC — **STS/`mc`/S3-API clients only**, not the console login (release limitation, see caveat above) | ✅ partial by design — verified 2026-12-31: the deployed console build has no federated/social login path at all; the console keeps its native login (raw NPM rule 17). Server-side `MINIO_IDENTITY_OPENID` on the S3 API would be the remaining option |
 | LDAP Service | LDAP provider (bind auth for SSSD/PAM/ADM) | ✅ integrated |
+| pgAdmin (fermi) | outpost proxy (forward-auth) | ✅ integrated (2027-01-02, wave 5) — `pgadmin.robotics-lab.org` (NPM rule 19) → `:9302` outpost → authentik login; pgAdmin keeps its own local login after the gate; fermi `:8080` break-glass |
+| Asustor NAS (ADM) | launch-page app (LDAP-backed identity) | ✅ integrated (2027-01-02, wave 5) — catalog entry links to `https://nas.robotics-lab.org`; ADM logins authenticate against authentik via the LDAP outpost |
 | Lab Email (MXroute) | outpost proxy gate + `mail-users` entitlement policy | ✅ integrated (2026-12-28) — gate only; mailbox login is MXroute-native (no SSO possible) |
 
 > Duplicate-app cleanup (2026-12-31): the old duplicate `vault-ui` app and its orphan proxy provider (pk 52, "Vault UI Proxy v2") were deleted. The upsnap duplicate (`upsnap` outpost-gate app) and the portainer duplicate (`portainer` proxy-gate app + orphan provider pk 45) were deleted the same day as each service moved to native OIDC — the catalog now shows exactly one entry per service.
@@ -210,7 +214,6 @@ These services still use their own credentials. Most are infrastructure planes w
 |---|---|---|
 | LiteLLM router (`llm`, NPM rule 15) | master key | **do NOT proxy-gate** (decided 2027-01-02): Prometheus scrapes `192.168.0.15:4000/metrics/` with auth off and a gateway 302s the scrape; native OIDC requires LiteLLM's DB mode (out of scope). Revisit if DB mode is ever adopted |
 | Homebridge | PIN | non-Lab service; leave |
-| pgAdmin | local account | DBA tool; proxy-mode candidate |
 | MLflow (fermi) | none | currently *broken* (probe/PGPASSWORD regression) — fix before considering SSO |
 | FiftyOne | none | proxy-mode candidate |
 | Open WebUI raw `ui` (NPM rule 13 → spark `:3000`) | none at raw route | the SSO path is the outpost/native-OIDC domain route; the raw LAN route bypasses it — consider firewalling |
