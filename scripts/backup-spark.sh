@@ -127,10 +127,15 @@ STARTED=$(date +%s)
 say "step 1/2: open-webui data ($SRC_OPENWEBUI)"
 # Quiesce the sqlite db with .backup when sqlite3 is available (host or via
 # the open-webui container) so the archive is transaction-consistent; the
-# WAL/SHM files ride along either way. Everything lands in a staging dir that
-# is tarred in one pass.
-SNAP="$RUN_DIR/.webui-stage"
-SNAPDB="$RUN_DIR/.webui-snap.db"
+# WAL/SHM files ride along either way. Everything lands in a LOCAL staging
+# dir that is tarred in one pass — NOT on the sink: a root-owned file on the
+# all_squash NFS sink cannot be mv'd onto the run dir (mv preserves
+# owner/mode across filesystems; the squashed root can't set them).
+STAGE_LOCAL="$(mktemp -d /tmp/backup-spark-stage.XXXXXX)"
+cleanup_stage() { rm -rf "$STAGE_LOCAL"; }
+trap 'cleanup_stage; cleanup' EXIT
+SNAP="$STAGE_LOCAL/.webui-stage"
+SNAPDB="$STAGE_LOCAL/.webui-snap.db"
 mkdir -p "$SNAP"
 if command -v sqlite3 >/dev/null 2>&1; then
     sqlite3 "$SRC_OPENWEBUI/webui.db" ".backup '$SNAPDB'" \

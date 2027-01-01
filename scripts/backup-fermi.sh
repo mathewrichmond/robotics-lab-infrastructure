@@ -106,6 +106,14 @@ if [ -n "${BACKUP_FERMI_ROOT:-}" ]; then D="docker"; else
 fi
 dk() { $D "$@"; }
 
+# hard failover, not soft: a bare `command -v docker` hit is worthless if the
+# daemon is unreachable. 2027-01-01: the daemon was down and every "run"
+# completed with EMPTY dumps and a manifest last_ok — backups overwriting
+# good ones with nothing. Probe `dk info` before any dump; fail loudly.
+if [ "${1:---run}" = "--run" ]; then
+    dk info >/dev/null 2>&1 || die "docker daemon not reachable — refusing to write an empty backup"
+fi
+
 # ---------------------------------------------------------------- modes ------
 case "${1:---run}" in
   --install)
