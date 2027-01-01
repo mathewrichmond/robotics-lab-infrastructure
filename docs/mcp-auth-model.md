@@ -27,7 +27,9 @@ Roles are **cumulative**: every higher tier implicitly carries all lower tiers' 
 | Tool | Gate | mcp-user | mcp-developer | mcp-operator | mcp-admin |
 |---|---|:--:|:--:|:--:|:--:|
 | `whoami` | `ROLE_USER` | ✅ | ✅ | ✅ | ✅ |
+| `deploy_group_status` | `ROLE_USER` (read-only; reads the `deployments/deploy-group.txt` allowlist from `main`) | ✅ | ✅ | ✅ | ✅ |
 | `deploy_promote(node, sha?, confirm)` | **ROLE_DEVELOPER** + confirm + writes flag + `MCP_GITHUB_DEPLOY_TOKEN` | ❌ hidden | ✅* | ✅* | ✅* |
+| `deploy_release(tag, scope, confirm)` | **ROLE_DEVELOPER** + confirm + writes flag + `MCP_GITHUB_DEPLOY_TOKEN` | ❌ hidden | ✅* | ✅* | ✅* |
 | `vault_health`, `vault_list_secrets` | none (auth only, **intentionally** ungated so any authenticated caller can see what exists) | ✅ | ✅ | ✅ | ✅ |
 
 > Note: listing secret *paths* at base tier is a deliberate design choice — it lets agents discover what's available while the actual values stay admin-only. If you'd rather hide paths from non-admins too, change both tools to `_gate(ROLE_ADMIN)`.
@@ -35,7 +37,7 @@ Roles are **cumulative**: every higher tier implicitly carries all lower tiers' 
 | `authentik_users/apps/outposts` | none | ✅ | ✅ | ✅ | ✅ |
 | `upsnap_devices`, `upsnap_ports` | none | ✅ | ✅ | ✅ | ✅ |
 | `promql_query(_range)`, `prometheus_targets/rules` | none | ✅ | ✅ | ✅ | ✅ |
-| `mgmt_converge(node, tags?, check?, confirm)` | **ROLE_DEVELOPER** + confirm + writes flag + `MCP_GITHUB_DEPLOY_TOKEN` | ❌ hidden | ✅* | ✅* | ✅* |
+| `mgmt_converge(node, tags?, check?, confirm)` | **ROLE_OPERATOR** (raised from developer 2027-01) + confirm + writes flag + `MCP_GITHUB_DEPLOY_TOKEN` | ❌ hidden | ❌ hidden | ✅* | ✅* |
 | `lab_http_get` (escape hatch, read-only GETs) | none | ✅ | ✅ | ✅ | ✅ |
 | `vault_read_secret(path)` | **ROLE_ADMIN** | ❌ hidden | ❌ hidden | ❌ hidden | ✅ |
 | `vault_write_secret(path, data_json)` | ROLE_ADMIN + writes flag | ❌ | ❌ | ❌ | ✅* |
@@ -48,7 +50,9 @@ Roles are **cumulative**: every higher tier implicitly carries all lower tiers' 
 
 Role names are configurable via env vars (`MCP_ROLE_USER`, `MCP_ROLE_DEVELOPER`, `MCP_ROLE_OPERATOR`, `MCP_ROLE_ADMIN`) with defaults `mcp-user` / `mcp-developer` / `mcp-operator` / `mcp-admin`; changing them requires updating every client's expectations accordingly.
 
-The **developer tier** (added 2026-12-19, the pilot for developer-only permissions) exists so a developer — human or agent — can *ship* (`deploy_promote`) without being able to touch Vault secrets, mutate containers, or cut over GitOps. It's exactly one tool today; new developer-appropriate tools (e.g. future `deploy_rollback` after the operator/agent split matures) hang off the same gate. Its deploy capability is bounded further by the GitHub credential it uses: `MCP_GITHUB_DEPLOY_TOKEN` is a fine-grained PAT scoped to this repo with **Actions: read/write only** — it can dispatch the Promote workflow and nothing else (no contents, no admin, no secrets).
+The **developer tier** (added 2026-12-19, the pilot for developer-only permissions) exists so a developer — human or agent — can *ship* (`deploy_promote`, `deploy_release`) without being able to touch Vault secrets, mutate containers, or cut over GitOps. Its deploy capability is bounded further by the GitHub credential it uses: `MCP_GITHUB_DEPLOY_TOKEN` is a fine-grained PAT scoped to this repo with **Actions: read/write only** — it can dispatch the Promote/Release-deploy workflows and nothing else (no contents, no admin, no secrets).
+
+> **Two-gate deploy authorization (added 2027-01).** The MCP role tier is only the *first* gate. All three dispatch workflows (`promote.yml`, `release-deploy.yml`, `mgmt-converge.yml`) also run a `deploy-group-preflight` job that refuses the dispatch unless `github.actor` (the account the dispatch token belongs to — `mathewrichmond` when going through MCP) is listed in **`deployments/deploy-group.txt` on `main`**. The allowlist lives on the default branch so a dispatch can never self-authorize by editing the file in the same change. `mgmt_converge` sits at the **operator** tier (not developer): it can change host state fleet-wide, so it matches the operator tools (`portainer_container_action`, UPS power). Query both gates at once with `deploy_group_status()`. Policy + membership procedure: [docs/deploy-group.md](deploy-group.md).
 
 ---
 

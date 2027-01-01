@@ -620,3 +620,122 @@ async def test_mgmt_converge_fermi_notes_ipv4_path(backend, monkeypatch):
     backend.on("POST", "dispatches", 204, "")
     out = await m.mgmt_converge("fermi", "", True, confirm=True)
     assert "IPv4" in out
+
+
+# ------------------------------------------------------ deploy group status --
+
+
+def _stub_token(subject: str, roles: list[str]):
+    """Stand-in for the FastMCP access token object deploy_group_status reads."""
+    return type("StubToken", (), {
+        "subject": subject,
+        "claims": {"roles": roles},
+        "client_id": "stub-client",
+        "expires_at": None,
+    })()
+
+
+async def test_deploy_group_status_no_token(backend, monkeypatch):
+    import fastmcp.server.dependencies as fdeps
+    monkeypatch.setattr(fdeps, "get_access_token", lambda: None)
+    out = await m.deploy_group_status()
+    assert out == {"subject": None, "roles": [], "note": "no access token in context."}
+
+
+async def test_deploy_group_status_no_deploy_token_cannot_dispatch(backend, monkeypatch):
+    import fastmcp.server.dependencies as fdeps
+    monkeypatch.setattr(fdeps, "get_access_token", lambda: _stub_token("matr", []))
+    monkeypatch.setattr(m, "MCP_GITHUB_DEPLOY_TOKEN", "")
+
+    async def _no_groups(username):
+        assert username == "matr"
+        return []
+
+    monkeypatch.setattr(m, "_authentik_groups_for", _no_groups)
+    out = await m.deploy_group_status()
+    assert out["subject"] == "matr"
+    assert out["gates"]["mcp_promote"]["required_tier"] == m.ROLE_DEVELOPER
+    assert out["gates"]["mcp_mgmt_converge"]["required_tier"] == m.ROLE_OPERATOR
+    assert out["github_deploy_group"]["verifiable"] is False
+    assert out["can_dispatch"] is False
+
+
+async def test_deploy_group_status_member_can_dispatch(backend, monkeypatch):
+    import base64
+    import fastmcp.server.dependencies as fdeps
+    monkeypatch.setattr(fdeps, "get_access_token", lambda: _stub_token("matr", []))
+    monkeypatch.setattr(m, "MCP_GITHUB_DEPLOY_TOKEN", "fake-pat")
+
+    async def _groups(username):
+        return [m.LDAP_GROUP_DEVELOPER]
+
+    monkeypatch.setattr(m, "_authentik_groups_for", _groups)
+    members = "# comment\nmatr\nmathewrichmond\n"
+    backend.on("GET", "deploy-group.txt", 200, {"content": base64.b64encode(members.encode()).decode()})
+    out = await m.deploy_group_status()
+    assert out["authentik_groups"] == [m.LDAP_GROUP_DEVELOPER]
+    assert out["gates"]["mcp_promote"]["granted"] is True
+    assert out["gates"]["mcp_mgmt_converge"]["granted"] is False
+    assert out["github_deploy_group"]["verifiable"] is True
+    assert out["github_deploy_group"]["members"] == ["mathewrichmond", "matr"]
+    assert out["github_deploy_group"]["actor_in_group"] is True
+    assert out["can_dispatch"] is True
+    method, base, path = backend.calls[-1]
+    assert method == "GET"
+    assert (base + "/" + path.lstrip("/")) == (
+        m.GITHUB_API_BASE + f"/repos/{m.GITHUB_DISPATCH_REPO}/contents/{m.DEPLOY_GROUP_ALLOWLIST_PATH}"
+    )
+
+
+async def test_deploy_group_status_non_member_refused_by_github_gate(backend, monkeypatch):
+    import base64
+    import fastmcp.server.dependencies as fdeps
+    monkeypatch.setattr(fdeps, "get_access_token", lambda: _stub_token("stranger", []))
+    monkeypatch.setattr(m, "MCP_GITHUB_DEPLOY_TOKEN", "fake-pat")
+
+    async def _groups(username):
+        return [m.LDAP_GROUP_DEVELOPER]  # MCP tier granted, but not in the deploy group
+
+    monkeypatch.setattr(m, "_authentik_groups_for", _groups)
+    backend.on("GET", "deploy-group.txt", 200, {
+        "content": base64.b64encode(b"matr\n").decode(),
+    })
+    out = await m.deploy_group_status()
+    assert out["gates"]["mcp_promote"]["granted"] is True
+    assert out["github_deploy_group"]["actor_in_group"] is False
+    assert out["can_dispatch"] is False
+
+
+async def test_deploy_group_status_github_error_unverifiable(backend, monkeypatch):
+    import fastmcp.server.dependencies as fdeps
+    monkeypatch.setattr(fdeps, "get_access_token", lambda: _stub_token("matr", [m.ROLE_DEVELOPER]))
+    monkeypatch.setattr(m, "MCP_GITHUB_DEPLOY_TOKEN", "fake-pat")
+
+    async def _no_groups(username):
+        return None  # live authentik lookup unavailable
+
+    monkeypatch.setattr(m, "_authentik_groups_for", _no_groups)
+    backend.on("GET", "deploy-group.txt", 404, {"message": "Not Found"})
+    out = await m.deploy_group_status()
+    # Token claims still grant the tier when the live lookup is unavailable.
+    assert out["gates"]["mcp_promote"]["granted"] is True
+    assert out["gates"]["mcp_promote"]["required_tier"] == m.ROLE_DEVELOPER
+    assert "authentik_groups_note" in out
+    assert out["github_deploy_group"]["verifiable"] is False
+    assert "404" in out["github_deploy_group"]["detail"]
+    assert out["can_dispatch"] is False
+
+
+def test_deploy_gated_tools_use_expected_tiers():
+    """mgmt_converge was raised to operator tier (2027-01); deploy_release stays
+    developer. Assert via source so a silent tier change fails CI."""
+    import inspect
+    src = inspect.getsource(m.mgmt_converge.fn if hasattr(m.mgmt_converge, "fn") else m.mgmt_converge)
+    assert "_gate(ROLE_OPERATOR)" in src or "ROLE_OPERATOR" in src
+    # The gate wiring lives on the decorator line above the function; check the
+    # module source for the decorator placement instead of relying on FastMCP
+    # internals.
+    mod_src = inspect.getsource(m)
+    assert "@mcp.tool(auth=_gate(ROLE_OPERATOR))\nasync def mgmt_converge" in mod_src
+    assert "@mcp.tool(auth=_gate(ROLE_DEVELOPER))\nasync def deploy_release" in mod_src
+    assert "@mcp.tool(auth=_gate(ROLE_USER))\nasync def deploy_group_status" in mod_src

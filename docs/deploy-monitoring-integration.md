@@ -1,6 +1,11 @@
 # Deploy + Monitoring Integration — Design (Phase 4)
 
 Status: **PROPOSED** (design only — nothing here is implemented or wired yet).
+Re-verified 2027-01: still unimplemented; the deployed-vs-monitored gap is
+unchanged. What *is* live today: deploys are MCP-triggerable and the outcome
+is auditable through `gh run list` + the Portainer gitops tools + the probe
+suite; deploy *authorization* is now two-gated (MCP role tier + the
+`deployments/deploy-group.txt` preflight — [deploy-group.md](deploy-group.md)).
 Companion contract: [ci-dag-deployment.md](ci-dag-deployment.md) (the peg-model
 v2 deploy runbook). This doc covers closing the loop: making every promote
 visible in Prometheus/Grafana, alerting on deploy outcomes, and letting the

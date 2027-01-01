@@ -77,9 +77,15 @@ common agent failure in this lab. A change is only done when it is either
 | `promote.yml` | workflow_dispatch only (humans via `gh`/UI; MCP `deploy_promote` starts it) | **the per-node deploy path**: validate → build → repin `deploy/<node>` + redeploy → probe → record mode (pin back on failure) | **YES** |
 | `release-deploy.yml` | workflow_dispatch only (humans via `gh`/UI; MCP `deploy_release` starts it) | **the fleet release-deploy path**: rolls a tagged GitHub Release (`vX.Y.Z` that is an ancestor of `main`) to nodes spark → fermi → oppy → shannon (or one node), per-node fail-stop with peg + deploy-branch rollback; re-run with an older tag to roll back | **YES** |
 | `ci-deploy.yml` | workflow_dispatch only (DEPRECATED) | manual validate+build escape hatch over `main`; kept for sanity checks / warming the image cache. Does NOT deploy. | No |
-| `mgmt-converge.yml` | workflow_dispatch only (humans via `gh`/UI; MCP `mgmt_converge` starts it) | **the web-only host-management path**: runs the Ansible management converge (`provisioning/ansible/mgmt-converge.yml`) on the shannon-ci runner over the SSH mesh — access baseline, gateway/node stacks, monitoring. `check=true` dry run; runner vault pass is a sentinel so secret tasks skip by design; fermi refuses the runner until an operator allow-lists it. Does NOT deploy app code. | No (host setup only) |
+| `mgmt-converge.yml` | workflow_dispatch only (humans via `gh`/UI; MCP `mgmt_converge` starts it — **mcp-operator** tier) | **the web-only host-management path**: runs the Ansible management converge (`provisioning/ansible/mgmt-converge.yml`) on the shannon-ci runner over the SSH mesh — access baseline, gateway/node stacks, monitoring. `check=true` dry run; runner vault pass is a sentinel so secret tasks skip by design; fermi refuses the runner until an operator allow-lists it. Does NOT deploy app code. | No (host setup only) |
 
 Rules of thumb: a promote failing or a node out of sync → `lab-gitops`.
+**All three dispatch workflows** (`promote.yml`, `release-deploy.yml`,
+`mgmt-converge.yml`) start with a `deploy-group-preflight` job that refuses
+the dispatch unless `github.actor` is in `deployments/deploy-group.txt` on
+`main` (fail-closed). If a dispatch fails instantly at preflight, the account
+isn't in the deploy group — fix with a PR touching only that file; policy:
+`docs/deploy-group.md`.
 Image gotcha: `build-images.yml` only auto-fires on its trigger paths — the
 auto-build rows today are `mcp/`, `hosts/fermi/services/mlflow/`, and
 `hosts/fermi/services/dispatcher/` (plus manifest/script changes). Changing

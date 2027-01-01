@@ -13,7 +13,10 @@ One server exposes every LAN service as MCP tools so any host — VS Code Copilo
 | Area | Tools | Min role |
 |---|---|---|
 | Auth / self | `whoami` — current subject, roles, token expiry | mcp-user |
+| Auth / self | `deploy_group_status` — read-only view of BOTH deploy authorization gates (your MCP tier grants per capability + whether the GitHub deploy-token account is in `deployments/deploy-group.txt` on `main`) | mcp-user |
 | Deploy | `deploy_promote(node, sha?, confirm)` — dispatches the Promote workflow (GitHub `workflow_dispatch`) to deploy a node; guarded: developer+ AND `confirm=true` AND writes enabled AND `MCP_GITHUB_DEPLOY_TOKEN` set. `sha` = optional 40-hex target; empty = deploy the `main` tip per the node's mode. | mcp-developer |
+| Deploy | `deploy_release(tag, scope, confirm)` — dispatches the Release deploy workflow; `scope` = `all` (spark → fermi → oppy → shannon) or one node; guarded same as `deploy_promote`. | mcp-developer |
+| Host management | `mgmt_converge(node, tags?, check?, confirm)` — dispatches the `mgmt-converge.yml` Ansible management converge; guarded: **operator+** AND `confirm=true` AND writes enabled AND `MCP_GITHUB_DEPLOY_TOKEN` set (raised from developer 2027-01 — it changes host state fleet-wide). | mcp-operator |
 | Vault | `vault_health`, `vault_list_secrets` | mcp-operator |
 | Vault | `vault_read_secret`, `vault_write_secret` (write also needs writes enabled) | **mcp-admin** |
 | Portainer CE | `portainer_endpoints`, `portainer_containers`, `portainer_container_logs`; `portainer_container_action` (guarded: operator+ AND `confirm=true` AND writes enabled) | mcp-operator |
@@ -46,6 +49,7 @@ Tools above your tier are invisible to you entirely (reported as "Unknown tool")
 | `LAB_MCP_GITHUB_REPO` | `mathewrichmond/robotics-lab-infrastructure` | Repo whose Promote workflow `deploy_promote` dispatches. |
 | `LAB_MCP_GITHUB_WORKFLOW` | `promote.yml` | Workflow file name to dispatch. |
 | `LAB_MCP_GITHUB_API` | `https://api.github.com` | GitHub API base (override for testing). |
+| `LAB_MCP_DEPLOY_GROUP_PATH` | `deployments/deploy-group.txt` | Repo path of the deploy-group allowlist that `deploy_group_status` reads from `main` (same file the workflow preflight enforces — see `../docs/deploy-group.md`). |
 | `LAB_MCP_OAUTH_CLIENT_ID` / `LAB_MCP_OAUTH_CLIENT_SECRET` | unset (=introspection disabled) | authentik OAuth2 client credentials for introspecting client-supplied access tokens (roles from token groups). |
 | `LAB_MCP_SESSION_TTL` | `28800` (~8h) | Lifetime of session tokens issued by `/login`. |
 | `LAB_MCP_HOST` / `LAB_MCP_PORT` | `0.0.0.0` / `9100` | Bind address (host networking on shannon) |
