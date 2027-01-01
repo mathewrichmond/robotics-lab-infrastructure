@@ -11,11 +11,11 @@ is at the bottom (design-only, not built).
   No SSO support — no SAML/OIDC — so mailbox-level auto-login via authentik
   is impossible. This is the same "gate ≠ auto-land" class as Dockge/NPM.
 - **Webmail:** Roundcube at `https://webmail.robotics-lab.org`
-  (Cloudflare CNAME `webmail` → `sunfire.mxrouting.net`, DNS-only).
-  MXroute manages TLS for the custom hostname publicly. On the **LAN**,
-  the router pins `webmail.robotics-lab.org` to the gateway
-  (192.168.0.15), so the gateway NPM container serves it from a custom
-  nginx vhost (`/data/nginx/custom/http_top.conf` on shannon at
+  (Cloudflare A record `webmail` → `192.168.0.15`, the gateway — changed
+  from a CNAME to `sunfire.mxrouting.net` on 2026-12-31; a public CNAME
+  let LAN browsers bypass the SSO gate entirely by hitting MXroute
+  directly). On the **LAN**, the gateway NPM container serves it from a
+  custom nginx vhost (`/data/nginx/custom/http_top.conf` on shannon at
   `~/gateway-data/nginx/data/nginx/custom/`) with a lab-issued Let's
   Encrypt cert (`--cert-name mail-lab`, certbot inside `gateway_proxy`,
   dns-cloudflare challenge — covers `mail.` + `webmail.`). The webmail
@@ -94,10 +94,16 @@ reached Roundcube. If a browser still shows something unexpected:
 
 - **`webserver is functioning normally`** — that is NPM's default fallback
   page, served only when TLS SNI/Host matches no configured server. It
-  means the request left the gateway path entirely (stale cache, or the
-  resolver sending `webmail.robotics-lab.org` straight to MXroute's
-  `109.236.88.143` instead of the gateway). Fix: hard-reload
-  (⌘⇧R / clear cache), or test with
+  means the request left the gateway path entirely. Since 2026-12-31
+  `webmail.robotics-lab.org` is a **Cloudflare A record → 192.168.0.15**
+  (before that it was a public CNAME to MXroute, and a client resolving
+  to MXroute's `109.236.88.143` bypassed the SSO gate entirely). If a
+  device still sees the old target it has a stale resolver cache: check
+  with `dig +short webmail.robotics-lab.org` (must be `192.168.0.15`),
+  then hard-reload (⌘⇧R / clear cache). Note the A record is only
+  reachable **on the LAN** — public visitors cannot use the webmail gate
+  (accepted trade-off; use the MXroute panel for public webmail).
+  Server-side test from anywhere on the LAN:
   `curl --resolve webmail.robotics-lab.org:443:192.168.0.15 https://webmail.robotics-lab.org/`.
 - **Port 80 (`http://webmail.…`)** — only 443 is in the custom vhost;
   plain HTTP currently lands on NPM's default site. Use `https://`.
@@ -149,7 +155,7 @@ For each new user who needs email:
 
 | Setting | Value |
 |---|---|
-| Webmail | `https://webmail.robotics-lab.org` (LAN: gateway vhost; public: MXroute directly) |
+| Webmail | `https://webmail.robotics-lab.org` (LAN only — gateway vhost + SSO gate) |
 | IMAP | `robotics-lab.org`, port 993 (SSL) |
 | SMTP | `robotics-lab.org`, port 465 (SSL/TLS) |
 | Username | full email address |
