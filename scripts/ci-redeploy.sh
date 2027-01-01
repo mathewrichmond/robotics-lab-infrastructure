@@ -22,6 +22,9 @@
 #
 # Env overrides: PORTAINER_URL, PORTAINER_ADMIN_USER, PORTAINER_ADMIN_PASSWORD
 # (same credential resolution as gitops-setup.sh: ~/gateway-stack/.env).
+# On a failed primary login, candidate password fallbacks are tried (extra
+# --candidate-env files via PORTAINER_CANDIDATE_ENVS, then the canonical
+# gitops credential stores) — the promote leg must survive a stale primary .env.
 # Exit: 0 = every redeployed stack is running, 1 = any failed/timed out.
 # =============================================================================
 
@@ -78,8 +81,11 @@ command -v python3 >/dev/null || die "python3 required"
 if [[ -f "$GATEWAY_ENV" ]]; then
     while IFS='=' read -r k v; do
         case "$k" in
-            PORTAINER_URL|PORTAINER_ADMIN_USER|PORTAINER_ADMIN_PASSWORD)
+            PORTAINER_ADMIN_USER|PORTAINER_ADMIN_PASSWORD)
+                # never clobber an explicitly-exported caller override
                 export "$k=${v%\"}" ;;
+            PORTAINER_URL)
+                [[ -z "${PORTAINER_URL:-}" ]] && export PORTAINER_URL="${v%\"}" ;;
         esac
     done < <(grep -E '^(PORTAINER_URL|PORTAINER_ADMIN_USER|PORTAINER_ADMIN_PASSWORD)=' "$GATEWAY_ENV" 2>/dev/null || true)
 fi
@@ -87,6 +93,8 @@ if [[ -z "${PORTAINER_ADMIN_USER:-}" ]] && grep -q '^PORTAINER_USERNAME=' "$GATE
     export PORTAINER_ADMIN_USER="$(grep -E '^PORTAINER_USERNAME=' "$GATEWAY_ENV" | cut -d= -f2- | tr -d '"')"
     export PORTAINER_ADMIN_PASSWORD="${PORTAINER_ADMIN_PASSWORD:-$(grep -E '^PORTAINER_PASSWORD=' "$GATEWAY_ENV" | cut -d= -f2- | tr -d '"')}"
 fi
+# PORTAINER_URL: the caller's environment wins over the file (exported vars
+# survive into the while loop, so an env override is already in scope).
 BASE_URL="${PORTAINER_URL:-http://localhost:9000}"; BASE_URL="${BASE_URL%/}"
 export BASE_URL
 
@@ -192,16 +200,56 @@ except Exception as e:
 PY
 }
 
-login() {
+# Prints the PORTAINER_PASSWORD from an env file (uncommented assignments
+# only — env files carry comments), or nothing. Same extraction as
+# portainer-edge-setup.sh.
+env_password() {
+    grep -E '^[[:space:]]*PORTAINER_PASSWORD=' "$1" 2>/dev/null \
+        | tail -1 | cut -d= -f2- | tr -d '"' || true
+}
+
+# Try one password without dying; returns 0 on success and exports the token.
+try_login() { # password -> 0/1
     local resp tok
     # NOTE: every curl call must carry an explicit body (-d) — Portainer
     # rejects bodyless requests as "Invalid request payload: EOF".
     resp=$(curl -s -m 10 -X POST "$BASE_URL/api/auth" -H 'Content-Type: application/json' \
-        -d "{\"username\":\"${PORTAINER_ADMIN_USER:-admin}\",\"password\":\"${PORTAINER_ADMIN_PASSWORD:-}\"}") \
-        || die "Portainer API at $BASE_URL unreachable"
+        -d "{\"username\":\"${PORTAINER_ADMIN_USER:-admin}\",\"password\":\"$1\"}") \
+        || return 1
     tok=$(python3 -c 'import sys,json;print(json.load(sys.stdin).get("jwt",""))' <<<"$resp" 2>/dev/null || true)
-    [[ -n "$tok" ]] || die "Portainer login failed as ${PORTAINER_ADMIN_USER:-admin}."
+    [[ -n "$tok" ]] || return 1
     export PORTAINER_TOKEN="$tok"
+    return 0
+}
+
+login() {
+    # 1) Primary credential from GATEWAY_ENV (already loaded above).
+    if try_login "${PORTAINER_ADMIN_PASSWORD:-}"; then
+        log "Portainer login OK as ${PORTAINER_ADMIN_USER:-admin}."
+        return 0
+    fi
+    # The API answered but rejected the password — the primary .env is stale
+    # (2027-01-01 promote failure: a hand-rotated password lived on in
+    # gitops/shannon.env while the primary .env still held the old value).
+    # Try candidate sources before giving up: explicit PORTAINER_CANDIDATE_ENVS
+    # (space-separated), then the canonical credential stores. Same
+    # candidate-fallback contract as portainer-edge-setup.sh --candidate-env.
+    local cenv cpass tried=""
+    for cenv in ${PORTAINER_CANDIDATE_ENVS:-} \
+                "$HOME/gateway-stack/gitops/shannon.env"; do
+        [[ -f "$cenv" ]] || continue
+        cpass="$(env_password "$cenv")"
+        [[ -n "$cpass" && "$cpass" != "${PORTAINER_ADMIN_PASSWORD:-}" ]] || continue
+        [[ " $tried " == *" $cpass "* ]] && continue
+        tried="$tried $cpass"
+        log "Primary password rejected — trying candidate from $cenv ..."
+        if try_login "$cpass"; then
+            PORTAINER_ADMIN_PASSWORD="$cpass"
+            log "Authenticated via candidate $cenv (primary .env is stale)."
+            return 0
+        fi
+    done
+    die "Portainer login failed as ${PORTAINER_ADMIN_USER:-admin} (primary and all candidate sources rejected)."
 }
 
 # --- helpers -------------------------------------------------------------------
