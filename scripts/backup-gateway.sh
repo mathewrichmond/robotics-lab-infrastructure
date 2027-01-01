@@ -28,6 +28,11 @@
 #                           raft + authentik pg consistency come from the dedicated
 #                           vault.snapshot / authentik.sql dumps above; this rsync is
 #                           the canonical copy of the NPM/homebridge/keys data.
+#                           EXCLUDES gateway-data/registry/ (the lab docker
+#                           registry blob store, ~7.8G): content-addressed image
+#                           blobs are recreatable by re-pushing from any build
+#                           host, and staging them locally exhausts the free-space
+#                           budget on this nearly-full Mac disk (~19G avail).
 #     gateway-stack/        .env, compose, boot-bringup.sh, code-server
 #                           config/workspaces, prometheus config, local backups
 #     mcp/                  lab-mcp-server source (image build context)
@@ -247,6 +252,9 @@ say "step 4/5: mac-state rsync"
 # perms, and group membership but skip the AppleDouble dance. Retries remain
 # as a safety net.
 RSYNC_FLAGS=(-rltDpggo --exclude '__pycache__' --exclude '.staging' --exclude '*.sock')
+# docker registry blob store: content-addressed, recreatable by re-pushing —
+# never back it up (7.8G, blows the free-space budget on a nearly-full disk).
+RSYNC_FLAGS+=(--exclude 'gateway-data/registry/')
 rsync_a() {
     local attempt=1
     until rsync "${RSYNC_FLAGS[@]}" "$@"; do
