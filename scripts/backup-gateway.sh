@@ -295,27 +295,42 @@ SRC_KB=$(du -sk "$RUN_DIR" | cut -f1)
 # any verification could happen (both observed live 2026-12-31). rsync keeps
 # the staging tree in place, retries cleanly, and reports a precise rc.
 DEST_RUN="$DRIVE_SUB/$TS"
-# openrsync's -T (unique temp names) is BROKEN on this build against NFS: it
-# fails with "(l)stat: No such file or directory / receiver has empty file
-# list" on any dest that does not exist yet, and the retries never help. Plain
-# -rltDpggo works. openrsync also chokes creating files whose PARENT dir it
-# created seconds ago on this all_squash share ("open: Operation not permitted"
-# on the first file inside the top new dir — NFS client dir-metadata cache);
-# the retry succeeds because the dirs now exist and rsync skips what landed.
-publish_rsync() {
-    local attempt=1
-    until rsync -rltDpggo --no-owner --no-group "$RUN_DIR/" "$DEST_RUN/"; do
-        (( attempt >= 3 )) && return 1
-        say "  publish rsync failed (attempt $attempt) — retrying in 10s"
-        sleep 10; (( attempt++ ))
-    done
-}
 if [ -e "$DEST_RUN" ]; then
     # A leftover partial dir from a failed run is all_squash-owned and NOT
     # removable by us on the share; refuse rather than risk clobbering a
     # good run. Operator cleanup: sudo rm -rf on fermi.
     die "run dir $DEST_RUN already exists on the sink — refusing to overwrite"
 fi
+# openrsync (macOS) quirks against this all_squash NFS share, all verified
+# live 2026-12-31:
+#   * -T (unique temp names) is broken on this build against NFS — dies with
+#     "(l)stat: No such file or directory" on any dest not yet existing.
+#   * rsync cannot CREATE the top destination dir itself ("open: Operation
+#     not permitted" on the first file inside it — NFS client dir-metadata
+#     cache); a dir that already exists is fine. So: pre-create with mkdir.
+#   * openrsync renames temp files onto finals via a path that can fail
+#     mid-tree; the retry then dies differently ("receiver has empty file
+#     list"). A fresh destination per attempt sidesteps all of it: rsync
+#     attempt N into its own dir, and on success rename the winner into place
+#     (same-fs rename on NFS works). Failed attempts are left for the
+#     operator to sweep — they are partial and all_squash-owned.
+publish_rsync() {
+    local attempt=1
+    while (( attempt <= 3 )); do
+        local cand="$DEST_RUN"
+        (( attempt > 1 )) && cand="$DEST_RUN.part$attempt"
+        mkdir -p "$cand" || { say "FATAL: mkdir -p $cand on the sink failed"; return 1; }
+        if rsync -rltDpggo --no-owner --no-group "$RUN_DIR/" "$cand/"; then
+            if [ "$cand" != "$DEST_RUN" ]; then
+                mv "$cand" "$DEST_RUN" && return 0 || { say "FATAL: mv $cand -> $DEST_RUN failed"; return 1; }
+            fi
+            return 0
+        fi
+        say "  publish rsync failed (attempt $attempt) — retrying in 10s"
+        sleep 10; (( attempt++ ))
+    done
+    return 1
+}
 publish_rsync || die "publish: rsync to sink failed (rc=$?)"
 # verify completeness: path-for-path against the staging tree that rsync just
 # read (checksums already verified contents pre-publish).
