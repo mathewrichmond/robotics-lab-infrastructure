@@ -173,6 +173,10 @@ docker run --rm --init --user "$(id -u):$(id -g)" "${MOUNTS[@]}" -v "$STAGE_DIR:
 
 gzip -t "$STAGE_DIR/volumes.tar.gz" || die "volumes.tar.gz failed gzip integrity check"
 mv "$STAGE_DIR/volumes.tar.gz" "$RUN_DIR/volumes.tar.gz"
+# all_squash NFS (fermi) makes cross-filesystem mv preserve owner/mode/flags,
+# which the squashed root cannot set -> "set owner/group ... not permitted"
+# and a nonzero mv exit. The bytes are already safe; make ownership/mode
+# best-effort instead of fatal.
 chmod 600 "$RUN_DIR/volumes.tar.gz" 2>/dev/null || true
 VOL_SIZE=$(du -h "$RUN_DIR/volumes.tar.gz" | cut -f1)
 say "  volumes.tar.gz OK ($VOL_SIZE)"
