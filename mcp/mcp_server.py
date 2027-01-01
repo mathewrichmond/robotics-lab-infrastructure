@@ -1260,9 +1260,10 @@ async def mgmt_converge(
     monitoring) — it does NOT deploy app code (that is deploy_promote) and does not rotate
     secrets. Requires mcp-developer role, confirm=true, AND MCP_ALLOW_WRITES=1 (server-side).
     The runner's vault passphrase is a sentinel placeholder today, so secret-bearing tasks
-    (e.g. the gateway .env) are skipped on runner converges by design — fail-safe. NOTE:
-    fermi's ADM sshd currently refuses the runner's source IP, so a converge including
-    fermi fails on that host until an operator allows it. Use check=true to preview safely.
+    (e.g. the gateway .env) are skipped on runner converges by design — fail-safe.
+    All four mesh nodes (spark, fermi, oppy, shannon) pass check-mode converges from
+    the runner as of 2027-01-01; fermi is dialed over IPv4 (its ADM sshd refuses
+    link-local IPv6). Use check=true to preview safely.
     """
     blocked = require_writes(f"mgmt converge {node} tags={tags or '(all)'}")
     if blocked or not confirm:
@@ -1303,7 +1304,7 @@ async def mgmt_converge(
         f"the leg runs on the shannon-ci runner."
     )
     if "fermi" in node_l:
-        out += " NOTE: fermi currently refuses SSH from the runner (ADM allow-list) — that host fails until an operator fixes it."
+        out += " NOTE: fermi's ADM sshd only accepts the IPv4 path (192.168.0.148); the inventory pins that."
     return out
 
 
