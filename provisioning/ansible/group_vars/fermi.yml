@@ -32,6 +32,13 @@
 # IdentityFile, and an alias name is not a key path. fermi's sshd also
 # drops rapid repeated connections (ADM), so ansible retries are needed
 # (ansible_ssh_retries).
+
+# Force IPv4 for the mesh connection. fermi.local's mDNS answers include
+# link-local IPv6 (fe80::...), and SSH via that path gets refused pre-banner
+# ("Not allowed at this time" from ADM's access control). mgmt-inventory.ini
+# also pins ansible_host to 192.168.0.148 as a belt-and-braces measure;
+# AddressFamily inet makes the choice explicit even if the host line changes.
+ansible_ssh_common_args: '-o "AddressFamily inet"'
 ansible_ssh_private_key_file: "{{ lookup('env', 'HOME') }}/.ssh/ssh-key-LabAdmin-2026092001/id_ssh-key-LabAdmin-2026092001"
 ansible_ssh_retries: 3
 

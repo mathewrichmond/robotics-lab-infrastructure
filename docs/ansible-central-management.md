@@ -107,10 +107,16 @@ Runner-converge caveats (deliberate, not bugs to paper over):
   fail-safe guard in the playbook. Runner converges manage access/stacks/
   monitoring; they never clobber live secrets. Provisioning a real passphrase
   on the runner is a future step.
-- **Fermi refuses the runner's source IP** at the sshd banner ("Not allowed at
-  this time" — an ADM access-window restriction). A converge including fermi
-  fails on that host until an operator allows the runner on fermi. The MCP
-  tool warns about this in its dispatch confirmation.
+- **Fermi must be dialed over IPv4.** `fermi.local`'s mDNS answers include
+  link-local IPv6 addresses (`fe80::...`), and SSH connections that take that
+  path are refused pre-banner by ADM's access control (banner: "Not allowed at
+  this time" / connection-reset). The raw IPv4 IP works fine — the 2026-01
+  "IP vs name" theory was wrong; it was always the address family. The mesh
+  therefore pins fermi's `ansible_host` to `192.168.0.148` AND forces
+  `AddressFamily inet` (belt and braces: `ansible_ssh_common_args` in the
+  inventory line plus `group_vars/fermi.yml`). If a converge fails at fermi's
+  banner, first check an ssh ControlMaster socket or a stray `fermi.local`
+  alias isn't sending it down the IPv6 path.
 - `bootstrap` (sudo-password prompt) stays workstation-only by design.
 
 ## Host-specific notes
@@ -118,11 +124,9 @@ Runner-converge caveats (deliberate, not bugs to paper over):
 | Node | Account / uid | SSH key | Notes |
 |---|---|---|---|
 | Shannon `:15` | `labadmin` / 504 | `~/.ssh/labadmin-maintenance` | Containers live inside the Colima VM (`DOCKER_HOST=unix:///Users/labadmin/.colima/...`). Host metrics via `node_exporter` LaunchDaemon on `:19999`. |
-| Fermi `:148` | `LabAdmin` / 1000 | `~/.ssh/fermi-labadmin` (NAS keypair, **not** the lab key) | Asustor ADM ships **without Python** — `seed-host-python.sh` installs a pinned portable CPython to `/home/LabAdmin/.lab-python` (wired via `ansible_python_interpreter` in `group_vars/fermi.yml`) and the sshd lacks the sftp subsystem (`ansible_transfer_method: in_line`). Re-run the seeder after a NAS reimage. |
+| Fermi `:148` | `LabAdmin` / 1000 | `~/.ssh/ssh-key-LabAdmin-2026092001/...` (ADM keypair, **not** the lab maintenance key; the older `~/.ssh/fermi-labadmin` path is stale) | **Dial over IPv4** (`192.168.0.148` + `AddressFamily inet`) — the mDNS name resolves link-local IPv6 that ADM refuses pre-banner. Asustor ADM ships **without Python** — `seed-host-python.sh` installs a pinned portable CPython to `/home/LabAdmin/.lab-python` (wired via `ansible_python_interpreter` in `group_vars/fermi.yml`) and the sshd lacks the sftp subsystem (`ansible_transfer_method: in_line` in `group_vars/fermi.yml`; the sftp/scp probe warnings on fermi are expected). Re-run the seeder after a NAS reimage. |
 | Spark-902f `:163` | `labadmin` / 1001 | `~/.ssh/labadmin-maintenance` | DGX Spark (aarch64). 10GbE data path `.165` is used by NFS mounts and the `lab_network_10g` bridge — converge never touches NIC config. |
-| Oppy `:17` | `labadmin` / 1001 | `~/.ssh/labadmin-maintenance` | Ubuntu x86_64 inference workstation (RTX 5090 + A2000) — re-imaged from Windows 2026-10-01, so it is now a regular Linux compute node. **But it is commented out of `mgmt-inventory.ini`** (not yet in the SSH mesh): its stack converges via the `oppy-stack` Portainer workflow (tracking oppy's promote-written `deploy/oppy` bookkeeping branch). 100GbE data path `.156` is down (Mellanox switch overheating) — converge never touches NIC config. |
-
-(Oppy used to be a Windows workstation; after the Ubuntu re-image it is intended to join the same SSH-mesh + converge pattern as the other compute nodes — uncomment its `mgmt-inventory.ini` line and add a `group_vars/oppy.yml` with `mgmt_deploy_node: oppy` when that happens.)
+| Oppy `:17` | `labadmin` / 1001 | `~/.ssh/labadmin-maintenance` | Ubuntu x86_64 inference workstation (RTX 5090 + A2000) — re-imaged from Windows 2026-10-01, now a full member of the SSH mesh (`mgmt-inventory.ini` + `group_vars/oppy.yml`). Its stack also converges via the `oppy-stack` Portainer workflow (tracking oppy's promote-written `deploy/oppy` bookkeeping branch). 100GbE data path `.156` is down (Mellanox switch overheating) — converge never touches NIC config. |
 
 ## Safety model
 
@@ -146,7 +150,8 @@ Runner-converge caveats (deliberate, not bugs to paper over):
 | Symptom | Fix |
 |---|---|
 | `Missing sudo password` on converge | Node lost its NOPASSWD rule (reimage?) → `./scripts/manage.sh bootstrap --limit <host>` |
-| `Permission denied (publickey)` | Key rotated or `authorized_keys` wiped → bootstrap re-injects; for Fermi also check the `~/.ssh/fermi-labadmin` keypair |
+| `Permission denied (publickey)` | Key rotated or `authorized_keys` wiped → bootstrap re-injects; for Fermi also check the ADM keypair in `group_vars/fermi.yml` |
+| Fermi: `kex_exchange_identification` / banner `Not allowed at this time` | The connection took fermi's link-local IPv6 path (mDNS `fermi.local`) — ADM refuses that pre-banner. The inventory pins the IPv4 IP + `AddressFamily inet`; if you overrode `ansible_host` or dialed `fermi.local` by hand, switch back to `192.168.0.148` (see the runner caveat above). |
 | Fermi: `The module interpreter '/usr/bin/python3' was not found` | Reimage wiped the seeded Python → `./scripts/seed-host-python.sh` |
 | `UNREACHABLE` for one host | Node powered off (UPS events?) → `./scripts/manage.sh status` to confirm the rest; converge with `--limit` excluding it |
 | A node's stack diverged and you want it back | `./scripts/manage.sh converge --force-stack --limit <host>` |

@@ -31,8 +31,12 @@ PY_ASSET="cpython-3.12.14+20260901-x86_64-unknown-linux-gnu-install_only.tar.gz"
 PY_URL="https://github.com/astral-sh/python-build-standalone/releases/download/${PY_RELEASE}/${PY_ASSET}"
 
 # Hosts that need the seed:  name|ssh_target|ssh_key|remote_python_root
+# fermi is dialed over IPv4 (192.168.0.148): its mDNS name resolves
+# link-local IPv6 (fe80::...) that the ADM sshd refuses pre-banner. The key
+# is the ADM-exported LabAdmin identity (NOT ~/.ssh/fermi-labadmin, which is
+# stale — see group_vars/fermi.yml).
 SEED_HOSTS=(
-    "fermi|LabAdmin@192.168.0.148|$HOME/.ssh/fermi-labadmin|/home/LabAdmin/.lab-python"
+    "fermi|LabAdmin@192.168.0.148|$HOME/.ssh/ssh-key-LabAdmin-2026092001/id_ssh-key-LabAdmin-2026092001|/home/LabAdmin/.lab-python"
 )
 
 log_info()  { echo -e "[INFO] $*"; }
