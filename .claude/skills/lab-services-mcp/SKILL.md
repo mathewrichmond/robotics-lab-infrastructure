@@ -1,6 +1,6 @@
 ---
 name: lab-services-mcp
-description: Use when you need to inspect or operate robotics-lab gateway services (Vault secrets, Portainer containers, authentik users/apps/outposts, UPSNap power devices, Nginx Proxy Manager config, Prometheus metrics) or trigger a node deployment (deploy_promote) from any host without SSH access. Provides one canonical MCP endpoint at http://shannon.local:9100/mcp with role-based bearer-token auth (mcp-user / mcp-developer / mcp-operator / mcp-admin), optional real user/password login via LDAP/authentik, and a read-only-by-default safety model.
+description: Use when you need to inspect or operate robotics-lab gateway services (Vault secrets, Portainer containers, authentik users/apps/outposts, UPSNap power devices, Nginx Proxy Manager config, Prometheus metrics) or trigger a node deployment (deploy_promote) / Ansible host-management converge (mgmt_converge) from any host without SSH access. Provides one canonical MCP endpoint at http://shannon.local:9100/mcp with role-based bearer-token auth (mcp-user / mcp-developer / mcp-operator / mcp-admin), optional real user/password login via LDAP/authentik, and a read-only-by-default safety model.
 ---
 
 # Lab Services via MCP — Onboarding

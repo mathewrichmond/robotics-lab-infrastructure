@@ -225,7 +225,10 @@ Agents (OpenHands, Copilot) deploy the same way: the lab MCP server exposes a
 `deploy_promote(node, sha?, confirm)` tool gated to the **mcp-developer** role
 (+ `confirm=true` + server-side writes flag) — it dispatches the same Promote
 workflow via a least-privilege GitHub token that can *start* deploys and
-nothing else. See [docs/mcp-auth-model.md](docs/mcp-auth-model.md).
+nothing else. Host *configuration* (Ansible management converge) is exposed the
+same way: `mgmt_converge(node, tags?, check?, confirm)` dispatches
+`mgmt-converge.yml` — see
+[docs/ansible-central-management.md](docs/ansible-central-management.md). See [docs/mcp-auth-model.md](docs/mcp-auth-model.md).
 
 Deployment internals (unchanged from before, now driven by promote only):
 

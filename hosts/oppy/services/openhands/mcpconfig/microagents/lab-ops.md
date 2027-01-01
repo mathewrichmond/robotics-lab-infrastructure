@@ -30,6 +30,23 @@ Directory: `/home/user/lab-repo/.claude/skills/`
 - `lab-prometheus-monitoring` — PromQL instant/range, target health, alert rules
 - `lab-gitops` — promote/deploy model v2: sources/workflows, status model, debugging a deploy that didn't land
 
+The `.claude/skills/` copies update with the repo; the microagent files and
+`lab-dev-workflow` skill text are only *live* after the manual sync noted below.
+
+## Host management (Ansible converge — no SSH needed)
+Host configuration (sudoers/access baseline, node stacks, monitoring) is
+converged by Ansible over the SSH mesh, runnable **without a laptop** via the
+`mgmt-converge.yml` workflow on the shannon-ci runner:
+- MCP tool: `mcp.py mgmt_converge '{"node":"spark","check":true,"confirm":true}'`
+  — `node` is `all`/`spark`/`fermi`/`oppy`/`shannon`, `tags` narrows to
+  `access`/`gateway`/`stack`/`monitoring`, `check:true` is a `--check` dry run.
+- Watch: `gh run list --workflow mgmt-converge.yml`.
+- Caveats: fermi refuses SSH from the runner (operator allow-list pending);
+  the runner's vault pass is a sentinel so secret-bearing tasks skip by design;
+  the one-time sudoers bootstrap stays workstation-only. Details:
+  `/home/user/lab-repo/docs/ansible-central-management.md`.
+This configures hosts; it does NOT deploy app code (that's `deploy_promote`).
+
 ## lab-mcp (the admin/monitor interface)
 Endpoint: `http://shannon.local:9100/mcp` (also `192.168.0.15:9100/mcp`). It is
 registered as an SHTTP MCP server, so its tools are available to you directly.
@@ -38,7 +55,8 @@ Key tools: `gitops_workflows`, `gitops_workflow`, `gitops_sources`,
 `portainer_containers`, `portainer_container_logs`, `portainer_container_action`,
 `prometheus_targets`, `promql_query`, `vault_list_secrets`, `vault_read_secret`,
 `authentik_users/apps/outposts`, `upsnap_devices`, `upsnap_ports`,
-`npm_hosts/proxies/certificates`, `lab_http_get`.
+`npm_hosts/proxies/certificates`, `deploy_promote`, `mgmt_converge`,
+`lab_http_get`.
 Safety: the mounted token is **admin tier** and writes are **enabled server-side**
 (`MCP_ALLOW_WRITES=1`), but destructive tools (`portainer_container_action`,
 `vault_write_secret`, `upsnap_power_action`) are still refused unless you pass

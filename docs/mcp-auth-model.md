@@ -35,6 +35,7 @@ Roles are **cumulative**: every higher tier implicitly carries all lower tiers' 
 | `authentik_users/apps/outposts` | none | ✅ | ✅ | ✅ | ✅ |
 | `upsnap_devices`, `upsnap_ports` | none | ✅ | ✅ | ✅ | ✅ |
 | `promql_query(_range)`, `prometheus_targets/rules` | none | ✅ | ✅ | ✅ | ✅ |
+| `mgmt_converge(node, tags?, check?, confirm)` | **ROLE_DEVELOPER** + confirm + writes flag + `MCP_GITHUB_DEPLOY_TOKEN` | ❌ hidden | ✅* | ✅* | ✅* |
 | `lab_http_get` (escape hatch, read-only GETs) | none | ✅ | ✅ | ✅ | ✅ |
 | `vault_read_secret(path)` | **ROLE_ADMIN** | ❌ hidden | ❌ hidden | ❌ hidden | ✅ |
 | `vault_write_secret(path, data_json)` | ROLE_ADMIN + writes flag | ❌ | ❌ | ❌ | ✅* |
