@@ -211,9 +211,20 @@ say "step 4/5: mac-state rsync"
 # NOTE: openrsync (macOS) fails with "mkstempsock: Invalid argument" if the
 # destination's parent dir does not exist — mkdir every dest first. It has also
 # been observed to fail transiently; retry up to 3x per tree.
+#
+# Flag set: -rltDpggo (NOT -a). -a implies -o/-g (owner/group), and openrsync
+# then copies ACLs via AppleDouble "._name" temp files, which fail
+# nondeterministically ("mkstempat: ...: No such file or directory" + "unexpected
+# end of file") on the fermi NFS dest — verified reproducible on deep
+# node_modules trees (gateway-data/homebridge). Owner/group/ACL are not
+# restorable across the NFS mount anyway (the share is the only copy path, and
+# restore runs as labadmin), so we keep recursion, symlinks, times, dirs,
+# perms, and group membership but skip the AppleDouble dance. Retries remain
+# as a safety net.
+RSYNC_FLAGS=(-rltDpggo --exclude '__pycache__' --exclude '.staging' --exclude '*.sock')
 rsync_a() {
     local attempt=1
-    until rsync -a "$@"; do
+    until rsync "${RSYNC_FLAGS[@]}" "$@"; do
         (( attempt >= 3 )) && return 1
         say "  rsync failed (attempt $attempt) — retrying in 3s: $*"
         sleep 3; (( attempt++ ))
@@ -224,12 +235,10 @@ mkdir -p "$RUN_DIR/macstate/gateway-data" "$RUN_DIR/macstate/gateway-stack" \
 # *.sock excluded: code-server's IPC socket lives under gateway-stack/services/
 # and openrsync fails with "mkstempsock: Invalid argument" on live socket files
 # (sockets carry no restorable content).
-rsync_a --exclude '__pycache__' --exclude '.staging' --exclude '*.sock' \
-    "$LABADMIN_HOME/gateway-data/" "$RUN_DIR/macstate/gateway-data/"
-rsync_a --exclude '__pycache__' --exclude '.staging' --exclude '*.sock' \
-    "$STACK_DIR/" "$RUN_DIR/macstate/gateway-stack/"
-[[ -d "$MCP_DIR" ]] && rsync_a --exclude '*.sock' "$MCP_DIR/" "$RUN_DIR/macstate/mcp/"
-[[ -d "$REPO_DIR" ]] && rsync_a --exclude '*.sock' "$REPO_DIR/" "$RUN_DIR/macstate/repo/"
+rsync_a "$LABADMIN_HOME/gateway-data/" "$RUN_DIR/macstate/gateway-data/"
+rsync_a "$STACK_DIR/" "$RUN_DIR/macstate/gateway-stack/"
+[[ -d "$MCP_DIR" ]] && rsync_a "$MCP_DIR/" "$RUN_DIR/macstate/mcp/"
+[[ -d "$REPO_DIR" ]] && rsync_a "$REPO_DIR/" "$RUN_DIR/macstate/repo/"
 mkdir -p "$RUN_DIR/macstate/colima"
 cp "$LABADMIN_HOME/.colima/_store/colima.json" "$RUN_DIR/macstate/colima/colima.json" 2>/dev/null \
     || say "  WARN: colima.json not found (VM spec!)"
