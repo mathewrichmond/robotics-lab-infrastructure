@@ -172,6 +172,55 @@ changing tree can capture torn files). `--install` self-copies to
 | `/mnt/datasets`, `/mnt/nas` (spark), dataset-library | Already NAS-resident (fermi is the copy) |
 | kalman (MacBook) | Not in the nightly system; covered by manual tarballs (see §6) |
 
+### fermi share layer — ADM registration (unified single sharing system)
+
+Every fermi directory that anything reaches over the network (NFS export, SMB
+share, or local docker bind) must ALSO be registered as an **ADM shared
+folder**. The lab deliberately runs ONE sharing system: ADM is the registry of
+record and the operator UI; ansible never forks a parallel share registry.
+
+Mechanics (verified on ADM 5.1.5 / AS5404T):
+
+- `/share/<name>` is a loop-mounted ext4 image (names only); real data lives on
+  md1/md2 and is bind-mounted into `/share/<name>` by ADM at boot. A plain
+  directory under `/volumeN` with no `/share` mount is INVISIBLE to the ADM
+  file app, SMB, and the export UI — which is why `lab-backups` and
+  `model-registry` needed registration.
+- The only supported creation path is the ADM web UI (or its authenticated
+  API: `login.cgi` → sid → `POST portal/apis/accessControl/share.cgi?sid=<sid>
+  &act=add` with the wizard's param shape — see
+  `roles/mgmt-adm-shares` for the full contract). There is NO offline/CLI
+  share-creation path: `shareroutines`/`shareprivilege` cannot create shares
+  and hand-editing the registry layers is not offline-consistent.
+- SMB stanzas (`/usr/builtin/etc/samba/smb.conf`) and NFS exports are
+  managed/separate layers — an ADM share with "network recycle"/SMB disabled
+  still gets the `/share` mount, which is what NFS + local binds need.
+- Audit trail: `[Shared Folder] ...` entries in
+  `/usr/builtin/etc/log/log.sqlite` (`share_history` table) record creation —
+  `roles/mgmt-adm-shares` reads this for drift reporting.
+
+Registration status (as of the 2027-01 backup work):
+
+| Share | Volume | Purpose | Status |
+|---|---|---|---|
+| lab-backups | /volume1 | nightly backup sink (NFS export to all hosts) | **PENDING** — register via ADM UI |
+| model-registry | /volume1 | lab model registry | **PENDING** — register via ADM UI |
+
+(The audit trail in ADM's `log.sqlite` shows an old `model-registry` share was
+created and later REMOVED on this NAS — its backing dir survived but the
+registration did not, which is exactly the drift the role now detects.)
+
+The `mgmt-adm-shares` role (converge tag `shares`) enforces both directions on
+every converge: expected share missing in ADM → fail with the exact UI
+click-path (or, with `adm_shares_credentials` provided — Vault
+`secret/lab/adm` — register it via the `share.cgi act=add` API); ADM share
+whose backing directory is missing → warn (re-point or delete).
+
+**While the PENDING rows above stay unregistered, every `shares`-tagged
+converge FAILS by design.** Toggle off with `-e mgmt_adm_shares_enabled=false`
+if you must converge before registering. Once both shares are registered the
+role re-audits and passes green.
+
 ## 3. Running and verifying
 
 ```bash

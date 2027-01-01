@@ -28,6 +28,11 @@
 local|lab-mcp-server|mcp|mcp/Dockerfile|v1|-
 local|fermi-mlflow|hosts/fermi/services/mlflow|hosts/fermi/services/mlflow/Dockerfile|latest|-
 local|fermi-model-dispatcher|hosts/fermi/services/dispatcher|hosts/fermi/services/dispatcher/Dockerfile|latest|-
+# Backup freshness exporter — context is this dir; the script is copied in by
+# ci-build-images.sh pre-stage (the script lives at scripts/ in the repo, not
+# in a service dir). The compose bind mount shadows the baked copy at runtime,
+# so metrics changes normally need NO rebuild.
+local|fermi-backup-exporter|hosts/fermi/services/backup-exporter|hosts/fermi/services/backup-exporter/Dockerfile|latest|-
 
 # --- mirrors (upstream -> lab registry; pushed only when tag missing) ---
 mirror|litellm|-|-|1.114.0|ghcr.io/berriai/litellm@sha256:083269b7619034e75be8fbbd04aa05abadcdd509cc48b786338bd81bf5754ab4

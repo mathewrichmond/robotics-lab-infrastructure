@@ -98,7 +98,8 @@ the runner host has only system Python 3.9):
   same least-privilege Actions-only GitHub token as `deploy_promote`
   (mcp-developer tier, `MCP_ALLOW_WRITES=1`). `check=true` is a dry run
   (`--check`) that reports drift without touching hosts. `tags` narrows the
-  run to the play tags `access`, `gateway`, `stack`, `monitoring`.
+  run to the play tags `access`, `gateway`, `stack`, `monitoring`, `backup`,
+  `shares`.
 
 Runner-converge caveats (deliberate, not bugs to paper over):
 

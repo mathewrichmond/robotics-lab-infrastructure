@@ -44,6 +44,14 @@ scrape_configs:
       format: [prometheus]
     static_configs:
       - targets: ["192.168.0.17:19999"]
+  # Backup freshness exporter (fermi container, see
+  # hosts/fermi/services/backup-exporter/Dockerfile + the mgmt-backup role):
+  # one target serving per-host backup-manifest metrics for all sink hosts.
+  - job_name: "lab-backups"
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["192.168.0.148:19998"]
+        labels: { host: "fermi" }
   # vLLM per-engine /metrics (host :9005) for both inference nodes — feeds the
   # LiteLLM router's future load-aware (tier-3) routing: queue depth, running/
   # waiting requests, prefix-cache hit rate, KV utilization.

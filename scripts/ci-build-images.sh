@@ -102,6 +102,13 @@ while IFS='|' read -r kind name context dockerfile tag upstream; do
     built_ok=0
 
     if [[ "$kind" == "local" ]]; then
+        # Pre-stage: copy shared scripts referenced by the Dockerfile into the
+        # build context (context stays narrow so context_hash is not repo-wide).
+        case "$name" in
+            fermi-backup-exporter)
+                cp "$REPO_ROOT/scripts/backup-freshness-exporter.py" \
+                   "$REPO_ROOT/$context/backup-freshness-exporter.py" ;;
+        esac
         h=$(context_hash "$context")
         prev=$(state_get "$name")
         if [[ "$prev" != "$h" ]] || ! registry_has_tag "$repo" "$tag"; then
@@ -136,6 +143,8 @@ while IFS='|' read -r kind name context dockerfile tag upstream; do
                 fi
             fi
         fi
+        # Remove any pre-staged context copy (keep the repo tree clean).
+        rm -f "$REPO_ROOT/$context/backup-freshness-exporter.py"
     elif [[ "$kind" == "mirror" ]]; then
         if registry_has_tag "$repo" "$tag"; then
             log "SKIP  $repo:$tag (mirrored tag present)"

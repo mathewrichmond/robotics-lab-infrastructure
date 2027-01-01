@@ -1,0 +1,54 @@
+---
+# mgmt-backup role vars
+mgmt_backup_enabled: true
+
+# Where each node's nightly backup script is deployed and logged.
+# fermi keeps its canonical copy at /var/backups (pre-existing hand-install,
+# log on /volume1 next to the sink data); spark/oppy use the Linux FHS path
+# /usr/local/sbin with logs under /var/log (matches their scripts' defaults).
+#
+# Keyed by the node name used in the converge workflow / inventory GROUPS
+# (shannon/fermi/spark/oppy), NOT by inventory_hostname (which is the FQDN-ish
+# host with a .local suffix and differs, e.g. spark-902f.local). mgmt-backup
+# only runs on storage:compute, so shannon's entry is documentation-only
+# (shannon self-schedules via its TCC LaunchAgent).
+backup_script_dest:
+  fermi: /var/backups/backup-fermi.sh
+  spark: /usr/local/sbin/backup-spark.sh
+  oppy: /usr/local/sbin/backup-oppy.sh
+backup_log_dir:
+  fermi: /volume1/lab-backups
+  spark: /var/log
+  oppy: /var/log
+
+# The cron schedule per node, staggered so the sink and each node's NIC are
+# never slammed by simultaneous publishes (shannon's 03:30 LaunchAgent is out
+# of scope — it self-schedules). fermi keeps its 02:30 hand-installed slot:
+# the converge reproduces the exact live line, so no window moves.
+backup_cron_schedule:
+  fermi: "30 2 * * *"
+  spark: "15 3 * * *"
+  oppy: "45 3 * * *"
+# fermi needs its docker CLI on PATH from cron (ADM's cron PATH is minimal and
+# the docker binary lives under /volume1/.@plugins/AppCentral/docker-ce/bin —
+# also symlinked at /usr/local/bin/docker, but we spell the real path out so
+# the cron line matches the hand-installed one exactly).
+backup_cron_path_prefix:
+  fermi: "PATH=/volume1/.@plugins/AppCentral/docker-ce/bin:/usr/local/bin:/usr/bin:/bin; "
+  spark: ""
+  oppy: ""
+# The sink dir is where freshness manifests land (/volume1/lab-backups on the
+# sink itself; NFS clients see it mounted at their own mountpoint). Used by
+# the freshness exporter cron. fermi is the sink; it self-mounts nothing.
+backup_sink_dir: /volume1/lab-backups
+
+# The backup-freshness exporter (scripts/backup-freshness-exporter.py) —
+# sink-only: fermi owns the sink, so no NFS mount is needed and the exporter
+# reads manifests locally. Served as a tiny fermi-stack container (see
+# hosts/fermi/docker-compose.yml, service backup_freshness_exporter) so the
+# serve lifetime is compose-managed, not a hand-spawned process; a 10-minute
+# cron --run keeps the freshness snapshot fresh even between scrapes.
+mgmt_backup_exporter_enabled: true
+backup_exporter_dest: /var/backups/backup-freshness-exporter.py
+backup_exporter_cron_when: "*/10 * * * *"
+backup_exporter_python: /home/LabAdmin/.lab-python/python/bin/python3.12
