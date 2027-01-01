@@ -55,6 +55,9 @@ jobs:
             bash -n "$f" || { echo "::error::syntax error in $f"; exit 1; }
           done
 
+      - name: Deploy-group checker self-test
+        run: bash scripts/ci-check-deploy-group.sh --self-test
+
       - name: Compose files parse
         run: |
           # env_file entries point at absolute lab-host paths (/var/lab/gitops/*.env)
