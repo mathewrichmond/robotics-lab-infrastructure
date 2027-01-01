@@ -114,7 +114,8 @@ cleanup() {
     if [[ -d "$LOCK_DIR" && -f "$LOCK_DIR/pid" && "$(cat "$LOCK_DIR/pid" 2>/dev/null)" == "$$" ]]; then
         rm -rf "$LOCK_DIR"
     fi
-    rm -rf "$STAGE_RUN"
+    rm -rf "$STAGE_RUN" 2>/dev/null || true
+    rm -rf "$STAGE_HOME" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -164,6 +165,13 @@ say "  tar image: $TAR_IMG"
 
 STAGE_DIR="$STAGE_RUN/vol"
 mkdir -p "$STAGE_DIR"
+# colima's virtiofs only shares the Mac HOME (and /tmp); a mktemp dir outside
+# both (e.g. TMPDIR under /var/folders) is invisible to the tar container.
+# Staging under $HOME/gateway-stack/backups/.staging-<ts> keeps the path
+# visible from inside the container AND local (plain mv, no NFS involved).
+STAGE_HOME="$STACK_DIR/backups/.staging-$$"
+mkdir -p "$STAGE_HOME" || die "cannot create local staging dir $STAGE_HOME"
+STAGE_DIR="$STAGE_HOME"
 MOUNTS=()
 for v in $VOLUMES; do MOUNTS+=(-v "$v:/v/$v:ro"); done
 # the Mac home is virtiofs-mounted at the SAME path inside the Colima VM, so
