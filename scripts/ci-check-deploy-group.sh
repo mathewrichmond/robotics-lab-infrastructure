@@ -29,10 +29,14 @@ if [ "${1:-}" = "--self-test" ]; then
   mkdir -p "${TMP}/upstream/deployments" "${TMP}/checkout/scripts"
   git -C "${TMP}/upstream" init -q -b main
   printf 'matr\nmathewrichmond' > "${TMP}/upstream/deployments/deploy-group.txt"
+  git -C "${TMP}/upstream" config user.email "self-test@invalid"
+  git -C "${TMP}/upstream" config user.name "deploy-group self-test"
   git -C "${TMP}/upstream" add .
   git -C "${TMP}/upstream" commit -qm "fixture allowlist"
   cp "${BASH_SOURCE[0]}" "${TMP}/checkout/scripts/"
   git -C "${TMP}/checkout" init -q -b main
+  git -C "${TMP}/checkout" config user.email "self-test@invalid"
+  git -C "${TMP}/checkout" config user.name "deploy-group self-test"
   # file:// is explicit here: git denies the implicit `file` transport for
   # local paths in some configs, which would make the fixture unfetchable.
   git -C "${TMP}/checkout" remote add origin "file://${TMP}/upstream"
