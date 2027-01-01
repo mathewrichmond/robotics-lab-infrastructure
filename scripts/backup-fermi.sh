@@ -15,7 +15,9 @@
 #   dumps/litellm.sql.gz      LIVE pg_dump — litellm db (gateway keys,
 #                             inference telemetry, spend logs)
 #   dumps/postgres-globals.sql.gz  pg_dumpall --globals-only (roles/pg_hba)
-#   dumps/npm-mariadb.sql.gz  LIVE mariadb-dump --all-databases (NPM)
+#   dumps/npm-mariadb.sql.gz  LIVE mariadb-dump of the real user databases
+#                             (NPM) — explicit list, never --all-databases
+#                             (ADM's #Recycle dir in the datadir breaks that)
 #   minio/                    object data mirrored out of the MinIO server
 #                             via `mc mirror` through the S3 API (a raw file
 #                             copy of the data dir is unsafe: .minio.sys
