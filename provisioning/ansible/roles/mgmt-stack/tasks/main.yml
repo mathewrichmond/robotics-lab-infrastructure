@@ -49,6 +49,16 @@
         - (mgmt_repo_branch | default('') | length == 0)
         - not repo_clone_pre.stat.exists
 
+    # Re-pin the remote to the https mgmt_repo_url before fetching. A
+    # pre-existing clone may carry an ssh@ remote (fermi) that its network
+    # cannot serve over SSH — and a root-owned clone's .git/config is not
+    # lab-user writable, hence root (become) for the rewrite. No-op when the
+    # URL already matches.
+    - name: Point the clone's remote at the https repo URL
+      ansible.builtin.command:
+        cmd: git -C "{{ mgmt_repo_clone_dir }}" remote set-url {{ mgmt_repo_remote }} {{ mgmt_repo_url }}
+      changed_when: true
+
     - name: Read the node's deployment mode from pegs.env
       ansible.builtin.command:
         cmd: git -c safe.directory={{ mgmt_repo_clone_dir }} -C "{{ mgmt_repo_clone_dir }}" fetch {{ mgmt_repo_remote }} main
@@ -175,6 +185,11 @@
       register: compose_before
       changed_when: false
       failed_when: false
+
+    - name: Re-pin the remote before fetching (idempotent; see pegs.env fetch)
+      ansible.builtin.command:
+        cmd: git -C "{{ mgmt_repo_clone_dir }}" remote set-url {{ mgmt_repo_remote }} {{ mgmt_repo_url }}
+      changed_when: true
 
     - name: Fetch latest from origin
       ansible.builtin.command:
