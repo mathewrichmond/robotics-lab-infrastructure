@@ -80,6 +80,21 @@
     # Extract to a scratch dir and copy ONLY the binary — /usr/local/bin also
     # holds other software, and the unarchive module has no `includes` param
     # (the release tarball also carries LICENSE/NOTICE which must not land there).
+    # unarchive never creates `dest` (and `creates:` cannot rescue a missing
+    # dir), so remove any stale scratch dir and recreate it first — otherwise
+    # a re-converge with a cleaned /tmp fails "dest must be an existing dir".
+    - name: Clear stale node_exporter scratch dir
+      ansible.builtin.file:
+        path: "/tmp/{{ node_exporter_release }}"
+        state: absent
+      when: ne_install_needed | bool
+
+    - name: Ensure node_exporter scratch dir exists
+      ansible.builtin.file:
+        path: "/tmp/{{ node_exporter_release }}"
+        state: directory
+      when: ne_install_needed | bool
+
     - name: Extract node_exporter tarball to a scratch dir
       ansible.builtin.unarchive:
         src: "/tmp/{{ node_exporter_release }}.tar.gz"
