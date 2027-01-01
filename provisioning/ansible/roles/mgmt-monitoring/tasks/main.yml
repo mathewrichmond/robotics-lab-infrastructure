@@ -43,12 +43,30 @@
       when: ne_install_needed | bool
 
     - name: Extract this release's published checksum
+      # check_mode: false so the extraction ALSO runs under --check: shell is
+      # a pure read here, and without it the checksum below renders empty in
+      # check mode and get_url rejects it ("The checksum format is invalid" —
+      # the laptop verify-converge failure that masked the real state).
       ansible.builtin.shell: >-
         set -o pipefail;
         awk '$2 == "{{ node_exporter_release }}.tar.gz" {print $1}'
         /tmp/node_exporter-{{ node_exporter_version }}.sha256sums.txt
       register: ne_sha_extract
       changed_when: false
+      check_mode: false
+      when: ne_install_needed | bool
+
+    - name: Assert the extracted checksum is a sha256 digest
+      # Names the failure instead of a cryptic get_url checksum-format error
+      # when the manifest lacks a line for this release artifact (e.g. the
+      # manifest download was skipped, or the release layout changed).
+      ansible.builtin.assert:
+        that:
+          - ne_sha_extract.stdout | default('') | trim is match('^[a-f0-9]{64}$')
+        fail_msg: >-
+          No sha256 line for {{ node_exporter_release }}.tar.gz in
+          /tmp/node_exporter-{{ node_exporter_version }}.sha256sums.txt —
+          check the manifest download and the release naming.
       when: ne_install_needed | bool
 
     - name: Download node_exporter release tarball (checksum-verified)
@@ -59,16 +77,30 @@
         checksum: "sha256:{{ ne_sha_extract.stdout | trim }}"
       when: ne_install_needed | bool
 
-    # Extract to a scratch dir and copy ONLY the binary — /usr/local/bin also
-    # holds other software, and the unarchive module has no `includes` param
-    # (the release tarball also carries LICENSE/NOTICE which must not land there).
-    - name: Extract node_exporter tarball to a scratch dir
-      ansible.builtin.unarchive:
-        src: "/tmp/{{ node_exporter_release }}.tar.gz"
-        dest: "/tmp/{{ node_exporter_release }}"
-        remote_src: true
-        creates: "/tmp/{{ node_exporter_release }}/{{ node_exporter_release }}/node_exporter"
+    # Extract to a scratch dir and install ONLY the binary — /usr/local/bin
+    # also holds other software, and the release tarball also carries
+    # LICENSE/NOTICE which must not land there. Two check-mode traps shaped
+    # this flow (runs 53185796704 / 53186528279, ansible-core 2.15):
+    #   1. `unarchive` fails its check-mode path with "dest must be an
+    #      existing dir" even when dest exists — extract with shell instead.
+    #   2. `copy` with remote_src FAILS its check-mode path with "Source ...
+    #      not found" — under --check shell tasks never run, so the scratch
+    #      dir the copy reads is absent. Mark the copy check_mode: false so
+    #      it no-ops in check mode (reporting would-be-changes against real
+    #      state) instead of failing on the missing src stat.
+    - name: Check whether the scratch extraction is already in place
+      ansible.builtin.stat:
+        path: "/tmp/{{ node_exporter_release }}/{{ node_exporter_release }}/node_exporter"
+      register: ne_scratch_stat
       when: ne_install_needed | bool
+
+    - name: Extract node_exporter tarball to a scratch dir
+      ansible.builtin.shell: |
+        set -eu
+        rm -rf "/tmp/{{ node_exporter_release }}"
+        mkdir -p "/tmp/{{ node_exporter_release }}"
+        tar -xzf "/tmp/{{ node_exporter_release }}.tar.gz" -C "/tmp/{{ node_exporter_release }}"
+      when: ne_install_needed | bool and not ne_scratch_stat.stat.exists | default(false)
 
     - name: Install node_exporter to /usr/local/bin
       ansible.builtin.copy:
@@ -78,7 +110,14 @@
         owner: root
         group: wheel
         mode: "0755"
-      when: ne_install_needed | bool
+      # The shell extraction above never runs under --check, so the src path
+      # does not exist for the copy in check mode at all: both the check-mode
+      # source stat (run 53186528279) and even check_mode: false (run
+      # 53186938824 — the forced execution still stats the remote src) fail
+      # with "Source ... not found". Skip the whole task under --check; a
+      # check run reports the install as skipped, which is accurate — the
+      # binary lands during a real apply, which runs extract then copy.
+      when: ne_install_needed | bool and not (ansible_check_mode | default(false))
 
     - name: Ensure log directory exists
       ansible.builtin.file:
@@ -105,10 +144,15 @@
       when: ne_install_needed | bool or ne_plist.changed | bool
 
     - name: Ensure node_exporter is loaded (first run / service lost)
+      # Shell is check-mode-skipped; the port/endpoint probes below cover the
+      # "daemon lost" case in both modes.
       ansible.builtin.shell: |
         launchctl print system/{{ node_exporter_label }} >/dev/null 2>&1 || \
           launchctl bootstrap system /Library/LaunchDaemons/{{ node_exporter_label }}.plist
       changed_when: false
+      # The plist template above is skipped under --check, so a freshly
+      # deployed plist does not exist yet for bootstrap to load.
+      when: not (ansible_check_mode | default(false))
 
     - name: Wait for the metrics port
       ansible.builtin.wait_for:

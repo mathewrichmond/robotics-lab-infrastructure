@@ -614,9 +614,9 @@ async def test_mgmt_converge_dispatches(backend, monkeypatch):
     )
 
 
-async def test_mgmt_converge_fermi_warns_runner_blocked(backend, monkeypatch):
+async def test_mgmt_converge_fermi_notes_ipv4_path(backend, monkeypatch):
     monkeypatch.setattr(m, "ALLOW_WRITES", True)
     monkeypatch.setattr(m, "MCP_GITHUB_DEPLOY_TOKEN", "fake-pat")
     backend.on("POST", "dispatches", 204, "")
     out = await m.mgmt_converge("fermi", "", True, confirm=True)
-    assert "refuses SSH from the runner" in out
+    assert "IPv4" in out

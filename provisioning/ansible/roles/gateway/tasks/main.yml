@@ -366,6 +366,10 @@
     repo: "https://github.com/mathewrichmond/robotics-lab-infrastructure.git"
     dest: "{{ gateway_repo_clone_dir }}"
     version: main
+  environment:
+    GIT_TERMINAL_PROMPT: "0"
+    GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new"
+    GIT_ASKPASS: "/usr/bin/false"
   become: true
   become_user: "{{ gateway_user }}"
   when: not gateway_repo_stat.stat.exists
@@ -373,6 +377,13 @@
 - name: Fetch origin/main (peg lookup + drift capture input)
   ansible.builtin.command:
     cmd: git -C "{{ gateway_repo_clone_dir }}" fetch origin main
+  # Non-interactive guard (same contract as roles/mgmt-stack mgmt_git_env):
+  # GIT_TERMINAL_PROMPT=0 turns a credential prompt into an immediate error
+  # instead of hanging the converge until the job ceiling.
+  environment:
+    GIT_TERMINAL_PROMPT: "0"
+    GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new"
+    GIT_ASKPASS: "/usr/bin/false"
   become: true
   become_user: "{{ gateway_user }}"
   changed_when: false

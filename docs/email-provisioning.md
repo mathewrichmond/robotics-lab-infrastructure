@@ -167,6 +167,19 @@ reached Roundcube. If a browser still shows something unexpected:
   up (`docker ps` on shannon, or MCP `portainer_containers`) and that
   `proxy_host/18.conf` still forwards to `192.168.0.15:9302`. The outpost
   speaks **plain HTTP only** — TLS attempts against :9302/:9445 fail.
+- **`webserver is functioning normally` again, but curl works** (2027-01-01
+  recurrence) — the custom vhost's `webmail.` location had drifted back to
+  a docker-network IP (`172.19.0.10:9000`), which a stack restart had
+  reassigned to **`core_litellm`** — so `webmail.` traffic was being
+  proxied to LiteLLM's port 9000, not the outpost. This variant does NOT
+  502; it answers with whatever LiteLLM returns, which browsers surfacing
+  the roundtrip as the MXroute fallback experience. Same root cause and
+  same rule: **never target docker-network IPs in vhosts.** Fixed by
+  pointing the location at the durable target `192.168.0.15:9302` (host
+  LAN IP + published port); backup `.bak-docker-ip-fix`. Note the custom
+  vhost still shadows NPM proxy host 18 for `webmail.` traffic (first
+  matching server block wins), so the vhost location MUST stay in sync
+  with host 18's target.
 - **`mail-users` group empty** — a group's parent/child hierarchy does
   NOT auto-populate members; add users directly (authentik UI group or
   `PATCH /api/v3/core/groups/<id>/ {"users": [<pk>]}`). The provider

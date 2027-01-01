@@ -8,3 +8,15 @@
 # absent — an empty mgmt_ssh_pub_key skips the authorized_keys task.
 mgmt_ssh_pub_key_file: "{{ ansible_ssh_private_key_file + '.pub' }}"
 mgmt_sudoers_file: /etc/sudoers.d/90-lab-management
+
+# GitHub's published SSH host keys (https://api.github.com/meta -> ssh_keys,
+# retrieved 2027-01-01). Written into the lab user's ~/.ssh/known_hosts by the
+# mgmt-access role via lineinfile, so ssh-keygen validates the key material on
+# write. Without these entries a node whose clone remote ever resolves over
+# SSH (or whose known_hosts predates the seed) dies on its first fetch with
+# "Host key verification failed." — the 2027-01 fermi real-converge failure,
+# run 53189407527 (check-mode never runs the git body, so only a real apply
+# exposed it).
+mgmt_github_host_keys:
+  - "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+  - "github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg="
