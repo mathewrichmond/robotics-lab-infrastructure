@@ -83,9 +83,19 @@ ls "$BACKUP_MOUNT" >/dev/null 2>&1 || die "backup mount $BACKUP_MOUNT not respon
 mkdir -p "$BACKUP_DEST" 2>/dev/null || die "cannot create $BACKUP_DEST"
 LOCK_DIR="$BACKUP_DEST/.lock"
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-    lock_age=$(( $(date +%s) - $(stat -c %Y "$LOCK_DIR" 2>/dev/null || stat -f %m "$LOCK_DIR") ))
-    if [ "$lock_age" -gt 7200 ]; then
-        say "WARN: clearing stale lock (age ${lock_age}s)"
+    # stale-lock takeover: dead recorded pid = stale; 2h mtime is the
+    # last-resort fallback (a live run must never be cleared mid-flight)
+    stale=0
+    lock_pid=$(cat "$LOCK_DIR/pid" 2>/dev/null || true)
+    if [ -n "$lock_pid" ] && ! kill -0 "$lock_pid" 2>/dev/null; then
+        stale=1; say "WARN: clearing stale lock (pid $lock_pid is dead)"
+    else
+        lock_age=$(( $(date +%s) - $(stat -c %Y "$LOCK_DIR" 2>/dev/null || stat -f %m "$LOCK_DIR") ))
+        if [ "$lock_age" -gt 7200 ]; then
+            stale=1; say "WARN: clearing stale lock (age ${lock_age}s)"
+        fi
+    fi
+    if [ "$stale" -eq 1 ]; then
         rm -rf "$LOCK_DIR"
         mkdir "$LOCK_DIR" 2>/dev/null || die "another backup is running"
     else

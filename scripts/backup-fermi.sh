@@ -142,10 +142,19 @@ dk info >/dev/null 2>&1 || die "docker daemon not reachable"
 LOCK_DIR="$DRIVE_SUB/.lock"
 mkdir -p "$DRIVE_SUB" 2>/dev/null || die "cannot create $DRIVE_SUB"
 if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-    # stale-lock takeover: no mtime updates for 2h (GNU or BSD stat)
-    lock_age=$(( $(date +%s) - $(stat -c %Y "$LOCK_DIR" 2>/dev/null || stat -f %m "$LOCK_DIR") ))
-    if [ "$lock_age" -gt 7200 ]; then
-        say "WARN: clearing stale lock (age ${lock_age}s)"
+    # stale-lock takeover: dead recorded pid = stale; 2h mtime (GNU or BSD
+    # stat) is the last-resort fallback (a live run is never cleared)
+    stale=0
+    lock_pid=$(cat "$LOCK_DIR/pid" 2>/dev/null || true)
+    if [ -n "$lock_pid" ] && ! kill -0 "$lock_pid" 2>/dev/null; then
+        stale=1; say "WARN: clearing stale lock (pid $lock_pid is dead)"
+    else
+        lock_age=$(( $(date +%s) - $(stat -c %Y "$LOCK_DIR" 2>/dev/null || stat -f %m "$LOCK_DIR") ))
+        if [ "$lock_age" -gt 7200 ]; then
+            stale=1; say "WARN: clearing stale lock (age ${lock_age}s)"
+        fi
+    fi
+    if [ "$stale" -eq 1 ]; then
         rm -rf "$LOCK_DIR"
         mkdir "$LOCK_DIR" 2>/dev/null || die "another backup is running"
     else
