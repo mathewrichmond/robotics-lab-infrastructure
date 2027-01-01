@@ -110,12 +110,14 @@
         owner: root
         group: wheel
         mode: "0755"
-      when: ne_install_needed | bool
       # The shell extraction above never runs under --check, so the src path
-      # does not exist for the copy's check-mode source stat — skip the copy
-      # in check mode entirely rather than let it fail (run 53186528279).
-      # Real applies run the extraction and the copy in order as normal.
-      check_mode: false
+      # does not exist for the copy in check mode at all: both the check-mode
+      # source stat (run 53186528279) and even check_mode: false (run
+      # 53186938824 — the forced execution still stats the remote src) fail
+      # with "Source ... not found". Skip the whole task under --check; a
+      # check run reports the install as skipped, which is accurate — the
+      # binary lands during a real apply, which runs extract then copy.
+      when: ne_install_needed | bool and not (ansible_check_mode | default(false))
 
     - name: Ensure log directory exists
       ansible.builtin.file:
@@ -148,6 +150,9 @@
         launchctl print system/{{ node_exporter_label }} >/dev/null 2>&1 || \
           launchctl bootstrap system /Library/LaunchDaemons/{{ node_exporter_label }}.plist
       changed_when: false
+      # The plist template above is skipped under --check, so a freshly
+      # deployed plist does not exist yet for bootstrap to load.
+      when: not (ansible_check_mode | default(false))
 
     - name: Wait for the metrics port
       ansible.builtin.wait_for:
