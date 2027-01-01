@@ -79,7 +79,14 @@ ssh -i ~/.ssh/labadmin-maintenance labadmin@192.168.0.15   # authenticated audit
   args after a literal `--` (`bash -s -- "$@"`). Do NOT pass the script as
   an ssh argument: sshd concatenates all post-command argv into one string,
   so the stdin script's `$1` would become the script text itself (root-
-  caused live; the lock `mkdir` silently received an empty path).
+  caused live; the lock `mkdir` silently received an empty path). Corollary:
+  a remote script must NEVER spawn another stdin-consuming shell (e.g.
+  `bash -s` as a wrapper) — the inner shell inherits the script's stdin pipe
+  and eats the remaining script lines as its own input, silently skipping
+  the rest of the script while exiting 0 (root-caused live: the sink-side
+  manifest/retention update never ran for two consecutive "successful"
+  runs). Remote functions read their arguments from positional params and
+  the invocation ends with `</dev/null`.
 - Provisioning requirement: `~/.ssh/labadmin-maintenance` authorized for
   labadmin in `~/.ssh/authorized_keys` on shannon, and `192.168.0.15` in
   `known_hosts`. The script preflights the broker and exits with a fix
