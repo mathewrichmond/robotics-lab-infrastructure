@@ -412,6 +412,9 @@ services:
   # ROOT, because Fermi's docker socket is root-only:
   #   sudo docker compose -f agent-compose.yml up -d
   # EDGE_ID/EDGE_KEY are read from the adjacent .env (auto-loaded by compose).
+  # A .env missing them recreates the agent with an empty identity — keep the
+  # PORTAINER_EDGE_* keys in it (fermi/oppy templates carry them; spark lacked
+  # them until 2027-01 — that gap broke the spark endpoint tunnel).
   # =========================================================================
 
 volumes:

@@ -290,21 +290,63 @@ jobs:
           if [ -f deployments/pegs.env ]; then
             CURRENT="$(grep -E "^${NODE}=" deployments/pegs.env | cut -d= -f2 | tr -d '[:space:]' || true)"
           fi
+          # Pre-promote mode: the newest value in pegs.env history that is NOT
+          # the record this run just pushed. ci-promote.sh pushes a "main"
+          # record for node-mode promotes, so CURRENT can be the literal
+          # string "main" — the pre-promote value is then the previous
+          # history entry (possibly an older pin), not "nothing".
+          MODE_BEFORE=""
+          while read -r c; do
+            val="$(git show "$c:deployments/pegs.env" 2>/dev/null \
+                   | { grep -E "^${NODE}=" || true; } | cut -d= -f2 | tr -d '[:space:]' || true)"
+            if [ -n "$val" ] && [ "$val" != "$CURRENT" ]; then
+              MODE_BEFORE="$val"; break
+            fi
+          done < <(git log --format=%H -n 30 origin/main -- deployments/pegs.env)
           # SHA empty (or unresolvable): the deploy-time resolution ci-promote.sh
           # pushed is authoritative — anything on main other than that record
           # that differs from it is a candidate previous state.
           if [ -z "$PROMOTED" ]; then PROMOTED="$CURRENT"; fi
           PREV=""
-          while read -r c; do
-            val="$(git show "$c:deployments/pegs.env" 2>/dev/null \
-                   | { grep -E "^${NODE}=" || true; } | cut -d= -f2 | tr -d '[:space:]' || true)"
-            if [ -n "$val" ] && [ "$val" != "$PROMOTED" ] && [ "$val" != "$CURRENT" ] && [ "$val" != "main" ]; then
-              PREV="$val"; break
+          if [ "$MODE_BEFORE" = "main" ]; then
+            if [ "$CURRENT" = "main" ]; then
+              # The node was in main mode before AND after this promote, so a
+              # failed probe left it at exactly the state it started in
+              # (main's tip, resolved at deploy time). There is no prior pin to
+              # restore and pinning one would needlessly freeze the node off
+              # main — safe no-op, alert issue still gets filed by the alert leg.
+              echo "::note::$NODE was in main mode before and after the failed promote — nothing to revert (deployed state == pre-promote state)"
+              exit 0
             fi
-          done < <(git log --format=%H -n 30 origin/main -- deployments/pegs.env)
-          if [ -z "$PREV" ]; then
-            echo "::error::no previous peg recorded for $NODE — manual intervention needed"
-            exit 1
+            # main mode before, pin after: restore the previous pin if the
+            # history has one, else the deploy/<node> branch tip (the same
+            # proxy ci-rollback.sh uses when no older pin exists).
+            while read -r c; do
+              val="$(git show "$c:deployments/pegs.env" 2>/dev/null \
+                     | { grep -E "^${NODE}=" || true; } | cut -d= -f2 | tr -d '[:space:]' || true)"
+              if [ -n "$val" ] && [ "$val" != "main" ] && [ "$val" != "$CURRENT" ]; then
+                PREV="$val"; break
+              fi
+            done < <(git log --format=%H -n 30 origin/main -- deployments/pegs.env)
+            if [ -z "$PREV" ]; then
+              PREV="$(git rev-parse --verify --quiet "origin/deploy/${NODE}" || true)"
+            fi
+            if [ -z "$PREV" ]; then
+              echo "::note::$NODE was in main mode with no prior pin and no deploy/$NODE branch — nothing to revert"
+              exit 0
+            fi
+          else
+            while read -r c; do
+              val="$(git show "$c:deployments/pegs.env" 2>/dev/null \
+                     | { grep -E "^${NODE}=" || true; } | cut -d= -f2 | tr -d '[:space:]' || true)"
+              if [ -n "$val" ] && [ "$val" != "$PROMOTED" ] && [ "$val" != "$CURRENT" ] && [ "$val" != "main" ]; then
+                PREV="$val"; break
+              fi
+            done < <(git log --format=%H -n 30 origin/main -- deployments/pegs.env)
+            if [ -z "$PREV" ]; then
+              echo "::error::no previous peg recorded for $NODE — manual intervention needed"
+              exit 1
+            fi
           fi
           echo "re-pinning deploy/$NODE back to $PREV (pin override)"
           git push -q --force origin "${PREV}:refs/heads/deploy/${NODE}"

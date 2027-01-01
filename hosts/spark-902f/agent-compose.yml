@@ -7,9 +7,12 @@
 # never goes into git).
 #
 # Managed by Ansible (roles/mgmt-stack), which `docker compose -f agent-compose.yml
-# up -d`s this file whenever the clone converges. EDGE_ID/EDGE_KEY come from the
-# adjacent .env (auto-loaded by compose for var interpolation) — refresh them
-# from `scripts/gitops-setup.sh` output whenever Portainer endpoints are recreated.
+# up -d --remove-orphans`s this file whenever the clone converges. EDGE_ID/EDGE_KEY
+# MUST be present in the adjacent .env (compose auto-loads it for var interpolation)
+# — refresh them from `scripts/gitops-setup.sh` output whenever Portainer endpoints
+# are recreated. Never recreate this agent from a .env missing those keys: an
+# empty EDGE_ID/EDGE_KEY starts a zombie agent that never checks in (endpoint
+# disconnected, every GitOps deploy through it fails — 2027-01 spark incident).
 #
 # Outbound-only tunnel to Shannon's Portainer edge endpoint server (:8000).
 # extra_hosts maps bare `portainer` -> Shannon's LAN IP (no DNS zone resolves it).

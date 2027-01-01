@@ -454,6 +454,9 @@ services:
   # secret that never goes into git). Deploy it separately on the host:
   #   docker compose -f agent-compose.yml up -d
   # EDGE_ID/EDGE_KEY are read from the adjacent .env (auto-loaded by compose).
+  # A .env missing them recreates the agent with an empty identity — keep the
+  # PORTAINER_EDGE_* keys in it (fermi/oppy templates carry them; spark lacked
+  # them until 2027-01 — that gap broke the spark endpoint tunnel).
   # Outbound-only tunnel; extra_hosts maps bare `portainer` -> shannon's LAN IP.
   # ===========================================================================
 

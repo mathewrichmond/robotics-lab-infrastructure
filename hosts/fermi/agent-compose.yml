@@ -10,7 +10,7 @@
 # up -d`s this file whenever the clone converges. Fermi's docker socket is
 # root-only, so run it with sudo:
 #   sudo docker compose -f agent-compose.yml up -d
-# EDGE_ID/EDGE_KEY come from the adjacent .env (auto-loaded by compose for var
+# EDGE_ID/EDGE_KEY MUST be present in the adjacent .env (auto-loaded by compose for var
 # interpolation) — refresh them from `scripts/gitops-setup.sh` output whenever
 # Portainer endpoints are recreated.
 #
