@@ -116,6 +116,35 @@
       existing authorized_keys entry is untouched.
   when: mgmt_ssh_pub_key | length == 0
 
+# --- GitHub host-key pinning (keeps node-side `git fetch` non-interactive) ---
+# mgmt_git_env sets GIT_SSH_COMMAND with BatchMode=yes, so the FIRST unknown
+# host key for github.com is a hard failure ("Host key verification failed.").
+# Nodes that never had an interactive ssh to github.com have no known_hosts
+# entry — the 2027-01 fermi real-converge failure (run 53189407527) died on
+# exactly this in the mgmt-stack pegs.env fetch. Seed the published keys
+# idempotently; lineinfile validates the key material on write.
+# The git fetches this unblocks run under play-level `become: true`, so ssh
+# resolves ~ from root (/var/root) — the keys must be pinned in BOTH the lab
+# user's and root's known_hosts. labadmin_home_dir comes from group_vars;
+# on macOS (shannon) root's home is /var/root, on Linux it is /root.
+- name: Pin GitHub's SSH host keys in the lab user's known_hosts
+  ansible.builtin.lineinfile:
+    path: "{{ labadmin_home_dir }}/.ssh/known_hosts"
+    line: "{{ item }}"
+    create: true
+    owner: "{{ ansible_user }}"
+    mode: "0600"
+  loop: "{{ mgmt_github_host_keys }}"
+
+- name: Pin GitHub's SSH host keys in root's known_hosts (git runs under become)
+  ansible.builtin.lineinfile:
+    path: "/{{ 'var/root' if ansible_os_family == 'Darwin' else 'root' }}/.ssh/known_hosts"
+    line: "{{ item }}"
+    create: true
+    owner: root
+    mode: "0600"
+  loop: "{{ mgmt_github_host_keys }}"
+
 # --- Docker group membership (fermi: LabAdmin not yet in the docker group) --
 - name: Stat the Docker socket to find its owning group
   ansible.builtin.stat:
