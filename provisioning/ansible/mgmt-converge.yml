@@ -64,10 +64,22 @@
 # The existing gateway role, now driven over SSH from the workstation. The
 # explicit PATH keeps brew/colima/launchctl resolvable under `sudo -H` on
 # macOS regardless of the invoking shell.
+#
+# Re-include the vault secrets: `hostvars` in a later play returns ONLY play-1
+# scoped facts, not play-1's include_vars results, so the gateway play would
+# otherwise see `vault_portainer_password` as undefined and the Portainer
+# provisioning tasks would fail (roles/gateway/vars fail loudly by design).
 - name: Converge gateway node (Shannon) to repo source of truth
   hosts: gateway
   become: true
   gather_facts: true
+  pre_tasks:
+    - name: Load encrypted lab secrets when a usable local passphrase exists
+      ansible.builtin.include_vars: "{{ playbook_dir }}/vars/vault.yml"
+      run_once: true
+      when: (lookup('ansible.builtin.file', playbook_dir + '/.vault_pass.txt')
+             | default('') | trim)
+             != 'REPLACE_WITH_STRONG_VAULT_PASSPHRASE_AT_LEAST_32_CHARACTERS_LONG'
   environment:
     PATH: /opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
   roles:

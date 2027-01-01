@@ -29,6 +29,25 @@
     owner: root
     mode: "0755"
 
+- name: Check for visudo (not shipped on Asustor ADM)
+  ansible.builtin.shell: command -v visudo
+  register: visudo_check
+  changed_when: false
+  failed_when: false
+
+- name: Check for sudo (Asustor ADM ships it outside the default PATH)
+  ansible.builtin.shell: command -v sudo || echo /usr/builtin/bin/sudo
+  register: sudo_check
+  changed_when: false
+  failed_when: false
+
+- name: Resolve the sudo binary path (lazy-template-safe)
+  ansible.builtin.set_fact:
+    mgmt_sudo_bin: >-
+      {{ (sudo_check.stdout | default('', true)) | trim
+         or '/usr/builtin/bin/sudo' }}
+  when: sudo_check.rc is defined
+
 - name: Grant passwordless sudo to the lab management account
   ansible.builtin.copy:
     content: "{{ ansible_user }} ALL=(ALL) NOPASSWD:ALL\n"
@@ -36,11 +55,18 @@
     owner: root
     group: "{{ 'wheel' if ansible_system == 'Darwin' else 'root' }}"
     mode: "0440"
-    validate: "visudo -cf %s"
+    # visudo pre-flight where available; ADM has no visudo, and the rule is a
+    # single fixed line whose syntax is exercised by the next task's `sudo -n`.
+    validate: "{{ 'visudo -cf %s' if visudo_check.rc == 0 else omit }}"
 
+# ADM quirk: root's PATH differs from the user's, and Asustor ships sudo at
+# /usr/builtin/bin/sudo (outside the default become-session PATH) — so probe
+# with the shell module and use the resolved binary from mgmt_sudo_bin.
 - name: Verify passwordless sudo now works
-  ansible.builtin.command: sudo -n true
+  ansible.builtin.shell: "{{ mgmt_sudo_bin }} -n true && echo NOPASSWD_OK"
+  register: sudo_verify
   changed_when: false
+  failed_when: sudo_verify.rc != 0
 
 # labadmin_home_dir comes from group_vars/all.yml (/home/<user> on Linux,
 # /Users/<user> on macOS) — avoids getent, which macOS does not ship.
@@ -75,15 +101,35 @@
   failed_when: false
   when: docker_sock.stat.exists
 
+- name: Discover the Docker socket group when getent is unavailable (macOS / Asustor)
+  ansible.builtin.command: "stat -f '%Sg' /var/run/docker.sock"
+  register: docker_sock_group_fallback
+  changed_when: false
+  failed_when: false
+  when:
+    - docker_sock.stat.exists
+    - docker_sock_group_entry is not defined or (docker_sock_group_entry | length == 0)
+    - ansible_os_family != 'Debian'
+
+- name: Compute the Docker socket group name via lookup
+  ansible.builtin.set_fact:
+    mgmt_docker_sock_group: >-
+      {{ entry_group or fallback_group }}
+  vars:
+    entry_group: >-
+      {{ (docker_sock_group_entry | default([], true) | first | default({}, true)).group
+         | default('', true) }}
+    fallback_group: >-
+      {{ (docker_sock_group_fallback | default({}, true)).stdout | default('', true) | trim }}
+
 - name: Add lab account to the Docker socket group (for interactive docker)
   ansible.builtin.user:
     name: "{{ ansible_user }}"
-    groups: "{{ docker_sock_group_entry[0].group }}"
+    groups: "{{ mgmt_docker_sock_group }}"
     append: true
   when:
     - mgmt_docker_needs_sudo | default(false)
     - docker_sock.stat.exists
-    - docker_sock_group_entry | length > 0
-    - docker_sock_group_entry[0].group | length > 0
+    - mgmt_docker_sock_group | length > 0
   # Takes effect after the account's next login; until then the mgmt roles
   # run docker via sudo (become: true).

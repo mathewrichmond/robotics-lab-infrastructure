@@ -2,11 +2,17 @@
 - name: Load gateway autostart daemons
   ansible.builtin.shell: |
     # NOTE: AirConnect labels (com.shannon.airconnect-*) removed from this list on 2026-08-31 — see tasks/main.yml removal block.
+    # bootstrap-only when not already loaded: a forced bootout here would bounce
+    # the live Colima VM and the whole gateway stack on EVERY converge run, even
+    # when the plist files are unchanged (the converge must be a no-op then).
     for label in com.shannon.gateway-colima com.shannon.gateway-stack; do
-      launchctl bootout system "$label" 2>/dev/null || true
+      if launchctl print "system/$label" >/dev/null 2>&1; then
+        continue
+      fi
       launchctl bootstrap system "/Library/LaunchDaemons/$label.plist"
     done
   become: true
+  changed_when: false
 
 # Per-user LaunchAgent lives in the gui/<uid> domain, not system/. Runs as
 # labadmin so the LaunchAgents dir it touches is that user's; bootout is
@@ -28,4 +34,7 @@
     DOCKER_HOST=unix:///Users/labadmin/.colima/default/docker.sock \
       docker compose -f {{ gateway_stack_dir }}/docker-compose.yml restart prometheus
   become: true
+  # As labadmin: the Colima VM and its socket live under labadmin's home;
+  # docker under root cannot reach it the same way.
+  become_user: "{{ labadmin_user }}"
 

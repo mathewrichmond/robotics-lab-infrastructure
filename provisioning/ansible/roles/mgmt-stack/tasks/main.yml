@@ -104,10 +104,16 @@
       register: git_status
       changed_when: false
 
+    # ansible.builtin.command splits args without a shell, so the > redirect
+    # must go through ansible.builtin.shell (timestamp precomputed so the
+    # debug task below can name the same file).
+    - name: Compute drift patch path
+      ansible.builtin.set_fact:
+        repo_drift_patch: "{{ mgmt_repo_clone_dir | dirname }}/repo-drift-{{ inventory_hostname }}-{{ now().strftime('%Y%m%d-%H%M%S') }}.patch"
+      when: git_status.stdout | length > 0
+
     - name: Save local drift as a timestamped patch before converging
-      ansible.builtin.command: >
-        git -C {{ mgmt_repo_clone_dir }} diff
-        > {{ mgmt_repo_clone_dir | dirname }}/repo-drift-{{ inventory_hostname }}-{{ now().strftime('%Y%m%d-%H%M%S') }}.patch
+      ansible.builtin.shell: "git -C {{ mgmt_repo_clone_dir }} diff > {{ repo_drift_patch }}"
       when: git_status.stdout | length > 0
 
     - name: Discard uncommitted local changes (repo is canonical)
@@ -118,9 +124,9 @@
       ansible.builtin.debug:
         msg: >-
           LOCAL DRIFT DETECTED on {{ inventory_hostname }} — a patch was
-          saved at {{ mgmt_repo_clone_dir | dirname }}/repo-drift-{{ inventory_hostname }}-*.patch
-          before converging to origin/{{ mgmt_repo_branch }}. If the changes
-          were intentional, review and apply it (git apply / git am).
+          saved at {{ repo_drift_patch }} before converging to
+          origin/{{ mgmt_repo_branch }}. If the changes were intentional,
+          review and apply it (git apply / git am).
       when: git_status.stdout | length > 0
 
     # --- 3. Converge to origin ------------------------------------------------
