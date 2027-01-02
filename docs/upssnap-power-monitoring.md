@@ -201,3 +201,27 @@ resolved, and the second one is a permanent gotcha of the PocketBase fork:
    8 devices) **and** a real-browser dashboard load both pass; the SSO user's
    `permissions` row (`read`+`power` on all 8 device ids) is what makes the
    dashboard render.
+
+## 2027-01-02 — Blank page again after a gateway restart (stale token, same class)
+
+The same stale-token symptom recurred after the shannon gateway stack
+restarted (~05:32 UTC). The compose entrypoint's `superuser upsert` ran on
+every start and **re-created the superuser record with a new PocketBase id**
+(`uc98k7tu1llzit…`, replacing `000000000000001`); every token minted under the
+old id (browser sessions for *any* user, the `lab_mcp` cache) became invalid,
+so browsers holding a pre-restart token show "Missing or invalid
+authentication" / an empty dashboard even though devices, ports, and all
+`permissions` rows survived intact.
+
+**Fix: re-login** — the UpSnap login page (or a hard reload of `/login/` if
+the app 401-loops) then sign in with the superuser password or the
+"Log in with authentik (SSO)" button. Verified end-to-end 2027-01-02: SSO
+popup → authentik akadmin login → redirect back → dashboard renders all 8
+devices from the user's own browser. After any such restart also run
+`docker restart lab_mcp` so the MCP token cache re-authenticates (same
+gotcha as §2026-12-26 item 6).
+
+Blast-radius rule of thumb: a gateway restart should NOT log users out of
+UpSnap. If it does, suspect the superuser record was recreated (check
+`GET /api/collections/_superusers/records` for a changed `id` / fresh
+`updated` timestamp) rather than assuming a pb_data wipe.
