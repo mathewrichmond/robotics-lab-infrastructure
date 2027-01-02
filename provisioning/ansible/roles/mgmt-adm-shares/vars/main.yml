@@ -1,0 +1,56 @@
+---
+# mgmt-adm-shares role vars
+#
+# fermi share layer: ADM is the ONE registry of record for every network-
+# reachable fermi directory (NFS export, SMB share, or local docker bind).
+# See docs/backup-restore.md §2 "fermi share layer" for the mechanics.
+mgmt_adm_shares_enabled: true
+
+# Expected ADM shared folders. Each entry maps an ADM share name to its
+# backing directory on the volume (that directory must exist — the mgmt-stack
+# fermi_directories ledger creates them — and must be mounted under /share).
+#
+# NOTE: only the two shares registered during the 2027-01 backup work are
+# listed. The pre-existing ADM shares (Docker, Public, Web, User Homes, home,
+# dataset-library, dataset-mgr, model-mgr, postgres-data, mariadb-data) are
+# discovered by the audit and reported for drift, but are NOT enforced —
+# several serve ADM itself or were created out-of-band, and failing the
+# converge over them would be wrong. Add entries here as shares come under
+# management.
+adm_expected_shares:
+  lab-backups: /volume1/lab-backups
+  model-registry: /volume1/model-registry
+
+# Share names ADM itself creates/owns — never report them as orphans.
+# (home/User Homes/Public are ADM's built-ins; Web/Docker predate this role
+# and serve ADM/Portainer respectively.)
+adm_system_shares:
+  - home
+  - "User Homes"
+  - Public
+  - Web
+  - Docker
+
+# Optional scripted registration (ADM 5.1.5 / AS5404T contract, verified live
+# 2027-01): login.cgi -> sid -> POST accessControl/share.cgi act=add. There is
+# NO offline/CLI share-creation path, so registration is either the ADM web UI
+# (click-path printed by the role when a share is missing) or these credentials.
+# Set via Vault (secret/lab/adm) or -e; NEVER commit a password here:
+#   adm_shares_credentials:
+#     login: <ADM admin username>
+#     password: <ADM admin password>
+# When unset (default) the role audits only and fails with remediation
+# instructions — the safe posture until an operator provides creds.
+adm_shares_credentials: {}
+
+# ADM local web API (the share.cgi wizard's backend, served on the host).
+adm_portal_base: "http://127.0.0.1:8000"
+
+# Python on the node used for sqlite reads (share-history audit) and the
+# login/add API calls. ADM has no system python3 in PATH; this is the
+# verified interpreter path on fermi.
+adm_audit_python: /home/LabAdmin/.lab-python/python/bin/python3.12
+
+# ADM system log database (share add/remove/profile events land here as
+# '[Shared Folder] ...' strings; timestamps are ADM's base-36 epoch format).
+adm_log_sqlite: /usr/builtin/etc/log/log.sqlite

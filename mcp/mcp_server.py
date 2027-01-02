@@ -173,9 +173,9 @@ DEPLOY_NODES = ("spark", "fermi", "oppy", "shannon")
 RELEASE_TAG_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$")
 # Nodes + tags selectable via mgmt_converge — must match mgmt-converge.yml's
 # `node` choice input; tags must be a subset of mgmt-converge.yml's play tags
-# (access, gateway, stack, monitoring).
+# (access, gateway, stack, monitoring, backup).
 MGMT_NODES = ("all",) + DEPLOY_NODES
-MGMT_TAGS = ("access", "gateway", "stack", "monitoring")
+MGMT_TAGS = ("access", "gateway", "stack", "monitoring", "backup", "shares")
 # Tag string shape: space-separated known tags only (shell-safe by construction).
 MGMT_TAG_RE = re.compile(r"^[a-z]+( [a-z]+)*$")
 
@@ -1336,7 +1336,7 @@ async def deploy_release(
 @mcp.tool(auth=_gate(ROLE_OPERATOR))
 async def mgmt_converge(
     node: str = Field(description="'all' or one node name (spark, fermi, oppy, shannon) — the Ansible hosts to converge."),
-    tags: str = Field(default="", description="Space-separated Ansible tags to run (access, gateway, stack, monitoring); empty = full converge."),
+    tags: str = Field(default="", description="Space-separated Ansible tags to run (access, gateway, stack, monitoring, backup, shares); empty = full converge."),
     check: bool = Field(default=False, description="True = dry run (--check): report what would change without touching the hosts."),
     confirm: bool = False,
 ) -> str:

@@ -1,0 +1,50 @@
+# Prometheus alert rules for NAS backup freshness (mgmt-backup role +
+# scripts/backup-freshness-exporter.py, served by the fermi
+# backup_freshness_exporter container on :19998).
+# Rendered to ~/gateway-stack/prometheus-config/rules/ by
+# provisioning/ansible/onboard-gateway-node.yml; mounted read-only into
+# core_prometheus at /etc/prometheus/rules. No Alertmanager yet — alerts are
+# evaluated and visible at /alerts in the Prometheus UI until routing lands.
+#
+# WHY: backups are invisible by default. A silently-failing cron (bad path,
+# full disk, locked dataset) leaves stale archives on the NAS for weeks; the
+# 2026-12 backup-system audit found exactly this class of gap on several
+# hosts. These alerts page when the newest successful run on any sink host
+# crosses a day, or when the manifest disappears entirely.
+groups:
+  - name: backup-freshness
+    rules:
+      - alert: LabBackupStale
+        # Backups run daily (cron 02:30 local, per-host scripts). 26h gives a
+        # full daily cycle plus slack for a slow run; anything older means at
+        # least one scheduled run failed or never fired.
+        expr: lab_backup_last_ok_age_seconds > 26 * 3600
+        for: 30m
+        labels:
+          severity: warning
+          component: backup
+        annotations:
+          summary: "Backup for {{ $labels.host }} older than 26h"
+          description: >-
+            The newest successful backup run recorded for host
+            {{ $labels.host }} on the fermi sink is {{ $value | humanizeDuration }}
+            old. Check the sink manifest
+            (/volume1/lab-backups/{{ $labels.host }}/manifest.json on fermi)
+            and that host's backup cron/log
+            (mgmt-backup role; converge with tag 'backup').
+      - alert: LabBackupManifestMissing
+        # Manifest gone = exporter sees nothing to age out: fresh sink, wiped
+        # dataset, or the per-host backup dir deleted. Distinct from
+        # LabBackupStale (stale data) — this is the absence of the record.
+        expr: lab_backup_manifest_present == 0
+        for: 30m
+        labels:
+          severity: warning
+          component: backup
+        annotations:
+          summary: "Backup manifest missing for {{ $labels.host }}"
+          description: >-
+            The backup-freshness exporter on fermi cannot find
+            /volume1/lab-backups/{{ $labels.host }}/manifest.json. Either the
+            host's backup has never run or its sink directory was removed.
+            Verify on fermi and re-run the host's backup script manually.

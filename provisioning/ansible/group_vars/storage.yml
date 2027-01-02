@@ -50,3 +50,18 @@ fermi_directories:
   - path: "/volume2/postgres-data"     # PostgreSQL data — SSD volume (CoW disabled for DB perf)
     mode: "0700"
     cow_enabled: false
+  - path: "/volume1/lab-backups"       # Central backup sink — receives compressed critical-data backups from shannon/spark/oppy; live DB dumps from fermi itself; btrfs snapshots protect it locally
+    mode: "0770"
+    cow_enabled: true
+
+# Client IPs allowed to mount /volume1/lab-backups (the central backup sink).
+# Every NIC a client might mount through must be listed — fermi's mountd sees
+# the source IP of the interface the client actually uses (verified live
+# 2026-12-31: spark mounts via .166, oppy via .17 despite their .163/.108
+# identities).
+lab_backup_clients:
+  - "192.168.0.15"    # shannon (gateway)
+  - "192.168.0.163"   # spark 2.5GbE
+  - "192.168.0.166"   # spark 10GbE data NIC
+  - "192.168.0.17"    # oppy 2.5GbE (host identity; .108 alias is stale)
+  - "192.168.0.52"    # oppy 10GbE data NIC

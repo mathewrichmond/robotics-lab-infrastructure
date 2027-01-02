@@ -1,0 +1,133 @@
+---
+# =============================================================================
+# mgmt-backup — Nightly critical-data backups: deploy, schedule, verify
+# ----------------------------------------------------------------------------
+# Each node's backup script (scripts/backup-<host>.sh) publishes compressed
+# critical user data to the central sink on fermi (/volume1/lab-backups via
+# NFS, all_squash→labadmin). This role makes the schedule CONVERGE-OWNED:
+#
+#   1. Deploy the script from the node's git checkout to its canonical path
+#      (the cron line must never depend on a checkout being present).
+#   2. Install the nightly root-cron line via ansible.builtin.cron.
+#      History: fermi's line was hand-installed and spark/oppy's --install
+#      crontab lines never landed (scripts installed 2025-12-31, no cron on
+#      either node — found during the 2027-01 backup audit). The converge now
+#      is the source of truth for all three nodes.
+#   3. Verify: `--check` mode dry-run proves the sink mount, docker access,
+#      and source paths are all healthy before any night depends on it.
+#
+# Shannon is NOT covered: its backup is the TCC-broker LaunchAgent
+# com.shannon.gateway-backup.plist (03:30), verified separately.
+#
+# Toggle off per run:  -e mgmt_backup_enabled=false
+# =============================================================================
+
+# mgmt_deploy_node is defined per-host in group_vars (fermi/spark/oppy/
+# shannon) — the canonical short node name, unlike inventory_hostname which
+# carries a .local suffix (fermi.local, spark-902f.local).
+- name: Resolve per-node backup config
+  ansible.builtin.set_fact:
+    _backup_dest: "{{ backup_script_dest[mgmt_deploy_node] }}"
+    _backup_log_dir: "{{ backup_log_dir[mgmt_deploy_node] }}"
+    _backup_cron_when: "{{ backup_cron_schedule[mgmt_deploy_node] }}"
+    _backup_cron_path: "{{ backup_cron_path_prefix[mgmt_deploy_node] }}"
+
+- name: Deploy nightly backup scripts and schedules
+  when: mgmt_backup_enabled | bool
+  block:
+    - name: Ensure canonical script directory exists
+      ansible.builtin.file:
+        path: "{{ _backup_dest | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Ensure log directory exists
+      ansible.builtin.file:
+        path: "{{ _backup_log_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    # Source is the node's mgmt-stack checkout (group_vars/<host>.yml
+    # mgmt_repo_clone_dir) — the same clone the boot unit converges from.
+    # remote_src: the path lives on the NODE, not the controller.
+    #
+    # Bootstrap caveat: the clone tracks deploy/<node> (or main), which may
+    # predate the branch that FIRST introduced the backup scripts. The first
+    # converge run after those scripts land on main therefore finds no source
+    # file and fails here — resolve it by fast-forwarding the clone
+    # (`git -C <mgmt_repo_clone_dir> pull --ff-only`) and re-running. After
+    # that the copy is self-healing: it always sources from git, never from
+    # the (possibly stale) deployed copy at dest.
+    - name: Deploy backup script to canonical path
+      ansible.builtin.copy:
+        src: "{{ mgmt_repo_clone_dir }}/scripts/backup-{{ mgmt_deploy_node }}.sh"
+        dest: "{{ _backup_dest }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Install nightly backup cron (root)
+      ansible.builtin.cron:
+        name: "backup-{{ mgmt_deploy_node }}"
+        user: root
+        minute: "{{ _backup_cron_when.split(' ')[0] }}"
+        hour: "{{ _backup_cron_when.split(' ')[1] }}"
+        weekday: "{{ _backup_cron_when.split(' ')[2] }}"
+        month: "{{ _backup_cron_when.split(' ')[3] }}"
+        day: "{{ _backup_cron_when.split(' ')[4] }}"
+        job: "{{ _backup_cron_path }}sh {{ _backup_dest }} --run >> {{ _backup_log_dir }}/backup-{{ mgmt_deploy_node }}.log 2>&1"
+        state: present
+
+    - name: Verify backup pipeline (dry-run --check)
+      ansible.builtin.command: "sh {{ _backup_dest }} --check"
+      register: backup_check
+      changed_when: false
+      # Pure read-only probe (sink mount, docker, source paths) — never skips
+      # in check-mode; a failing --check is a real convergence failure.
+      check_mode: false
+
+    # --- Backup freshness exporter (sink node only) -------------------------
+    # Exposes lab_backup_* metrics from the sink manifests on :19998. The
+    # serve process is a fermi-stack compose service (backup_freshness_
+    # exporter); the role's job is only to keep the script deployed and the
+    # snapshot fresh — a cron --run every 10 minutes rewrites the snapshot
+    # so a scrape never serves data older than the cron interval.
+    - name: Deploy backup freshness exporter script (sink node)
+      when:
+        - mgmt_backup_exporter_enabled | bool
+        - inventory_hostname in groups.storage | default([])
+      block:
+        - name: Ensure exporter script is at its canonical path
+          ansible.builtin.copy:
+            src: "{{ mgmt_repo_clone_dir }}/scripts/backup-freshness-exporter.py"
+            dest: "{{ backup_exporter_dest }}"
+            remote_src: true
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Refresh freshness snapshot every 10 minutes (root cron)
+          ansible.builtin.cron:
+            name: "backup-freshness-exporter"
+            user: root
+            minute: "{{ backup_exporter_cron_when.split(' ')[0] }}"
+            hour: "{{ backup_exporter_cron_when.split(' ')[1] }}"
+            weekday: "{{ backup_exporter_cron_when.split(' ')[2] }}"
+            month: "{{ backup_exporter_cron_when.split(' ')[3] }}"
+            day: "{{ backup_exporter_cron_when.split(' ')[4] }}"
+            job: >-
+              {{ backup_cron_path_prefix[mgmt_deploy_node] }}{{ backup_exporter_python }}
+              {{ backup_exporter_dest }} --run >> {{ backup_sink_dir }}/backup-freshness.log 2>&1
+            state: present
+
+        - name: Verify exporter runs against the sink
+          ansible.builtin.command:
+            cmd: "{{ backup_exporter_python }} {{ backup_exporter_dest }} --check"
+          register: exporter_check
+          changed_when: false
+          check_mode: false

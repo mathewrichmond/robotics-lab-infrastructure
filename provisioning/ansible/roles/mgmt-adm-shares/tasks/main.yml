@@ -1,0 +1,193 @@
+---
+# =============================================================================
+# mgmt-adm-shares — Unify fermi's share layer under ADM (single sharing system)
+# ----------------------------------------------------------------------------
+# The lab runs ONE sharing registry: ADM. Every fermi directory that anything
+# reaches over the network (NFS export, SMB share, or local docker bind) must
+# be registered as an ADM shared folder, because ADM is what creates the
+# /share/<name> bind mount — an unregistered /volumeN directory is invisible
+# to the ADM file app, SMB, and the NFS export UI. (This is exactly how
+# /volume1/lab-backups stayed invisible until it was registered.)
+#
+# There is NO offline/CLI share-creation path on ADM (verified 2027-01:
+# shareroutines/shareprivilege cannot create shares; the registry layers are
+# not hand-editable offline-consistently). So this role:
+#
+#   1. Deploys a read-only audit script; it reports the /share mount table
+#      (== ADM registrations), the [Shared Folder] audit trail from ADM's
+#      sqlite log, and any expected backing dir that is missing.
+#   2. ENFORCES adm_expected_shares (vars): a missing registration FAILS the
+#      converge — with either the exact ADM UI click-path (no credentials) or
+#      scripted registration via share.cgi act=add when
+#      adm_shares_credentials is provided (Vault: secret/lab/adm).
+#   3. WARNS on orphans: /share registrations whose backing dir is gone
+#      (re-point or delete in ADM), and reports the audit trail for review.
+#
+# The converge fails loudly on drift rather than silently half-sharing: a
+# backup sink that is not an ADM share is one UI-click away from vanishing
+# from every operator tool.
+#
+# Runs on fermi (storage) only. Toggle: -e mgmt_adm_shares_enabled=false
+# =============================================================================
+
+- name: Audit fermi ADM shared-folder layer
+  when:
+    - mgmt_adm_shares_enabled | bool
+    - inventory_hostname in groups.storage | default([])
+  block:
+    - name: Deploy share-layer audit script
+      ansible.builtin.copy:
+        src: adm_shares_audit.py
+        dest: /var/backups/adm_shares_audit.py
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Run share-layer audit (mount table + ADM history)
+      ansible.builtin.shell:
+        # Expected backing dirs are plain paths (no spaces) — pass them
+        # space-joined and let the script split on whitespace.
+        cmd: >-
+          {{ adm_audit_python }} /var/backups/adm_shares_audit.py
+          '{{ adm_expected_shares.values() | join(" ") }}'
+      args:
+        executable: /bin/sh
+      register: adm_audit_raw
+      changed_when: false
+      check_mode: false
+
+    - name: Parse audit output
+      ansible.builtin.set_fact:
+        adm_audit: "{{ adm_audit_raw.stdout | from_json }}"
+
+    - name: Report the [Shared Folder] audit trail (ADM log.sqlite)
+      ansible.builtin.debug:
+        msg: >-
+          ADM share history (newest first, state=last-known add/remove):
+          {{ adm_audit.history.last_state | to_nice_json }}
+      when: adm_audit.history.last_state | length > 0
+
+    # --- Direction 1: expected share must be registered in ADM ---------------
+    # Separate tasks: a set_fact value may not reference a fact set by the
+    # same task (both values resolve against the pre-task context).
+    - name: Compute missing ADM registrations
+      ansible.builtin.set_fact:
+        adm_missing_shares: >-
+          {{ adm_expected_shares | dict2items
+             | rejectattr('key', 'in', adm_audit.mounted.keys() | list)
+             | list }}
+
+    - name: Compute share specs for registration (name + volume pairs)
+      # share.cgi act=add wants the VOLUME (/volume1), not the full backing
+      # path — derive it from the backing dir's first path component.
+      ansible.builtin.set_fact:
+        adm_missing_specs: >-
+          {{ [] if adm_missing_shares | length == 0 else
+             (adm_missing_shares
+              | map(attribute='key')
+              | list)
+             | zip(adm_missing_shares
+                   | map(attribute='value')
+                   | map('regex_replace', '^(/[^/]+).*', '\1')
+                   | list)
+             | map('list') | list }}
+
+    - name: Fail with remediation when registrations are missing and no credentials
+      ansible.builtin.fail:
+        msg: |
+          ADM shared folder(s) missing: {{ adm_missing_shares | map(attribute='key') | join(', ') }}
+
+          The lab runs a single sharing system (ADM is the registry of record).
+          Either register them in the ADM web UI:
+            ADM -> Settings -> Files Services -> Shared Folders -> Create -> Shared Folder
+              (name as listed, volume as listed, access: administrators only)
+          or provide scripted-registration credentials and re-run:
+            vault: secret/lab/adm -> adm_shares_credentials: {login, password}
+          Details: docs/backup-restore.md §2 "fermi share layer".
+      when:
+        - adm_missing_shares | length > 0
+        - not adm_shares_credentials
+
+    - name: Register missing shares via the ADM portal API (credentials provided)
+      when:
+        - adm_missing_shares | length > 0
+        - adm_shares_credentials
+      block:
+        - name: Deploy registration helper
+          ansible.builtin.copy:
+            src: adm_shares_register.py
+            dest: /var/backups/adm_shares_register.py
+            owner: root
+            group: root
+            mode: '0700'
+
+        - name: Stage credentials + share spec (root-only, deleted after)
+          ansible.builtin.copy:
+            dest: /var/backups/.adm-creds.json
+            content: '{{ adm_shares_credentials | to_json }}'
+            owner: root
+            group: root
+            mode: '0600'
+          no_log: true
+
+        - name: Stage share spec (name + volume pairs for act=add)
+          ansible.builtin.copy:
+            dest: /var/backups/.adm-spec.json
+            content: '{{ adm_missing_specs | to_json }}'
+            owner: root
+            group: root
+            mode: '0600'
+
+        - name: Run registration
+          ansible.builtin.command:
+            cmd: >-
+              {{ adm_audit_python }} /var/backups/adm_shares_register.py
+              /var/backups/.adm-creds.json /var/backups/.adm-spec.json
+          register: adm_register
+          changed_when: adm_register.rc == 0
+          no_log: true
+
+        - name: Remove staged credentials immediately
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /var/backups/.adm-creds.json
+            - /var/backups/.adm-spec.json
+
+        - name: Re-audit and re-verify after registration
+          ansible.builtin.command:
+            cmd: "{{ adm_audit_python }} /var/backups/adm_shares_audit.py"
+          register: adm_audit2
+          changed_when: false
+          check_mode: false
+
+        - name: Fail if registration did not take effect
+          ansible.builtin.fail:
+            msg: >-
+              share.cgi act=add did not result in /share mounts for all
+              expected shares. Register manually via the ADM UI (click-path
+              above) — the API contract may have changed with an ADM update.
+          when: >-
+            adm_expected_shares | dict2items
+            | rejectattr('key', 'in',
+                          (adm_audit2.stdout | from_json).mounted.keys() | list)
+            | list | length > 0
+
+    # --- Direction 2: registrations whose backing dir is gone ----------------
+    - name: Warn about ADM shares with missing backing directories
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: ADM-shared directory(ies) missing on disk:
+          {{ adm_audit.backing_missing | join(', ') }}.
+          Re-point or delete the share in the ADM UI; a share whose backing
+          dir is gone serves errors to every NFS/SMB client.
+      when: adm_audit.backing_missing | length > 0
+
+    - name: Remove registration helper (credentials provided path)
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /var/backups/adm_shares_register.py
+      when: adm_shares_credentials

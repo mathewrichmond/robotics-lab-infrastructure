@@ -109,3 +109,19 @@
   roles:
     - role: mgmt-monitoring
       tags: [monitoring]
+
+- name: Nightly backup scripts + schedules (fermi sink clients; shannon self-schedules via LaunchAgent)
+  hosts: storage:compute
+  become: true
+  gather_facts: true
+  roles:
+    - role: mgmt-backup
+      tags: [backup]
+
+- name: Unify fermi's share layer under ADM (single registry of record for NFS/SMB/docker binds)
+  hosts: storage
+  become: true
+  gather_facts: true
+  roles:
+    - role: mgmt-adm-shares
+      tags: [shares]

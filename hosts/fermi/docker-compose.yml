@@ -44,6 +44,7 @@
 #     the extra_hosts + ipam pins can be dropped (they are harmless if kept).
 #     Pinned map: db=.3 npm_db=.4 minio=.5 netdata=.6 pgadmin=.7
 #     mlflow=.8 model-dispatcher=.2 minio-init=.10 telemetry-init=.11
+#     backup-freshness-exporter=.12
 #   - VERIFIED 2026-10-06 (post-cutover): all 8 services up and stable;
 #     mlflow serves on :5000 (gunicorn workers booted, S3 artifact path
 #     verified via boto3 against the minio buckets), minio-init creates the
@@ -403,6 +404,47 @@ services:
       # primary value on a NAS node is Docker container telemetry via docker.sock above — that works
       # fine without any procfs/sysfs access, so we drop both mounts rather than grant SYS_ADMIN.
       - netdata_data:/etc/netdata  # Persistent alarm config and state
+
+  # =========================================================================
+  # BACKUP FRESHNESS EXPORTER — sink-side metrics for the nightly backups
+  # ---------------------------------------------------------------------------
+  # Serves lab_backup_* metrics (scripts/backup-freshness-exporter.py,
+  # stdlib-only) on :19998 from the sink manifests at
+  # /volume1/lab-backups/<host>/manifest.json. Scraped by the gateway
+  # Prometheus at 192.168.0.148:19998 (host-published port, same LAN-scrape
+  # pattern as netdata :19999).
+  #
+  # Why a container and not a long-running host process: compose owns the
+  # serve lifetime across reboots/redeploys. The script is bind-mounted from
+  # its canonical path (/var/backups/backup-freshness-exporter.py, deployed
+  # by the mgmt-backup ansible role from the repo clone) — no image rebuild
+  # is ever needed for a metrics change; only the python base image is baked
+  # in (lab/fermi-backup-exporter, ci/images.manifest local build).
+  #
+  # Freshness: serve mode re-reads the manifests on every scrape; a root cron
+  # `--run` every 10 minutes (mgmt-backup role) rewrites the snapshot file so
+  # even a just-failed night is reported with the last known manifest state.
+  # =========================================================================
+  backup_freshness_exporter:
+    image: 192.168.0.15:5000/lab/fermi-backup-exporter:latest
+    container_name: nas_backup_freshness_exporter
+    restart: unless-stopped
+    networks:
+      lab_network:
+        ipv4_address: 172.21.0.12  # Asustor DNS mitigation — see header
+    ports:
+      - "19998:19998"
+    environment:
+      - TZ=America/Los_Angeles
+      - BACKUP_SINK=/volume1/lab-backups
+      - BACKUP_HOSTS=shannon fermi spark oppy
+    volumes:
+      # The sink itself — manifests are read-only from the exporter's view.
+      - /volume1/lab-backups:/volume1/lab-backups:ro
+      # Script mounted at its canonical path; the image CMD points here so
+      # role-deployed updates take effect on the next container restart with
+      # NO image rebuild (Dockerfile copies the same path for first boot).
+      - /var/backups/backup-freshness-exporter.py:/var/backups/backup-freshness-exporter.py:ro
   # =========================================================================
   # PORTAINER EDGE AGENT — moved to agent-compose.yml (D4, 2026-10-06)
   # ---------------------------------------------------------------------------
