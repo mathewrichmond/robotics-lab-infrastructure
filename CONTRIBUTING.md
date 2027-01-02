@@ -23,9 +23,15 @@ Python MCP gateway server (`mcp/`).
 ## Workflow
 
 ```
-branch → commit → PR → CI green → review + approve → merge → (promote → verify)
+worktree → branch → commit → push → PR → CI green → review + approve → merge → (promote → verify)
 ```
 
+- **Worktrees (required for agents, recommended for humans):** a checkout
+  holds one branch at a time, so parallel contributor threads (VS Code/Copilot
+  agent sessions, OpenHands) sharing the main checkout collide. Each thread
+  works in its own worktree via `scripts/git-worktree.sh` and removes it as
+  soon as the branch is pushed. Full policy, lifecycle, and per-interface
+  rules: [docs/ci-worktree-hygiene.md](docs/ci-worktree-hygiene.md).
 - **Branch naming:** short, descriptive, kebab-case — e.g.
   `fix/upsnap-device-perms`, `feat/mcp-batch-tool`.
 
@@ -95,7 +101,7 @@ the MCP version flow, and the deploy contract:
 | Path | What lives there |
 |---|---|
 | `hosts/<node>/` | Per-node Docker compose stacks and service configs |
-| `scripts/` | Lab tooling — `ci-*.sh` are the promotion/rollback pipeline |
+| `scripts/` | Lab tooling — `ci-*.sh` are the promotion/rollback pipeline; `git-worktree.sh` manages per-thread worktrees |
 | `.github/workflows/` | CI gates, image builds, Promote (the only deploy path), Release |
 | `mcp/` | Lab gateway MCP server (versioned in `mcp/pyproject.toml`) |
 | `provisioning/ansible/` | Node bootstrapping and identity (SSSD/Authentik) |

@@ -13,6 +13,9 @@
 .vscode/
 .venv/
 venv/
+# Per-thread git worktrees live OUTSIDE the checkout (../<repo>.worktrees/);
+# this guard keeps a misconfigured root inside it from ever being staged.
+*.worktrees/
 
 # GitOps Cryptographic & Environment State Protections
 .env

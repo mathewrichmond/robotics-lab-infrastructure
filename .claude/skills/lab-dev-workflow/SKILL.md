@@ -1,6 +1,6 @@
 ---
 name: lab-dev-workflow
-description: Use for ANY code or configuration change to the robotics lab — this is the software-development lifecycle skill covering the full loop from branch to verified live change. Read it before starting any edit task in this repo. Enforces the definition of done — a change is NOT finished when the PR merges, because merging to main deploys nothing; the change must be promoted (agents via the MCP deploy_promote tool) and verified live before you report completion. Cross-links to lab-gitops (deploy internals), lab-services-mcp (MCP auth + deploy_promote), lab-portainer-containers and lab-prometheus-monitoring (post-deploy verification).
+description: Use for ANY code or configuration change to the robotics lab — this is the software-development lifecycle skill covering the full loop from branch to verified live change. Read it before starting any edit task in this repo. Enforces per-thread git-worktree isolation (dev-host agents) to prevent workspace collisions between parallel agent threads, and the definition of done — a change is NOT finished when the PR merges, because merging to main deploys nothing; the change must be promoted (agents via the MCP deploy_promote tool) and verified live before you report completion. Cross-links to lab-gitops (deploy internals), lab-services-mcp (MCP auth + deploy_promote), lab-portainer-containers and lab-prometheus-monitoring (post-deploy verification).
 ---
 
 # Lab Development Workflow — Branch to Verified Live Change
@@ -14,6 +14,19 @@ common agent failure in this lab. A change is only done when it is either
 
 ## The full loop
 
+0. **Isolate the workspace (worktree).** A checkout holds one branch at a
+   time — parallel agent threads sharing the main checkout collide (one
+   thread's checkout/stash breaks another's uncommitted work). On the dev
+   host (VS Code/Copilot), create a worktree before editing:
+   `scripts/git-worktree.sh create <topic-branch>` (lives at
+   `../<repo>.worktrees/<slug>`), do ALL edits there, and run
+   `scripts/git-worktree.sh cleanup <topic-branch>` immediately after
+   `git push -u origin <branch>`. If `list` shows stale worktrees from
+   crashed sessions, `prune` them. **OpenHands: do NOT create worktrees** —
+   its repo is a bind mount on a different filesystem; it edits on a topic
+   branch in place, checks `git worktree list` first, and keeps its
+   edit→push window tight. Full policy:
+   [docs/ci-worktree-hygiene.md](../../../docs/ci-worktree-hygiene.md).
 1. **Branch + edit.** Work on a topic branch; never commit directly to
    `main`. Commit messages follow the repo's conventional style
    (`feat(...)`, `fix(ci)`, `docs(...)`) with the
@@ -116,12 +129,16 @@ before the next promote, or the host will keep running the old image.
 
 | Interface | How to run the loop |
 |---|---|
-| **VS Code / Copilot (dev host or gateway)** | Full tool access: edit, `gh` for PRs, lab-gateway MCP for `deploy_promote` + verification tools. Stdio MCP clients use the auto-refresh proxy (`scripts/lab-mcp-proxy.py`) — see `lab-services-mcp`. |
-| **OpenHands (root-admin agent on oppy)** | Repo bind-mounted rw at `/home/user/lab-repo` (pushes via repo-local PAT helper). Deploy with `deploy_promote` (its token is developer tier) or `python3 /home/user/agent-tools/mcp.py deploy_promote '{"node":"spark","confirm":true}'`. Always confirm destructive/blast-radius actions with a human first — its lab-ops microagent restates this. |
-| **Open WebUI (chat)** | Chat/analysis surface only — it cannot push or deploy. Any code-change request originating here should be handed to OpenHands or done in an IDE session. |
+| **VS Code / Copilot (dev host or gateway)** | Full tool access: edit, `gh` for PRs, lab-gateway MCP for `deploy_promote` + verification tools. Stdio MCP clients use the auto-refresh proxy (`scripts/lab-mcp-proxy.py`) — see `lab-services-mcp`. **Always edit in a per-thread worktree** (`scripts/git-worktree.sh create` → push → `cleanup`); never checkout in the shared main checkout. See `docs/ci-worktree-hygiene.md`. |
+| **OpenHands (root-admin agent on oppy)** | Repo bind-mounted rw at `/home/user/lab-repo` (pushes via repo-local PAT helper). **No worktrees** — the bind and its `.git` peer are on different filesystems (oppy vs dev host); edit on a topic branch in place, check `git worktree list` first, never checkout over another session's branch, push quickly, return the bind to `main` when done. Deploy with `deploy_promote` (its token is developer tier) or `python3 /home/user/agent-tools/mcp.py deploy_promote '{"node":"spark","confirm":true}'`. Always confirm destructive/blast-radius actions with a human first — its lab-ops microagent restates this. |
+| **Open WebUI (chat)** | Chat/analysis surface only — it cannot push or deploy. Any code-change request originating here should be handed to OpenHands or done in an IDE session. Worktree policy is N/A here. |
 
 ## Related skills and docs
 
+- [`docs/ci-worktree-hygiene.md`](../../../docs/ci-worktree-hygiene.md) — the
+  worktree policy: why parallel agent threads must not share the main
+  checkout, `scripts/git-worktree.sh` lifecycle, and the per-interface rules
+  (VS Code/Copilot worktrees, OpenHands no-worktrees bind-mount caveat).
 - [`lab-gitops`](../lab-gitops/SKILL.md) — the deploy pipeline's internals:
   peg model, Portainer sources/workflows, layered status model, and the
   "my change didn't deploy" debugging order. Read it when a promote fails or
