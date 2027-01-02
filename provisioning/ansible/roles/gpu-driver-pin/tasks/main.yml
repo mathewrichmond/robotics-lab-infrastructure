@@ -1,0 +1,147 @@
+---
+# =============================================================================
+# gpu-driver-pin — Freeze the NVIDIA driver on GPU compute nodes + guard
+# ----------------------------------------------------------------------------
+# WHY: unattended-upgrades moved the NVIDIA userspace libraries on oppy while
+# the loaded kernel module stayed at the old version (2026-12-18:
+# 595.99.02 -> 595.112.07; repeated again with 595.112.07 -> 595.112.13).
+# The mismatch breaks NVML, so the vLLM container's GPU prestart hook fails
+# and the model never starts. Neither the compose stacks nor the app-deploy
+# path owns host driver upgrades — this role does, idempotently:
+#
+#   1. Probe installed dpkg driver packages (oppy: apt-managed
+#      nvidia-driver-595-open etc.; spark: vendor-shipped but dpkg-registered).
+#   2. `apt-mark hold` them (escape hatch: -e gpu_driver_hold=false unholds).
+#   3. Drop in an unattended-upgrades blacklist so the SILENT timer never
+#      moves the driver (the actual incident trigger — the hold alone stops
+#      manual `apt upgrade`, not the unattended timer's package set).
+#   4. Deploy scripts/nvidia-driver-exporter.py + its systemd unit so shannon's
+#      Prometheus can alert on userspace/kernel desync (see
+#      hosts/shannon/services/prometheus/gpu-driver-rules.yml and
+#      docs/gpu-driver-management.md).
+#
+# Runs on [compute] via mgmt-converge.yml (tag: gpu). Linux-only; non-Linux
+# and driver-less hosts no-op.
+# =============================================================================
+
+- name: Skip role (disabled)
+  ansible.builtin.debug:
+    msg: "gpu-driver-pin disabled on {{ inventory_hostname }} (gpu_driver_pin_enabled=false)"
+  when: not (gpu_driver_pin_enabled | bool)
+
+- block:
+    # --- Linux gate ---------------------------------------------------------
+    - name: Probe installed NVIDIA driver packages (dpkg)
+      ansible.builtin.shell: |
+        set -o pipefail
+        for glob in {{ gpu_driver_package_globs | join(' ') }}; do
+          dpkg-query -W -f='${Package}\t${db:Status-Status}\n' "$glob" 2>/dev/null || true
+        done | awk -F'\t' '$2 == "installed" {print $1}' | sort -u
+      args:
+        executable: /bin/bash
+      register: gpu_pkg_probe
+      changed_when: false
+      when: ansible_os_family == 'Debian'
+
+    - name: Report driver packages found on this host
+      ansible.builtin.debug:
+        msg: >-
+          {{ gpu_pkg_probe.stdout_lines | default([])
+             or 'no dpkg-managed NVIDIA driver packages (role no-ops)' }}
+      when: ansible_os_family == 'Debian'
+
+    # --- Hold / unhold --------------------------------------------------------
+    # apt-mark hold on an already-held package is a no-op (rc=0), but we probe
+    # first so the converge only reports "changed" on the first real apply.
+    - name: Read current apt hold state for driver packages
+      ansible.builtin.shell: apt-mark showhold
+      register: gpu_hold_state
+      changed_when: false
+      when: ansible_os_family == 'Debian' and (gpu_pkg_probe.stdout | default('') | length > 0)
+
+    - name: Hold NVIDIA driver packages against apt upgrades
+      ansible.builtin.command: "apt-mark hold {{ gpu_pkg_probe.stdout_lines | join(' ') }}"
+      when:
+        - ansible_os_family == 'Debian'
+        - gpu_driver_hold | bool
+        - (gpu_pkg_probe.stdout | default('') | length > 0)
+        - gpu_pkg_probe.stdout_lines | difference(gpu_hold_state.stdout_lines | default([])) | length > 0
+
+    - name: Unhold NVIDIA driver packages (deliberate-upgrade window)
+      ansible.builtin.command: "apt-mark unhold {{ gpu_pkg_probe.stdout_lines | join(' ') }}"
+      when:
+        - ansible_os_family == 'Debian'
+        - not (gpu_driver_hold | bool)
+        - (gpu_pkg_probe.stdout | default('') | length > 0)
+        - gpu_hold_state.stdout_lines | default([]) | length > 0
+
+    # --- Unattended-upgrades blacklist ----------------------------------------
+    # apt merges /etc/apt/apt.conf.d alphabetically, so a 99- prefix drop-in
+    # lands AFTER the stock 50unattended-upgrades and its Package-Blacklist
+    # entries (which are additive across all conf.d files — a later
+    # Package-Blacklist block extends, not replaces). Everything EXCEPT the
+    # driver keeps receiving unattended security patches.
+    - name: Deploy unattended-upgrades NVIDIA blacklist drop-in
+      ansible.builtin.template:
+        src: nvidia-freeze.conf.j2
+        dest: "{{ gpu_unattended_dropin_path }}"
+        owner: root
+        group: root
+        mode: "0644"
+      when:
+        - ansible_os_family == 'Debian'
+        - gpu_unattended_blacklist_enabled | bool
+      register: gpu_blacklist_dropin
+
+    # --- Guard exporter + systemd unit -----------------------------------------
+    - name: Deploy nvidia driver guard/exporter script
+      ansible.builtin.copy:
+        src: "{{ gpu_exporter_script_src }}"
+        dest: "{{ gpu_exporter_script_dest }}"
+        owner: root
+        group: root
+        mode: "0755"
+      register: gpu_exporter_script
+
+    - name: Deploy nvidia-driver-exporter systemd unit
+      ansible.builtin.template:
+        src: nvidia-driver-exporter.service.j2
+        dest: "{{ gpu_exporter_unit_dest }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: gpu_exporter_unit
+
+    - name: Reload systemd when the exporter unit changed
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: gpu_exporter_unit.changed | bool
+
+    - name: Ensure nvidia-driver-exporter is running and enabled
+      ansible.builtin.systemd:
+        name: nvidia-driver-exporter
+        state: started
+        enabled: true
+        daemon_reload: false
+
+    # Wait briefly then confirm the metrics endpoint answers — a scrape target
+    # that never came up is exactly the failure this role exists to prevent.
+    - name: Wait for the exporter metrics port
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ gpu_exporter_port }}"
+        state: started
+        timeout: 30
+      # The unit may legitimately fail to bind when there is no nvidia-smi at
+      # all (non-GPU host) — the exporter serves metrics regardless (it just
+      # reports smi_failure=1), so the port should always come up.
+
+    - name: Verify the exporter metrics endpoint responds
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ gpu_exporter_port }}/metrics"
+        status_code: 200
+      changed_when: false
+
+  when:
+    - gpu_driver_pin_enabled | bool
+    - ansible_system == 'Linux'

@@ -284,6 +284,46 @@
     group: staff
     mode: '0644'
 
+- name: Create Prometheus alert-rules directory in gateway stack
+  ansible.builtin.file:
+    path: "{{ gateway_stack_dir }}/prometheus-config/rules"
+    state: directory
+    owner: labadmin
+    group: staff
+    mode: '0777'
+
+# Rule files are plain copies (no secrets) from the repo source of truth. The
+# gateway role previously deployed only prometheus.yml; the onboard playbook
+# deployed these rules. Both paths must deploy the SAME set or a converge can
+# clobber what onboard laid down — keep them in sync with
+# onboard-gateway-node.yml "Deploy Prometheus alert rules".
+- name: Deploy Prometheus alert rules (scrape-target liveness)
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../hosts/shannon/services/prometheus/lab-target-rules.yml"
+    dest: "{{ gateway_stack_dir }}/prometheus-config/rules/lab-target-rules.yml"
+    owner: labadmin
+    group: staff
+    mode: '0644'
+  notify: Restart prometheus
+
+- name: Deploy Prometheus alert rules (inference telemetry)
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../hosts/shannon/services/prometheus/inference-telemetry-rules.yml"
+    dest: "{{ gateway_stack_dir }}/prometheus-config/rules/inference-telemetry-rules.yml"
+    owner: labadmin
+    group: staff
+    mode: '0644'
+  notify: Restart prometheus
+
+- name: Deploy Prometheus alert rules (GPU driver desync guard)
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../hosts/shannon/services/prometheus/gpu-driver-rules.yml"
+    dest: "{{ gateway_stack_dir }}/prometheus-config/rules/gpu-driver-rules.yml"
+    owner: labadmin
+    group: staff
+    mode: '0644'
+  notify: Restart prometheus
+
 - name: Deploy Prometheus config to gateway stack
   ansible.builtin.template:
     src: prometheus.yml.j2

@@ -29,6 +29,7 @@ This guide covers the complete first-time provisioning of **Spark** (`spark-902f
 | **OS** | Ubuntu Server 24.04 LTS (noble), aarch64/ARM64 |
 | **UID/GID** | `labadmin` = 1001:1001 |
 | **GPU** | NVIDIA GB10 (Blackwell unified memory) — DGX Spark; toolkit preinstalled (`install_nvidia_toolkit=true` in inventory.ini) |
+| **Driver policy** | Pinned by the `gpu-driver-pin` Ansible role (apt hold + unattended-upgrades blacklist on the dpkg-registered driver); see [docs/gpu-driver-management.md](../../docs/gpu-driver-management.md) before any driver upgrade |
 
 ## Connection Model — Run Setup ON the Target Host
 

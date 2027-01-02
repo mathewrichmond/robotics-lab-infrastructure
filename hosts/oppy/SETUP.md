@@ -15,7 +15,7 @@
 | User | `labadmin` (`1001:1001`) |
 | GPU | NVIDIA GeForce RTX 5090 32 GB (`sm_120`) only |
 | CPU / RAM | 24 cores / 30 GiB + swap |
-| Driver | NVIDIA open driver `595.91.07` |
+| Driver | NVIDIA open driver `595.91.07` — **pinned by the `gpu-driver-pin` Ansible role** (apt hold + unattended-upgrades blacklist); see [docs/gpu-driver-management.md](../../docs/gpu-driver-management.md) before any driver upgrade |
 | Container runtime | Docker + `nvidia` runtime enabled |
 | vLLM endpoint | `http://192.168.0.17:8000/v1/models` |
 

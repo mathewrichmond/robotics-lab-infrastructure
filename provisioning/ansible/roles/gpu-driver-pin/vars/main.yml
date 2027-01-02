@@ -1,0 +1,41 @@
+---
+# Defaults for the gpu-driver-pin role (see tasks/main.yml).
+# Override per-host in group_vars/<host>.yml or at runtime with
+# `-e gpu_driver_hold=false` (deliberate driver-upgrade escape hatch —
+# documented in the runbook docs/gpu-driver-management.md).
+
+# Master toggle. Hosts with no NVIDIA driver installed no-op automatically
+# (the dpkg probe finds nothing), but an explicit off-switch is useful for
+# break-glass.
+gpu_driver_pin_enabled: true
+
+# Hold the driver packages against apt upgrades? False only for a deliberate
+# upgrade window (see docs/gpu-driver-management.md). When False the role
+# UNHOLDS so a planned `apt upgrade nvidia-*` actually runs.
+gpu_driver_hold: true
+
+# dpkg package-name globs probed for installed driver packages. Deliberately
+# broad: oppy is apt-managed (nvidia-driver-595-open, nvidia-dkms-595-open),
+# spark's GB10 driver is vendor-shipped but dpkg-registered, so the same hold
+# works on both. Globs that match nothing are silently skipped (dpkg-query
+# returns rc=1 for no match — the probe filters those out).
+gpu_driver_package_globs:
+  - "nvidia-driver-*"
+  - "nvidia-dkms-*"
+  - "libnvidia-*"
+  - "nvidia-container-*"
+
+# Unattended-upgrades blacklist: applied on Debian-family compute nodes even
+# when gpu_driver_hold=false. The hold stops `apt upgrade`/`apt install`; the
+# blacklist stops the SILENT unattended timer, which is what actually caused
+# both incidents. Toggled independently so the deliberate upgrade runbook can
+# open a window cleanly.
+gpu_unattended_blacklist_enabled: true
+
+gpu_unattended_dropin_path: /etc/apt/apt.conf.d/99-lab-nvidia-freeze
+
+# Exporter install paths (scripts/nvidia-driver-exporter.py in the repo).
+gpu_exporter_script_src: "{{ playbook_dir }}/../../scripts/nvidia-driver-exporter.py"
+gpu_exporter_script_dest: /usr/local/bin/nvidia-driver-exporter.py
+gpu_exporter_unit_dest: /etc/systemd/system/nvidia-driver-exporter.service
+gpu_exporter_port: 9102
