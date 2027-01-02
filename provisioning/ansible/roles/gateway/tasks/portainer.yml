@@ -38,18 +38,27 @@
 # password into CI logs — the 53169067072 converge run printed it.
 - name: Build portainer-edge-setup.sh argument list
   ansible.builtin.set_fact:
+    # The gitops canonical store is the drift fallback for a stale primary
+    # password. With no vault passphrase loaded (runner converges) it is also
+    # the ONLY other recoverable password source, so pass it as a candidate
+    # even when the primary is empty.
     portainer_setup_args: >-
       {{ ['--url', portainer_api_url, '--admin-user', portainer_admin_user]
          + (['--admin-pass', portainer_admin_password] if portainer_admin_password else [])
          + (['--candidate-env', gateway_stack_dir + '/gitops/shannon.env']
             if portainer_admin_password else [])
+         + (['--candidate-env', gateway_stack_dir + '/gitops/shannon.env']
+            if not portainer_admin_password else [])
          + portainer_edge_nodes | map(attribute='name') | list }}
   no_log: true
 
 - name: Provision Portainer admin + Edge endpoints for all lab nodes
   ansible.builtin.command:
     argv: "{{ [gateway_stack_dir + '/portainer-edge-setup.sh'] + portainer_setup_args }}"
-  no_log: true
+  # Keep the vault password out of the log, but never let no_log blind the
+  # failure diagnostics: the script mirrors auth-safe status lines to
+  # /tmp/portainer-edge-setup.log on the host (see scripts/portainer-edge-setup.sh).
+  no_log: "{{ portainer_admin_password | length > 0 }}"
   environment:
     # The play runs with become: true, so HOME is /var/root — the script's
     # $HOME/gateway-stack/.env admin-password fallback would miss the live
