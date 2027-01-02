@@ -260,6 +260,7 @@ The policy group set deliberately mirrors the `.env` tier mapping (`MCP_GROUP_US
 - *Granting access* = add the user to a tier group in authentik (Directory → Groups → `mcp-users` / `mcp-operators` / `lab-admins` / `mcp-admins`). Because the LDAP provider runs in **cached** search mode, new group memberships are not visible via LDAP until the outpost's cache is refreshed — `docker restart ldap_outpost` (the Go process holds the in-memory object cache; restarting `authentik_server` alone does not clear it).
 - *Revoking / tightening* = remove the user from their tier group, or edit the "MCP LDAP Access" expression to drop a group name. To revert to admin-only, delete that binding (keep "Allow Lab Admins").
 - The `mcp-users` group is the **base-tier** group: put any user who should get read-only MCP visibility (no elevated tools) in it. Users in no tier group at all cannot use `lab_mcp /login` — that is intentional fail-closed behaviour.
+- Since the user-launch workstream (2027-01, [user-lifecycle.md](user-lifecycle.md) P1) these tier-group names are additionally pinned by the declarative blueprint [`identity/blueprints/group-taxonomy.yaml`](../identity/blueprints/group-taxonomy.yaml) — renaming a tier group requires updating that file and the policy expressions above in the same change.
 
 ### 2026-12-17 (P1.1, step 1) — authentik OAuth2 provider for lab_mcp (provisioned)
 

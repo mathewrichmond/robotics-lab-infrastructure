@@ -1,0 +1,86 @@
+# yaml-language-server: $schema=https://goauthentik.io/blueprints/schema.json
+#
+# Lab user-launch group taxonomy (Phase P1 — the entitlement spine).
+# See docs/user-lifecycle.md for the full design contract: membership IS the
+# entitlement; the P3 reconciler provisions/suspends services based on these
+# group memberships alone.
+#
+# Apply via the authentik UI: Admin Interface → Blueprints & Syncs → Create
+# via YAML, paste this file, activate. Safe to re-apply: `state: created`
+# entries are added only when missing and keep later manual edits, so any
+# emergency UI-side changes (e.g. suspending a member) are never clobbered.
+#
+# Auth note: blueprint application runs against the session's own
+# credentials — no API token needed (unlike ad-hoc /api/v3/ calls, which on
+# authentik 2026.x reject HTTP basic auth).
+version: 1
+metadata:
+  name: Lab - User launch group taxonomy
+  labels:
+    blueprints.goauthentik.io/instantiate: "false"
+    blueprints.goauthentik.io/description: >-
+      Declarative definition of the lab user-entitlement groups
+      (docs/user-lifecycle.md). Create-only; never deletes or
+      re-parents groups that already exist.
+entries:
+  # Base group — every human account is a member. Enrollment flow (P4) grants
+  # this automatically via the user-write stage's create_users_group.
+  - model: authentik_core.group
+    id: users-base
+    state: created
+    identifiers:
+      name: users-base
+
+  # Service-entitlement groups. The P3 reconciler watches membership of
+  # these and provisions/suspends the corresponding service state.
+  - model: authentik_core.group
+    id: homedir-users
+    state: created
+    identifiers:
+      name: homedir-users
+
+  - model: authentik_core.group
+    id: mail-users
+    state: created
+    identifiers:
+      name: mail-users
+
+  - model: authentik_core.group
+    id: openwebui-users
+    state: created
+    identifiers:
+      name: openwebui-users
+
+  # MCP tier groups (docs/mcp-auth-model.md). Semantics unchanged — these
+  # names are load-bearing: the ldap-service access policy, the lab_mcp
+  # role mapping (MCP_GROUP_* env), and the OAuth2 access policy all match
+  # on these exact names. Renaming one of these breaks LDAP bind gating.
+  - model: authentik_core.group
+    id: mcp-users
+    state: created
+    identifiers:
+      name: mcp-users
+
+  - model: authentik_core.group
+    id: mcp-developers
+    state: created
+    identifiers:
+      name: mcp-developers
+
+  - model: authentik_core.group
+    id: mcp-operators
+    state: created
+    identifiers:
+      name: mcp-operators
+
+  - model: authentik_core.group
+    id: mcp-admins
+    state: created
+    identifiers:
+      name: mcp-admins
+
+  - model: authentik_core.group
+    id: lab-admins
+    state: created
+    identifiers:
+      name: lab-admins
