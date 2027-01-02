@@ -159,12 +159,13 @@ Group-driven, runs on shannon (gateway plane), state in `~/gateway-data/`:
 - SSO status check (2027-01): `portainer`, `dockge`, `prometheus`, `upsnap`,
   `vault`, `netdata` all report `all_ok: true` — the proxy/OIDC wiring is a
   known-good baseline before user work starts.
-- Directory at checkup: 3 human accounts (akadmin, labadmin, matr), 7
-  `ak-*` service accounts, and one leftover test account `tier-basic-test`
-  that must be removed before real users land (see
-  [security-auth.md](security-auth.md) "User onboarding readiness
-  checklist" item 3 — the earlier `mcp-tier-test2` was deleted 2027-01-02,
-  this one survived).
-- `tier-basic-test` deletion requires authentik admin API access (write-capable
-  path: authentik UI or API with the admin credential in Vault
-  `secret/authentik-admin`); the MCP authentik tools are read-only by design.
+- Directory at checkup: 3 human accounts (akadmin, labadmin, matr) + 7
+  `ak-*` service accounts. The leftover test account `tier-basic-test`
+  (the earlier `mcp-tier-test2` was deleted 2027-01-02) was **deleted
+  2027-01-01** via the authentik UI; the directory is now clean of ambiguous
+  accounts and ready for real users.
+- Note for future directory writes: authentik 2026.8.2's REST API
+  (`/api/v3/`) does **not accept HTTP basic auth** — it requires a Bearer
+  token (e.g. the `AUTHENTIK_API_TOKEN` in shannon's `~/gateway-stack/.env`).
+  The MCP authentik tools are read-only by design, so write actions go
+  through the UI or a tokened API call.

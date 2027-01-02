@@ -225,7 +225,7 @@ These services still use their own credentials. Most are infrastructure planes w
 
 ### Directory state at checkup
 
-- **3 real human accounts** (akadmin, labadmin, matr) + 6 service accounts (3 `client_credentials` MCP clients + 3 outpost service-accounts). Service accounts are expected. The `mcp-tier-test2` test account and its Vault secret `secret/lab-test` were **deleted 2027-01-02** (wave 4 cleanup). A leftover `tier-basic-test` account remains as of the 2027-01 launch-readiness checkup and is tracked for deletion in [user-lifecycle.md](user-lifecycle.md) P0.
+- **3 real human accounts** (akadmin, labadmin, matr) + 6 service accounts (3 `client_credentials` MCP clients + 3 outpost service-accounts). Service accounts are expected. The `mcp-tier-test2` test account and its Vault secret `secret/lab-test` were **deleted 2027-01-02** (wave 4 cleanup). A leftover `tier-basic-test` test account was deleted 2027-01-01 during the launch-readiness checkup (see [user-lifecycle.md](user-lifecycle.md) P0).
 
 ## User onboarding readiness checklist
 
@@ -233,7 +233,7 @@ Before adding real users:
 
 1. **Tier-group hygiene (the #1 gotcha).** MCP login and LDAP binds are gated on membership in the tier groups bound to the `ldap-service` app: `mcp-users`, `mcp-operators`, `mcp-admins` (and `lab-admins` additionally gates OpenHands). A user with a valid password but **no** tier-group membership gets a uniform 401 ("LDAP bind failed") — it looks like a bad password but is a group-access problem. Define the groups first, then add users to them.
 2. **Decide each new user's tier at creation time** — base tier (any tier-group member), operator (day-to-day inspection + container/power actions when writes enabled), admin (Vault read/write, root-equivalent; keep minimal).
-3. **Remove or repurpose test accounts** so the directory has no ambiguous accounts once real users arrive — `mcp-tier-test2` was deleted 2027-01-02; the leftover `tier-basic-test` is the remaining one (tracked in [user-lifecycle.md](user-lifecycle.md) P0).
+3. **Remove or repurpose test accounts** so the directory has no ambiguous accounts once real users arrive — done: `mcp-tier-test2` deleted 2027-01-02 and `tier-basic-test` deleted 2027-01-01 (launch-readiness P0, [user-lifecycle.md](user-lifecycle.md)).
 4. **Mint human MCP tokens via the device grant** (`scripts/lab-mcp-device-login.py`), not static tokens — static tokens are break-glass only and trip `LabMCPBreakGlassAuth` by design.
 5. **Browser SSO expectations:** only the outpost-proxy app (OpenHands) shares cookie SSO; native-OIDC apps each open their own session (see logout semantics above).
 6. **Do not proxy critical infrastructure through the outpost without a break-glass path** — if authentik or the outpost is down, proxy-mode apps are unreachable. Keep local admin accounts for Portainer, NPM, and Vault.
