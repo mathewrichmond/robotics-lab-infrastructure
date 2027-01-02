@@ -321,6 +321,26 @@ Full gate/credential/delegation details: [mcp-auth-model.md](mcp-auth-model.md).
   failed when pegs.env history was uniformly `main` (no value differing from
   CURRENT to latch onto) — it now no-ops in that case too, since a main-mode
   run deploys the main tip which IS the pre-promote state.
+- 2027-01: **oppy edge-agent stale key (promote timeout + fix).** Oppy's
+  edge agent container had been recreated with a literal placeholder
+  `EDGE_KEY` (`your-portainer-edge-registration-key-here`) — it crash-looped
+  on `illegal base64 data`, the endpoint's "connected" status was stale, and
+  oppy promote run 53227695291 hung ~40 min on `Unable to get the active
+  tunnel` before the job timeout cancelled it. Note the workflow's REVERT leg
+  is `if: failure()` — a CANCELLED run skips revert entirely, so no alert
+  issue is filed and no peg is touched (the `deploy/oppy` branch may be left
+  repointed at the new sha; the workload stack is not recreated until the
+  next promote). Root cause of the wrong key: oppy's agent env predated the
+  endpoint re-registration — its key decoded to the deleted endpoint id 6,
+  while the live endpoint is id 3. Repaired by re-fetching the CURRENT server
+  EdgeKey from Portainer (`GET /api/endpoints?unrestricted=true`, admin auth
+  from `~/gateway-stack/.env` on shannon) into `~/oppy-agent/.env` and
+  force-recreating the agent from that compose file. Takeaway: oppy's agent
+  deployment is out-of-git (Ansible-managed elsewhere; oppy is outside the
+  SSH mesh) — after any endpoint wipe/recreate, refresh the key from the API
+  rather than trusting the local `.env`. Agents self-trust on first poll with
+  the server's key; a key naming a deleted endpoint id manifests as
+  "The device has not been trusted yet ... Environment ID: <old id>".
 
 ## See also
 
