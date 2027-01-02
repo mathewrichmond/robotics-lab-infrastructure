@@ -85,6 +85,12 @@ _extract_password() { # file -> value or empty
 
 log() { echo "[portainer-edge-setup] $*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
+# Auth-safe diagnostics: the ansible caller runs this with no_log (stdout is
+# consumed as machine-readable keys), but its stderr is censored too — a bare
+# die leaves zero breadcrumbs. Mirror safe status lines into this log so a
+# failed provisioning is diagnosable from the host. Never log passwords/tokens.
+DIAG_LOG="${PORTAINER_SETUP_DIAG_LOG:-/tmp/portainer-edge-setup.log}"
+diag() { echo "[portainer-edge-setup $(date -u +%Y-%m-%dT%H:%M:%SZ) ${HOSTNAME:-$(hostname -s 2>/dev/null || echo host)}] $*" >>"$DIAG_LOG" 2>/dev/null || true; }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -104,14 +110,27 @@ command -v python3 >/dev/null  || die "python3 not found"
 BASE_URL="${BASE_URL%/}"
 
 # --- Step 1: wait for the Portainer API to be up ------------------------------
+# Fail fast when there is no password at all: with no --admin-pass and no
+# --candidate-env the script could never authenticate, and dying during the
+# 120s API wait would mask that as an "API not ready" timeout (a converge on
+# a runner without the vault passphrase hit exactly this shape). The live .env
+# (GATEWAY_ENV) was already consulted above, so an empty ADMIN_PASS here means
+# the caller passed nothing usable.
+if [[ -z "$ADMIN_PASS" && ${#CANDIDATE_ENVS[@]} -eq 0 ]]; then
+    diag "FAIL: no admin password available (empty ADMIN_PASS, no candidate envs)"
+    die "no admin password available: neither --admin-pass/PORTAINER_ADMIN_PASSWORD nor $GATEWAY_ENV (PORTAINER_PASSWORD) provided one, and no --candidate-env was passed"
+fi
+
 log "Waiting for $BASE_URL/api/status ..."
+diag "start: url=$BASE_URL admin_user=$ADMIN_USER pass_source=$([[ -n $ADMIN_PASS ]] && echo provided || echo empty) candidates=${#CANDIDATE_ENVS[@]} nodes=${NODES[*]}"
 READY=0
 for _ in $(seq 1 60); do
     if curl -sf -m 5 "$BASE_URL/api/status" >/dev/null 2>&1; then READY=1; break; fi
     sleep 2
 done
-[[ $READY == 1 ]] || die "Portainer API at $BASE_URL did not become ready within ~120s"
+[[ $READY == 1 ]] || { diag "FAIL: API not ready at $BASE_URL after ~120s"; die "Portainer API at $BASE_URL did not become ready within ~120s"; }
 log "API is up."
+diag "API is up."
 
 # --- Step 2: authenticate (or bootstrap admin on a fresh instance) ------------
 login() { # login <password> -> prints jwt or nothing
@@ -124,6 +143,7 @@ login() { # login <password> -> prints jwt or nothing
 
 TOKEN=""
 if [[ -n "$ADMIN_PASS" ]]; then TOKEN="$(login "$ADMIN_PASS")"; fi
+[[ -n "$TOKEN" ]] || diag "login with primary password failed"
 if [[ -z "$TOKEN" && ${#CANDIDATE_ENVS[@]} -gt 0 ]]; then
     # Primary password did not authenticate — try canonical credential stores
     # before giving up (drift fallback; see CANDIDATE_ENVS comment above).
@@ -160,7 +180,8 @@ if [[ -z "$TOKEN" && -n "$ADMIN_PASS" ]]; then
         TOKEN="$(login "$ADMIN_PASS")"
     fi
 fi
-[[ -n "$TOKEN" ]] || die "cannot authenticate as $ADMIN_USER. If the account exists with an unknown password, reset it from another admin session (PUT /api/users/<id>) or wipe the portainer data volume and retry."
+[[ -n "$TOKEN" ]] || { diag "FAIL: cannot authenticate as $ADMIN_USER (primary + ${#CANDIDATE_ENVS[@]} candidates exhausted)"; die "cannot authenticate as $ADMIN_USER. If the account exists with an unknown password, reset it from another admin session (PUT /api/users/<id>) or wipe the portainer data volume and retry."; }
+diag "authenticated as $ADMIN_USER."
 
 # --- Step 3: ensure settings.EnforceEdgeID=false ------------------------------
 SETTINGS=$(curl -sf -m 10 "$BASE_URL/api/settings" -H "Authorization: Bearer $TOKEN") \
@@ -209,4 +230,5 @@ print(ep.get("EdgeKey", "") or "" if ep else "")' "$NODE" <<<"$EXISTING")
 done
 
 [[ $FAIL == 0 ]] || die "one or more endpoints could not be provisioned."
+diag "done: all ${#NODES[@]} node(s) provisioned."
 log "Done. Set each agent's EDGE_KEY env var from its line above (EDGE_ID=<same name>). Agents self-trust on first poll — no manual trust step needed."
