@@ -62,6 +62,11 @@ VAULT_CONTAINER_TIMEOUT="${VAULT_CONTAINER_TIMEOUT:-360}"  # seconds to wait for
 # by the settle gate's health check, not this state check). Abort there instead
 # of burning the remaining unseal/settle budgets (2026-12-25 hardening: the
 # 20+ min failed promotes were 2 x ~11 min dead waits against a wedged stack).
+# Applies to shannon's vault phase AND edge nodes (2027-01 false-fail: oppy
+# run 53232501971 burned the full 900s settle budget while Portainer's async
+# recreation stalled behind an edge-agent disconnect — the container listing
+# was mid-teardown and "missing" for 2h+; the wedge check aborts that early
+# with a diagnosable message instead).
 WEDGE_ABORT_SECONDS="${WEDGE_ABORT_SECONDS:-180}"
 
 log() { echo "[ci-redeploy] $*" >&2; }
@@ -277,6 +282,17 @@ stack_error() { # <node> <stack-id> -> error message ("" when clean/absent)
         | python3 -c 'import sys,json;print(json.load(sys.stdin).get("Error","") or "")' 2>/dev/null || true
 }
 
+# True when the edge endpoint's tunnel is up (endpoint Status == connected).
+# Used to tell "the listing came back empty because the tunnel just dropped"
+# (keep waiting) from "a healthy tunnel returned a list without our container"
+# (the recreation is genuinely stalled — wedge signal).
+endpoint_tunnel_up() { # <node>
+    local st
+    st=$(api GET "/api/endpoints/$(node_endpoint_id "$1")" 2>/dev/null \
+        | python3 -c 'import sys,json;print(json.load(sys.stdin).get("Status","")=="connected")' 2>/dev/null) || return 1
+    [[ "$st" == "True" ]]
+}
+
 stack_entrypoint() { # <node> -> repo-relative compose path from the stack record
     api GET "/api/stacks?endpointId=$(node_endpoint_id "$1")" \
         | STACK_NAME="$(node_stack_name "$1")" python3 -c '
@@ -393,6 +409,23 @@ wait_stack_settled() { # <node> <stack-id>
             fi
         fi
         api_blips=0
+        # Wedge early-abort for the async recreation: past the grace window,
+        # an expected container MISSING from a SUCCESSFUL listing taken while
+        # the endpoint tunnel is up is not a slow starter — Portainer's
+        # recreate stalled (2027-01 oppy run 53232501971: the agent dropped
+        # mid-redeploy and the recreation sat torn-down for 2h+; without this
+        # check the loop burned the full 900s and the failure message
+        # "oppy_vllm(missing)" hid the real problem). The endpoint status is
+        # re-checked so a mid-teardown listing behind a just-dropped tunnel
+        # stays a wait, not an abort. stack_wedge_detail also covers
+        # non-running states (created/exited/restarting) here.
+        if (( waited >= WEDGE_ABORT_SECONDS )); then
+            local wedge; wedge=$(stack_wedge_detail "$node") || true
+            if [[ -n "$wedge" ]] && endpoint_tunnel_up "$node"; then
+                STACK_ERROR="stack recreation wedged: $wedge missing/stopped >$((WEDGE_ABORT_SECONDS))s after the trigger with the endpoint tunnel up — aborting after ${waited}s (would otherwise burn the full ${timeout}s budget); check the edge agent and re-deploy"
+                return 1
+            fi
+        fi
         CONTAINERS_DETAIL="$detail"
         sleep 5; waited=$((waited + 5))
     done
@@ -633,6 +666,10 @@ DEPLOY_TRIGGER_EPOCH=""
 # (running + healthcheck pending, e.g. vLLM) is NOT wedged — the settle gate
 # owns that window; here we only look at container STATE, and only past the
 # generous WEDGE_ABORT_SECONDS grace.
+# NOTE: a plain return 1 signals "degraded / keep waiting" (no trigger, no
+# compose, API blip, still inside the grace window) — it is NOT a wedge verdict.
+# Only a non-empty detail string on stdout is the abort signal; callers rely on
+# that distinction, so keep any new early-exit on the return-0 path.
 stack_wedge_detail() { # <node> -> "" when healthy/unknown, else the problem list
     local node="$1" ep listing long names
     ep=$(node_endpoint_id "$node") || return 0
