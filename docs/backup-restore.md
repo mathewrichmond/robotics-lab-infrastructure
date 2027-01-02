@@ -203,7 +203,7 @@ Registration status (as of the 2027-01 backup work):
 
 | Share | Volume | Purpose | Status |
 |---|---|---|---|
-| lab-backups | /volume1 | nightly backup sink (NFS export to all hosts) | **PENDING** — register via ADM UI |
+| lab-backups | /volume1 | nightly backup sink (NFS export to all hosts) | registered via ADM UI (verified 2027-01-01) |
 | model-registry | /volume1 | lab model registry | **PENDING** — register via ADM UI |
 
 (The audit trail in ADM's `log.sqlite` shows an old `model-registry` share was
@@ -216,9 +216,9 @@ click-path (or, with `adm_shares_credentials` provided — Vault
 `secret/lab/adm` — register it via the `share.cgi act=add` API); ADM share
 whose backing directory is missing → warn (re-point or delete).
 
-**While the PENDING rows above stay unregistered, every `shares`-tagged
+**While the PENDING row above stays unregistered, every `shares`-tagged
 converge FAILS by design.** Toggle off with `-e mgmt_adm_shares_enabled=false`
-if you must converge before registering. Once both shares are registered the
+if you must converge before registering. Once the share is registered the
 role re-audits and passes green.
 
 ## 3. Running and verifying
