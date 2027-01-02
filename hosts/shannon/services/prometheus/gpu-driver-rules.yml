@@ -34,10 +34,15 @@ groups:
           severity: critical
           component: gpu-driver
         annotations:
-          summary: "NVIDIA driver userspace/kernel mismatch on {{ $labels.node }}"
+          summary: 'NVIDIA driver userspace/kernel mismatch on {{ $labels.node }}'
+          # NOTE: Prometheus renders annotation templates with Go templates,
+          # which have NO `default` function — do not use one here (it made
+          # the whole rule file fail to parse and core_prometheus crash-loop,
+          # converge run 53259881544). Plain label references are fine; a
+          # missing label just renders empty.
           description: >-
             On {{ $labels.node }} the NVIDIA userspace libraries
-            ({{ $labels.version | default("?") }} from the exporter's
+            ({{ $labels.version }} from the exporter's
             nvidia-smi query) disagree with the loaded kernel module — the
             same state that broke oppy_vllm's GPU prestart hook twice.
             NVML-dependent workloads (containers with a GPU hook) will fail
