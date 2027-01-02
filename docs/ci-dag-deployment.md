@@ -308,6 +308,19 @@ Full gate/credential/delegation details: [mcp-auth-model.md](mcp-auth-model.md).
   REVERT leg no longer hard-errors ("no previous peg") when the node was in
   main mode before the failed promote — that state is already at the
   pre-promote tip, so it no-ops instead (alert issue still filed).
+- 2027-01: **fermi edge-tunnel blip (false-failed promote + revert bug).**
+  Fermi promote run 53217618073 false-failed: Portainer's edge tunnel to
+  fermi dropped mid-deploy and container listings returned
+  `HTTP 500: Unable to get the active tunnel` for 60 consecutive polls, so
+  the settle loop burned fermi's full 300 s budget on dead requests while the
+  stack was actually recreating healthy (verified live: all nas_* containers
+  Up/healthy). `ci-redeploy.sh` now treats that specific 500 as transient
+  (api exit 2): settle-loop ticks reporting `api-unreachable` don't burn the
+  settle budget, capped at 6 consecutive blips (~30 s) so a genuinely dead
+  endpoint still fails loud. The REVERT leg's MODE_BEFORE walk also false-
+  failed when pegs.env history was uniformly `main` (no value differing from
+  CURRENT to latch onto) — it now no-ops in that case too, since a main-mode
+  run deploys the main tip which IS the pre-promote state.
 
 ## See also
 

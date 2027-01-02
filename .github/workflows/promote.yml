@@ -303,6 +303,17 @@ jobs:
               MODE_BEFORE="$val"; break
             fi
           done < <(git log --format=%H -n 30 origin/main -- deployments/pegs.env)
+          # MODE_BEFORE stays empty when the entire recent history reads the
+          # same value as CURRENT — e.g. pegs.env has one entry "fermi=main"
+          # and the node-mode promote re-pushed that same value. If CURRENT is
+          # itself "main", the deployed state IS the pre-promote state (the
+          # main tip resolved at deploy time) and there is nothing to revert
+          # (run 53217618073: the revert leg false-failed here while the alert
+          # leg still filed the issue). Only genuinely unknown states error.
+          if [ -z "$MODE_BEFORE" ] && [ "$CURRENT" = "main" ]; then
+            echo "::note::$NODE pegs.env history is uniformly 'main' and this run deployed a main-tip state — nothing to revert"
+            exit 0
+          fi
           # SHA empty (or unresolvable): the deploy-time resolution ci-promote.sh
           # pushed is authoritative — anything on main other than that record
           # that differs from it is a candidate previous state.

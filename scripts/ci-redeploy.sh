@@ -192,7 +192,14 @@ try:
     with urllib.request.urlopen(req, timeout=20) as r:
         print(r.read().decode())
 except urllib.error.HTTPError as e:
-    sys.stderr.write("HTTP %s: %s\n" % (e.code, e.read().decode()[:500]))
+    body = e.read().decode()[:500]
+    sys.stderr.write("HTTP %s: %s\n" % (e.code, body))
+    # An edge endpoint's tunnel can be dropped by the remote end mid-deploy
+    # ("Unable to get the active tunnel" — fermi 2027-01-01, run 53217618073).
+    # The endpoint reconnects on its own; signal transient so callers can
+    # retry instead of consuming their whole budget on dead requests.
+    if "active tunnel" in body:
+        sys.exit(2)
     sys.exit(1)
 except Exception as e:
     sys.stderr.write("ERR %s\n" % e)
@@ -331,6 +338,12 @@ expected_containers() { # <node> [<mode>] -> container names (one per line)
 wait_stack_settled() { # <node> <stack-id>
     local node="$1" stack="$2" timeout waited=0 detail names n
     timeout=$(node_settle_timeout "$node")
+    # A tunneled endpoint (fermi/oppy/spark edge nodes) can refuse container
+    # listings with a transient "Unable to get the active tunnel" 500 — api()
+    # exits 2 for that. Those ticks are connectivity noise, not deploy time:
+    # don't count them against the settle budget (run 53217618073 burned
+    # fermi's full 300s on dead requests while the stack was recreating).
+    local api_blips=0
     names=$(expected_containers "$node")
     # One-shot services (compose restart: "no" — e.g. fermi's telemetry-init /
     # minio-init) legitimately exit after the stack is up, and Portainer GCs the
@@ -361,14 +374,25 @@ wait_stack_settled() { # <node> <stack-id>
             if detail=$(EXPECTED_NAMES="$names" endpoint_running_names "$(node_endpoint_id "$node")"); then
                 if [[ -n "$oneshots" ]]; then
                     if ! detail=$(ONE_SHOT_NAMES="$oneshots" endpoint_one_shots_done "$(node_endpoint_id "$node")"); then
+                        if [[ "$detail" == api-unreachable* ]] && (( api_blips++ >= 6 )); then
+                            STACK_ERROR="endpoint API unreachable after $((api_blips * 5))s of retries: $detail"
+                            return 1
+                        fi
                         CONTAINERS_DETAIL="$detail"
-                        sleep 5; waited=$((waited + 5))
-                        continue
+                        sleep 5; continue   # transient blip — do not burn budget
                     fi
                 fi
                 CONTAINERS_DETAIL="all $n expected containers running (+healthy where healthchecked)"; return 0
             fi
+            # The running-gate itself hit an unreachable API (tunnel blip):
+            # retry without counting the tick — but cap consecutive blips so a
+            # genuinely dead endpoint still fails instead of idling to timeout.
+            if [[ "$detail" == api-unreachable* ]] && (( api_blips++ < 6 )); then
+                CONTAINERS_DETAIL="$detail (retrying — endpoint tunnel reconnecting)"
+                sleep 5; continue
+            fi
         fi
+        api_blips=0
         CONTAINERS_DETAIL="$detail"
         sleep 5; waited=$((waited + 5))
     done
@@ -455,12 +479,21 @@ CONTAINERS_DETAIL=""
 # Health.Status == "healthy", not merely State == "running" — vLLM stacks read
 # as running while crash-looping between engine-load attempts (oppy 2026-12
 # incident), which let a broken deploy pass the settle check.
+# Runs the node's compose inside its own container, so the container
+# LISTING itself travels over the edge tunnel — fermi's agent has dropped
+# tunnels mid-deploy before (run 53217618073), which is transient, not a
+# failed deploy.
 endpoint_running_names() { # <endpoint-id>
-    local listing
-    if ! listing=$(api GET "/api/endpoints/$1/docker/containers/json"); then
+    local listing rc=0
+    listing=$(api GET "/api/endpoints/$1/docker/containers/json") || rc=$?
+    if (( rc != 0 )); then
         # Portainer/gateway is itself one of the bounced containers — an
         # unreachable API here means "not yet ready", keep the wait loop going
-        printf 'api-unreachable (gateway mid-bounce?)\n'
+        if (( rc == 2 )); then
+            printf 'api-unreachable (endpoint tunnel dropped — retrying)\n'
+        else
+            printf 'api-unreachable (gateway mid-bounce?)\n'
+        fi
         return 1
     fi
     printf '%s' "$listing" | EXPECTED_NAMES="${EXPECTED_NAMES:-}" python3 -c '
@@ -496,9 +529,14 @@ print("ok")
 # present in state=exited with exit code 0 (clean run — fine). Present but
 # running (mid-init, keep waiting) or exited non-zero (init FAILED) blocks.
 endpoint_one_shots_done() { # <endpoint-id>
-    local listing
-    if ! listing=$(api GET "/api/endpoints/$1/docker/containers/json?all=1"); then
-        printf 'api-unreachable (gateway mid-bounce?)\n'
+    local listing rc=0
+    listing=$(api GET "/api/endpoints/$1/docker/containers/json?all=1") || rc=$?
+    if (( rc != 0 )); then
+        if (( rc == 2 )); then
+            printf 'api-unreachable (endpoint tunnel dropped — retrying)\n'
+        else
+            printf 'api-unreachable (gateway mid-bounce?)\n'
+        fi
         return 1
     fi
     printf '%s' "$listing" | ONE_SHOT_NAMES="${ONE_SHOT_NAMES:-}" python3 -c '
