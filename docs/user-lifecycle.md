@@ -147,8 +147,8 @@ Group-driven, runs on shannon (gateway plane), state in `~/gateway-data/`:
 
 | Phase | Deliverable | State |
 |---|---|---|
-| P0 — Directory hygiene & baseline | Remove test accounts, verify SSO baseline green, capture current directory state | in progress |
-| P1 — Group taxonomy | Declarative in-repo group definitions + application step | pending |
+| P0 — Directory hygiene & baseline | Remove test accounts, verify SSO baseline green, capture current directory state | done (2027-01-01) |
+| P1 — Group taxonomy | Declarative in-repo group definitions + application step | blueprint committed; apply via UI |
 | P2 — Homes on fermi | ADM research conclusion (research task), homes dataset, quotas, exports, `/home/<user>` mounts | pending |
 | P3 — Reconciler | Group-driven provision/suspend loop on shannon + drift metrics | pending |
 | P4 — User services | Mail API provisioning, Open WebUI upload mirroring, homedisk catalog entry, MCP device-grant docs, enrollment flow | pending |
@@ -168,4 +168,39 @@ Group-driven, runs on shannon (gateway plane), state in `~/gateway-data/`:
   (`/api/v3/`) does **not accept HTTP basic auth** — it requires a Bearer
   token (e.g. the `AUTHENTIK_API_TOKEN` in shannon's `~/gateway-stack/.env`).
   The MCP authentik tools are read-only by design, so write actions go
-  through the UI or a tokened API call.
+  through the UI or a tokened API call. **Exception — Blueprints:** applying
+  a blueprint in the UI (Admin Interface → Blueprints & Syncs) runs against
+  the session's own credentials, so blueprints are the sanctioned
+  in-repo-declarative write path (see P1).
+
+## P1 group taxonomy notes
+
+- The taxonomy is now defined declaratively in
+  [`identity/blueprints/group-taxonomy.yaml`](../identity/blueprints/group-taxonomy.yaml)
+  as an authentik blueprint — the in-repo source of truth for the group set.
+  All entries use `state: created` (create-if-missing, never clobbers later
+  manual edits), so the blueprint is safe to re-apply and never deletes or
+  re-parents an existing group.
+- Group **names are load-bearing**, not just labels: `mcp-users` /
+  `mcp-developers` / `mcp-operators` / `mcp-admins` / `lab-admins` are
+  matched by the `ldap-service` access policy expressions, the lab_mcp
+  role mapping (`MCP_GROUP_*` env), and the OAuth2 access policy — do not
+  rename them. The new groups (`users-base`, `homedir-users`, `mail-users`,
+  `openwebui-users`) are additive and consumed by the P3 reconciler and P4
+  services.
+- **Apply step** (UI, no token needed): Admin Interface → Blueprints &
+  Syncs → *Create via YAML*, paste the file, activate. The blueprint is
+  idempotent; existing groups are matched by `identifiers.name` and left
+  untouched. After applying, membership changes made through the UI take
+  effect for LDAP consumers only after the outpost cache refreshes —
+  `docker restart ldap_outpost` on shannon (known gotcha, see
+  [mcp-auth-model.md](mcp-auth-model.md)).
+- Known live-directory state the blueprint must not disturb: `lab-admins`
+  currently parents `mail-users` (preserves admin mail); the blueprint sets
+  no parents either way and `state: created` leaves the existing hierarchy
+  alone. Parenting decisions for the new groups are deferred to the P3
+  reconciler design.
+- Enrollment-time auto-membership (`users-base` + `mcp-users`) is configured
+  on the enrollment flow's user-write stage in P4 — authentik's
+  user-write stage has a `create_users_group` field that adds every newly
+  created user to one group (UUID) at enrollment time.
