@@ -13,16 +13,22 @@ mgmt_stack_enabled: true
 # deployments/pegs.env in the local clone — NOT baked into vars, because a
 # static var cannot read the record before the clone exists.
 #
-# mgmt_deploy_node is set per-host in group_vars/<host>.yml and selects both
-# the pegs.env key and the compose dir (hosts/<hostdir>). An explicit
-# mgmt_repo_branch override (full ref or sha) still wins.
+# mgmt_deploy_node is set per-host (group_vars/<host>.yml or the inventory
+# host line) and selects both the pegs.env key and the compose dir
+# (hosts/<hostdir>). An explicit mgmt_repo_branch override (full ref or sha)
+# still wins.
 #
 # Node-name -> compose dir mapping (mgmt_deploy_node):
 #   shannon -> hosts/shannon
-#   spark_902f -> hosts/spark-902f
+#   spark -> hosts/spark-902f
 #   fermi -> hosts/fermi
 #   oppy -> hosts/oppy (Portainer-managed, not in the SSH mesh)
-mgmt_deploy_node: ""
+#
+# CAUTION: role vars (this file) outrank inventory AND group_vars, so a bare
+# default here silently shadows the per-host value inside this role -- the
+# empty-resolved mgmt_deploy_node bug of run 53258827299. Never assign a
+# default to mgmt_deploy_node here; hosts without a real node name must be
+# excluded from this role in the playbook instead.
 mgmt_repo_remote: origin
 mgmt_stack_force: false
 # https URL for all converge git-network ops. fermi's PRE-EXISTING clone remote

@@ -318,12 +318,17 @@
         - agent_compose_file.stat.exists
         - host_env.stat.exists
 
+    # The presence facts MUST be the inline {{ }} form: a folded scalar
+    # (>-) without braces is never templated -- Ansible stores the literal
+    # expression string, which is truthy for `when: ... | default(false)`
+    # and always-falsy for `| bool`, making the guard misfire (this is why
+    # run 53258827299 refused oppy/spark even though both .env files carry
+    # both keys). Do NOT put "{{ ... }}" inside a >- block either -- the
+    # literal braces become magic variables and templating raises.
     - name: Set edge-credential facts
       ansible.builtin.set_fact:
-        edge_agent_id_present: >-
-          'PORTAINER_EDGE_AGENT_ID=' in (agent_env_slurp.content | b64decode)
-        edge_agent_key_present: >-
-          'PORTAINER_EDGE_KEY=' in (agent_env_slurp.content | b64decode)
+        edge_agent_id_present: "{{ 'PORTAINER_EDGE_AGENT_ID=' in (agent_env_slurp.content | b64decode) }}"
+        edge_agent_key_present: "{{ 'PORTAINER_EDGE_KEY=' in (agent_env_slurp.content | b64decode) }}"
       when:
         - agent_compose_file.stat.exists
         - host_env.stat.exists

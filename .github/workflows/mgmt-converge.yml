@@ -149,8 +149,14 @@ jobs:
           # bare "task hung" — run 53172298132 had nothing to diagnose with.
           if ! "$HOME/.venvs/lab-ansible/bin/${ARGS[0]}" "${ARGS[@]:1}"; then
             echo "::error::converge failed — rerunning failed hosts verbosely"
-            "$HOME/.venvs/lab-ansible/bin/${ARGS[0]}" "${ARGS[@]:1}" \
-              --limit "$LIMIT:@fail" -vv || true
+            # NOTE: this used to rerun with `--limit "$LIMIT:@fail"`, but
+            # `@fail` is only populated in-play by a callback plugin and is
+            # NOT a limit file — the rerun died instantly with "Unable to find
+            # limit file b'fail'" and left no verbose trail at all (run
+            # 53258827299). There is no cheap way to rerun JUST the failed
+            # hosts, so rerun the same target at -vv; a full-fleet -vv pass
+            # is idempotent and the log gain is worth it.
+            "$HOME/.venvs/lab-ansible/bin/${ARGS[0]}" "${ARGS[@]:1}" -vv || true
             exit 1
           fi
 

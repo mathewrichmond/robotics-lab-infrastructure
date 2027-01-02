@@ -28,8 +28,13 @@
   ansible.builtin.debug:
     msg: "gpu-driver-pin disabled on {{ inventory_hostname }} (gpu_driver_pin_enabled=false)"
   when: not (gpu_driver_pin_enabled | bool)
+  tags: [gpu]
 
 - block:
+    # NOTE: this block carries `tags: [gpu]`, which Ansible propagates to
+    # every task inside it — required because the converge workflow passes
+    # --tags selectively (run 53258671440: role-level tags in the playbook
+    # did not gate these tasks, so a `tags: gpu` converge skipped them all).
     # --- Linux gate ---------------------------------------------------------
     - name: Probe installed NVIDIA driver packages (dpkg)
       ansible.builtin.shell: |
