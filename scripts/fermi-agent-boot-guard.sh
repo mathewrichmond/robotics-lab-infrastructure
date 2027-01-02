@@ -1,4 +1,6 @@
-#!/usr/bin/env bash
+#!/opt/bin/bash
+# (Asustor ADM: bash lives at /opt/bin/bash only — `env bash` breaks under
+# cron/sudo, and a plain /bin/sh can't parse this script.)
 # =============================================================================
 # fermi-agent-boot-guard.sh — keep the fermi Portainer edge agent connected
 # across reboots (run ONCE as root ON FERMI to install the boot hook):
@@ -31,6 +33,13 @@
 # Modes: --install | --apply | --check   (default: --check)
 # =============================================================================
 set -eu
+
+# Asustor ADM has no /bin or /usr/bin bash — it lives at /opt/bin/bash. A
+# bare `env bash` shebang fails under cron/sudo ("can't execute 'bash'"),
+# so re-exec under the known location when we're not already running there.
+if [[ -x /opt/bin/bash ]] && [[ "$(command -v bash || true)" != /opt/bin/bash ]]; then
+    exec /opt/bin/bash "${BASH_SOURCE[0]}" "$@"
+fi
 
 SBIN=/usr/local/sbin/fermi-agent-boot-guard.sh
 LOG=/var/log/fermi-agent-boot-guard.log
