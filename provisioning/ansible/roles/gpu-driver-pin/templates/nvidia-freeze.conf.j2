@@ -1,0 +1,15 @@
+// Deployed by the gpu-driver-pin Ansible role (roles/gpu-driver-pin).
+// Managed file — edit the repo, not the host.
+//
+// Purpose: keep the unattended-upgrades timer from touching the NVIDIA
+// driver, even when the apt hold (gpu_driver_hold) is lifted for a
+// deliberate upgrade window. The hold stops `apt upgrade`; the SILENT
+// unattended timer is what actually caused both driver incidents
+// (595.99.02 -> 595.112.07 and 595.112.07 -> 595.112.13 while the loaded
+// kernel module stayed old). Package-Blacklist entries across apt.conf.d
+// files are additive, so this drop-in extends the stock blacklist.
+Unattended-Upgrade::Package-Blacklist {
+{% for glob in gpu_driver_package_globs %}
+    "{{ glob }}";
+{% endfor %}
+};

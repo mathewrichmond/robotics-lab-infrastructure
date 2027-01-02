@@ -343,6 +343,14 @@
         group: "staff"
         mode: '0644'
 
+    - name: Deploy Prometheus alert rules (GPU driver desync guard)
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../hosts/shannon/services/prometheus/gpu-driver-rules.yml"
+        dest: "{{ gateway_stack_dir }}/prometheus-config/rules/gpu-driver-rules.yml"
+        owner: "{{ labadmin_uid }}"
+        group: "staff"
+        mode: '0644'
+
     # Phase 4: Initial Stack Deployment
     - name: Ensure Colima daemon is running before deploying stack (restart if needed)
       tags: [deploy]

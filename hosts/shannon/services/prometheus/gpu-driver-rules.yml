@@ -1,0 +1,66 @@
+# Prometheus alert rules for NVIDIA driver desync on GPU compute nodes.
+# Rendered to ~/gateway-stack/prometheus-config/rules/ by the gateway role
+# (roles/gateway/tasks/main.yml) and by onboard-gateway-node.yml; mounted
+# read-only into core_prometheus at /etc/prometheus/rules. No Alertmanager
+# yet — alerts are evaluated and visible at /alerts until routing lands.
+#
+# WHY: oppy_vllm went down twice because unattended-upgrades moved the NVIDIA
+# userspace libraries (595.99.02 -> 595.112.07, later 595.112.07 ->
+# 595.112.13) while the running kernel kept the OLD module (machine up
+# 14 days). The mismatch broke NVML, so the container's GPU prestart hook
+# failed and it never started. Prevention is the gpu-driver-pin Ansible role
+# (apt hold + unattended-upgrades blacklist); these alerts catch any residual
+# desync the hold model misses (e.g. a deliberate upgrade window left half-
+# done). Source of metrics: scripts/nvidia-driver-exporter.py on :9102.
+# Remediation runbook: docs/gpu-driver-management.md.
+groups:
+  - name: gpu-driver
+    rules:
+      # The incident metric: /proc/driver/nvidia/version (kernel module) vs
+      # nvidia-smi's driver_version (userspace). The exporter itself emits
+      # nvidia_driver_mismatch (1/0) and nvidia_smi_failure so this rule does
+      # not re-parse anything.
+      - alert: NvidiaDriverMismatch
+        # A mismatch is only actionable once the kernel module is actually
+        # NEWER-or-equal baseline — a pure version string difference where
+        # nvidia-smi still works (userspace != kernel but both present)
+        # usually means the userspace libs were upgraded and the module is
+        # stale: the exact incident. 2m for: exporter restarts (systemd
+        # Restart=always after a reboot) can transiently flap; a real desync
+        # persists until someone reboots.
+        expr: nvidia_driver_mismatch == 1
+        for: 2m
+        labels:
+          severity: critical
+          component: gpu-driver
+        annotations:
+          summary: "NVIDIA driver userspace/kernel mismatch on {{ $labels.node }}"
+          description: >-
+            On {{ $labels.node }} the NVIDIA userspace libraries
+            ({{ $labels.version | default("?") }} from the exporter's
+            nvidia-smi query) disagree with the loaded kernel module — the
+            same state that broke oppy_vllm's GPU prestart hook twice.
+            NVML-dependent workloads (containers with a GPU hook) will fail
+            to start. Remediation: reboot the node during a maintenance
+            window (the running module then matches the installed userspace),
+            then verify `nvidia-smi` succeeds and
+            nvidia_driver_mismatch returns to 0. See
+            docs/gpu-driver-management.md.
+      # The exporter runs nvidia-smi; a hard failure means NVML is broken
+      # RIGHT NOW (not merely a version string difference) — GPU containers
+      # cannot start.
+      - alert: NvidiaNvmlFailure
+        expr: nvidia_smi_failure == 1
+        for: 2m
+        labels:
+          severity: critical
+          component: gpu-driver
+        annotations:
+          summary: "nvidia-smi failing on {{ $labels.node }} (NVML broken)"
+          description: >-
+            The NVIDIA driver guard exporter on {{ $labels.node }} could not
+            get a driver version from nvidia-smi — NVML is failing, which is
+            exactly how the driver desync presented during both vLLM
+            outages. GPU containers (vLLM) will fail their GPU prestart hook.
+            Usually resolved by a reboot into the installed driver; see
+            docs/gpu-driver-management.md.

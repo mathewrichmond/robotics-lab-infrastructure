@@ -1,0 +1,15 @@
+[Unit]
+Description=NVIDIA driver guard exporter (userspace vs kernel version)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 {{ gpu_exporter_script_dest }}
+Environment=NODE_LABEL={{ inventory_hostname }}
+Environment=NVIDIA_EXPORTER_PORT={{ gpu_exporter_port }}
+Restart=always
+RestartSec=15
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

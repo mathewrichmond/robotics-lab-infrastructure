@@ -94,6 +94,19 @@
     - role: mgmt-stack
       tags: [stack]
 
+# GPU driver guard on compute nodes: apt-hold the NVIDIA driver packages +
+# unattended-upgrades blacklist (both vLLM outages were silent driver drift
+# under the running kernel), plus a tiny exporter on :9102 that lets
+# Prometheus alert on userspace/kernel desync. No-op on driver-less hosts.
+# Runbook: docs/gpu-driver-management.md.
+- name: Pin NVIDIA drivers + deploy GPU driver guard exporter (compute nodes)
+  hosts: compute
+  become: true
+  gather_facts: true
+  roles:
+    - role: gpu-driver-pin
+      tags: [gpu]
+
 - name: Converge storage node stack (Fermi) to repo source of truth
   hosts: storage
   become: true
